@@ -1,0 +1,6 @@
+sphinx>=7
+pydata-sphinx-theme>=0.15
+numpydoc>=1.6
+sphinx-gallery>=0.15
+matplotlib>=3.6
+pandas>=1.5

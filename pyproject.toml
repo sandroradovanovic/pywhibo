@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pywhibo"
+version = "0.2.0"
+description = "White-box, component-based machine learning (trees, clustering, rules, ensembles, kNN, Bayesian networks) compatible with scikit-learn (WhiBo)."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "GPL-3.0-or-later" }
+authors = [{ name = "Sandro Radovanović" }]
+keywords = ["machine learning", "scikit-learn", "decision trees", "clustering", "rule induction",
+            "ensembles", "nearest neighbours", "bayesian networks", "white-box", "whibo",
+            "component-based", "algorithm design"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "numpy>=1.23",
+    "scipy>=1.9",
+    "scikit-learn>=1.6",
+]
+
+[project.urls]
+Documentation = "https://pywhibo.readthedocs.io"
+# Homepage, Source and Issues are added once the GitHub username is confirmed.
+
+[project.optional-dependencies]
+fast = ["numba>=0.58"]
+test = ["pytest>=7", "pandas>=1.5"]
+docs = [
+    "sphinx>=7",
+    "pydata-sphinx-theme>=0.15",
+    "numpydoc>=1.6",
+    "sphinx-gallery>=0.15",
+    "matplotlib>=3.6",
+    "pandas>=1.5",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "--doctest-modules --import-mode=importlib"

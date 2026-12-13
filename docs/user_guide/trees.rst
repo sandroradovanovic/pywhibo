@@ -1,0 +1,1484 @@
+Decision trees
+==============
+
+:class:`~pywhibo.WhiBoTreeClassifier` and :class:`~pywhibo.WhiBoTreeRegressor`
+implement the *generic decision tree* (GDT) of Delibasic et al. (2011). Tree
+induction is cut into sub-problems (remove insignificant attributes, create a
+split, evaluate a split, stop, prune, ...) and every sub-problem is solved by a
+*reusable component* chosen by name through one estimator parameter. ID3, C4.5,
+CART, CHAID and many later trees are particular assignments of components to
+sub-problems, and every other assignment is a valid tree as well.
+
+This page explains every component: how it works, what you gain and lose by
+using it, its parameters, and how components interact. The complete list, with
+one line per component, is in the :ref:`tree-component-reference` at the end.
+
+.. contents:: On this page
+   :local:
+   :depth: 2
+
+
+Overview
+--------
+
+The generic algorithm
+~~~~~~~~~~~~~~~~~~~~~
+
+A tree is grown top-down from the root, which holds all training cases. For
+every node the estimator runs the same sequence of sub-problems:
+
+1. **Stop criteria.** The node becomes a leaf if it is too small
+   (``min_samples_split``), too deep (``max_depth``), pure (a single class, or a
+   majority share of at least ``max_purity``), or if the best-first growth has
+   reached ``max_leaf_nodes``.
+2. **Remove insignificant attributes** (``remove_insignificant``). Optionally,
+   only attributes significantly associated with the class *in this node* are
+   kept.
+3. **Select attribute** (``attribute_selection``). Optionally, the attribute is
+   chosen before its split point (QUEST, conditional inference trees) or a
+   random subset of attributes is drawn (Random Forest).
+4. **Create split.** For each remaining attribute, candidate splits are built
+   by ``numerical_split`` (numerical attributes) or ``categorical_split``
+   (categorical attributes).
+5. **Evaluate split** (``split_evaluation``; ``criterion`` for the regressor).
+   Every candidate is scored, and the highest score wins. Ties (equal up to a
+   relative tolerance of :math:`10^{-9}`) go to the attribute with the lowest
+   index. The split is rejected if its score is not above ``min_gain``, if a
+   branch would get fewer than ``min_samples_leaf`` cases, or (with
+   ``stop_alpha``) if its branch x class table is not significant.
+6. **Handle missing values** (``missing_values``). The cases are routed to the
+   children; cases whose split value is missing are imputed, sent to the
+   largest branch, split fractionally (C4.5) or routed by surrogate splits
+   (CART).
+
+Steps 1-6 are repeated for every child. When no node can be split any more, the
+whole tree is **pruned** (``pruning``) and every leaf is **labelled**
+(``leaf_label``): it gets class probabilities, or a small model fitted on its
+cases.
+
+.. figure:: ../_static/figures/trees/gdt_flow.png
+   :alt: Flow chart of the generic decision tree. A node passes the stop
+         criteria, attribute removal, attribute selection, split creation,
+         split evaluation and missing value routing, and every child is grown
+         again; afterwards the tree is pruned and the leaves are labelled.
+   :width: 95%
+
+   The generic decision tree. Blue boxes run for every node during growth,
+   orange boxes once for the grown tree. The parameter that selects the
+   component of each step is given in brackets.
+
+The tree is grown from per-case *statistics*: weighted class indicators for
+classification and :math:`(w, wy, wy^2)` for regression. Split creation and
+split evaluation components only see these statistics, so the same generic
+algorithm serves both estimators, and ``sample_weight`` and ``class_weight``
+enter every component through the weighted counts.
+
+A minimal example
+~~~~~~~~~~~~~~~~~
+
+.. code-block:: python
+
+   from sklearn.datasets import load_breast_cancer
+   from sklearn.model_selection import cross_val_score
+   from pywhibo import WhiBoTreeClassifier
+
+   X, y = load_breast_cancer(return_X_y=True)
+
+   # C4.5 rebuilt from components, and one parameter changed
+   c45 = WhiBoTreeClassifier.from_preset("c45")
+   c45_distance = WhiBoTreeClassifier.from_preset("c45", split_evaluation="distance")
+
+   for name, clf in [("c45", c45), ("c45 + Mantaras distance", c45_distance)]:
+       print(name, cross_val_score(clf, X, y, cv=5).mean().round(3))
+
+   clf = WhiBoTreeClassifier(split_evaluation="gain_ratio", categorical_split="multiway",
+                             pruning="error_based", min_samples_leaf=2).fit(X, y)
+   print(clf.get_n_leaves(), clf.get_depth())
+   print(clf.export_text()[:300])
+
+``from_preset("c45")`` and the explicit parameters in the last call build the
+same algorithm. Every component parameter also accepts a callable with the
+component's signature, see :doc:`custom_components`.
+
+
+Remove insignificant attributes
+-------------------------------
+
+``remove_insignificant=None`` (default) or ``"chi2_anova"``.
+
+**How it works.** At every node, each candidate attribute is tested for
+association with the class on the node's cases: categorical attributes with
+Pearson's chi-square test of the category x class table, numerical attributes
+with the one-way ANOVA F test of the attribute's means across the classes (Loh
+& Shih, 1997). Only attributes with a p-value below ``ria_alpha`` (default
+0.05) remain candidates for the split. If none passes, the most significant
+attribute is kept (``fallback="best"``), so the filter alone never stops
+growth.
+
+For finer control pass a ``pywhibo.tree.SignificanceFilter`` object
+instead of the name:
+
+* ``SignificanceFilter(alpha=0.01)``: a stricter threshold;
+* ``SignificanceFilter(remove_fraction=0.4)``: drop the 40 % least significant
+  attributes at every node, whatever their p-values (the 40/60/80 % experiments
+  of the WhiBo papers);
+* ``SignificanceFilter(keep_best_only=True)``: keep only the single most
+  significant attribute;
+* ``SignificanceFilter(fallback="none")``: if no attribute is significant, the
+  node becomes a leaf (a significance-based stop criterion).
+
+.. code-block:: python
+
+   from sklearn.datasets import load_breast_cancer
+   from pywhibo import WhiBoTreeClassifier
+   from pywhibo.tree import SignificanceFilter
+
+   X, y = load_breast_cancer(return_X_y=True)
+   for ria in [None, "chi2_anova", SignificanceFilter(remove_fraction=0.6),
+               SignificanceFilter(alpha=0.001, fallback="none")]:
+       clf = WhiBoTreeClassifier(remove_insignificant=ria).fit(X, y)
+       print(repr(ria), clf.get_n_leaves())
+
+**What you gain.** Fewer attributes per node means a faster split search and
+less chance of picking an attribute that only looks good by accident in a
+small node, which can make deep nodes more stable. With ``fallback="none"``
+the filter is also a pre-pruning rule. Whether it helps depends on the data,
+which is why it is one of the four sub-problems of
+:func:`~pywhibo.tree_component_grid`.
+
+**Drawbacks and pitfalls.**
+
+* The ANOVA F test only sees differences of class *means*. A numerical
+  attribute whose classes differ in spread or in a non-monotone way (class 1
+  at both ends of the range) can be removed even though a threshold split on
+  it would be excellent.
+* The tests assume reasonably large samples; in small nodes nearly every
+  attribute becomes "insignificant" and only the fallback keeps growth going.
+* With many attributes and ``alpha=0.05`` several useless attributes pass by
+  chance (no multiple-testing correction). Use ``attribute_selection="ctree"``
+  if you want a Bonferroni-corrected test.
+
+Sensible values: ``ria_alpha`` in 0.01-0.1 (searched values 0.01, 0.05, 0.1);
+``remove_fraction`` 0.4-0.8.
+
+
+Select attribute
+----------------
+
+``attribute_selection=None`` (default), ``"significance"``, ``"ctree"`` or
+``"random"``. It runs after ``remove_insignificant``, on the attributes that
+filter kept.
+
+``None``: joint search
+   Every attribute and every split point are searched jointly, and the best
+   (attribute, split) pair wins. This is what ID3, C4.5 and CART do. It finds
+   the split with the best score, but it is *biased* towards attributes that
+   offer many candidate splits (many distinct values or categories), because
+   the maximum over more candidates is larger even when the attribute is
+   unrelated to the class.
+
+``"significance"`` (QUEST, GUIDE)
+   The attribute with the smallest p-value (chi-square for categorical, ANOVA
+   F for numerical attributes) is chosen first; the split point is then
+   searched on that attribute only, with the configured split evaluation
+   (Loh & Shih, 1997; Loh, 2002). Separating *which* attribute from *where*
+   removes the selection bias, and the split search is done on one attribute
+   instead of all, which is faster. The price: the chosen attribute is the one
+   with the strongest *mean* difference, not necessarily the one with the best
+   split, so trees can be slightly less accurate on data where the best split
+   is non-monotone.
+
+``"ctree"`` (conditional inference trees)
+   As ``"significance``, but the p-values are Bonferroni-adjusted,
+   :math:`\min(1, m\,p)` for :math:`m` candidate attributes, and the node
+   becomes a leaf when even the best adjusted p-value is not below
+   ``selection_alpha`` (default 0.05). This builds statistically motivated
+   stopping into the tree, so ``ctree`` trees usually need no pruning and are
+   small. Hothorn, Hornik & Zeileis (2006) use permutation tests; pywhibo uses
+   the chi-square and ANOVA F tests instead.
+
+``"random"`` (random subspace, Random Forest)
+   A random subset of ``max_features`` attributes is drawn at every node and
+   the split is searched among them only. ``max_features`` accepts an int, a
+   fraction of the attributes, ``"sqrt"`` or ``"log2"``; ``None`` means
+   ``"sqrt"``. A single random tree is less accurate than a full tree, but
+   random trees are diverse, which is what an ensemble needs (see
+   :doc:`ensembles`). Set ``random_state`` for reproducible trees.
+
+.. code-block:: python
+
+   from sklearn.datasets import load_breast_cancer
+   from pywhibo import WhiBoTreeClassifier
+
+   X, y = load_breast_cancer(return_X_y=True)
+   ctree = WhiBoTreeClassifier(attribute_selection="ctree", selection_alpha=0.01).fit(X, y)
+   rf_tree = WhiBoTreeClassifier(attribute_selection="random", max_features=0.3,
+                                 random_state=0).fit(X, y)
+   print(ctree.get_n_leaves(), rf_tree.get_n_leaves())
+
+.. list-table:: Choosing the attribute selection
+   :header-rows: 1
+   :widths: 18 27 27 28
+
+   * - Component
+     - Gain
+     - Cost
+     - Use it when
+   * - ``None``
+     - Best split by the evaluation measure
+     - Bias towards many-valued attributes; full search per node
+     - Default; attributes of similar type and cardinality
+   * - ``"significance"``
+     - Unbiased attribute choice; one split search per node
+     - Misses non-monotone relations
+     - Mixed attributes with very different numbers of values or categories
+   * - ``"ctree"``
+     - Unbiased, built-in significance stop, small trees
+     - Can stop early on weak signals
+     - Interpretability matters; you do not want a separate pruning step
+   * - ``"random"``
+     - Diversity, speed
+     - Single trees are weaker
+     - Building ensembles
+
+
+Create split
+------------
+
+Split creation turns one attribute into *candidate splits*. Numerical and
+categorical attributes have separate components, and both parameters accept a
+single name, a callable, or a list of these; with a list, the candidates of
+all listed components compete in the evaluation. Which attributes are
+categorical is decided by ``categorical_features`` (see
+:ref:`tree-data-preparation`).
+
+Numerical attributes
+~~~~~~~~~~~~~~~~~~~~
+
+A split on a numerical attribute is a list of thresholds :math:`t_1 < \dots <
+t_{B-1}`; a case with value :math:`x` goes to branch 0 if :math:`x \le t_1`,
+to branch 1 if :math:`t_1 < x \le t_2`, and so on. Thresholds are placed
+halfway between consecutive distinct values.
+
+``"binary"`` (default; C4.5, CART)
+   All cut points between distinct values of the node are scored and the best
+   one is kept. This finds the optimal binary split and is the reference for
+   accuracy. Its cost is one sort per attribute and node, which the numba
+   engine makes fast (see :ref:`tree-speed`).
+
+``"quantile"`` (histogram trees)
+   Only the cut points at ``n_quantiles - 1`` quantiles (default
+   ``n_quantiles=32``) of the node's values are scored. On large nodes this is
+   far fewer candidates, and the selected threshold is usually close to the
+   best one. On small nodes the quantiles coincide with most cut points anyway.
+   Searched values: 8, 16, 32, 64. The coarser the grid, the more often the
+   best threshold is missed (in the figure below, 8 quantiles miss the cut
+   between classes 0 and 1).
+
+``"random"`` (Extra-Trees)
+   One threshold is drawn uniformly between the node's minimum and maximum
+   (Geurts, Ernst & Wehenkel, 2006). The only optimisation left is the choice
+   among attributes. A single random-threshold tree is large and weak, but very
+   fast to grow and very diverse, which makes it a good ensemble member. Use
+   with ``attribute_selection="random"`` (the ``extra_tree`` preset).
+
+``"multiway_mdl"`` (Fayyad & Irani, 1993)
+   The attribute is discretised by recursive entropy splitting: the best
+   binary cut (by information gain) of an interval is accepted while its gain
+   exceeds the MDL threshold
+
+   .. math::
+
+      \mathrm{Gain} > \frac{\log_2(N - 1) + \Delta}{N}, \qquad
+      \Delta = \log_2(3^k - 2) - \left[k H - k_1 H_1 - k_2 H_2\right],
+
+   with :math:`N` cases, :math:`k` classes and entropy :math:`H` in the
+   interval and :math:`k_i, H_i` in the two halves. The intervals (at most
+   ``max_intervals=16``) form one branch each, and the whole multiway split is
+   scored with the configured ``split_evaluation``. You gain a compact tree
+   that reads like a discretisation ("low / medium / high") and often uses an
+   attribute only once on a path. You lose some flexibility: the intervals are
+   fixed by entropy, not by the evaluation measure, and multiway splits
+   fragment the data faster than binary ones. Classification only.
+
+``"chaid"`` (Kass, 1980)
+   The node's values are cut into ``chaid_bins`` (default 10) equal-frequency
+   bins; then the pair of *adjacent* bins whose class distributions differ
+   least is merged while the chi-square p-value of that pair exceeds
+   ``chaid_alpha_merge`` (default 0.05). Bins with fewer than
+   ``min_samples_leaf`` cases are merged with a neighbour first. The remaining
+   intervals become branches. This is CHAID's treatment of ordinal and
+   numerical predictors: interpretable multiway splits whose number of
+   branches is chosen by significance. Thresholds can only lie on the initial
+   bin edges, so the split is coarse; raise ``chaid_bins`` (searched: 5, 10,
+   20) for finer thresholds on large data. Classification only.
+
+``"all"`` is shorthand for the list of all five.
+
+.. figure:: ../_static/figures/trees/numerical_splits.png
+   :alt: Five strips of the same one-dimensional, three-class data with the
+         thresholds chosen by each numerical split component.
+   :width: 95%
+
+   The numerical split components on one attribute with three classes (Gini
+   evaluation). Dotted lines: candidate thresholds (``quantile``), random
+   draws (``random``) or initial bins (``chaid``); solid lines: the chosen
+   thresholds. ``binary`` and ``quantile`` produce two branches and need a
+   second split further down to separate all three classes; ``multiway_mdl``
+   finds both class boundaries at once; ``chaid`` keeps five intervals because
+   adjacent bins with different class mixtures are not merged.
+
+.. code-block:: python
+
+   from sklearn.datasets import load_iris
+   from pywhibo import WhiBoTreeClassifier
+
+   X, y = load_iris(return_X_y=True)
+   clf = WhiBoTreeClassifier(numerical_split="multiway_mdl",
+                             split_evaluation="gain_ratio").fit(X, y)
+   print(clf.export_text(feature_names=["sepal length", "sepal width",
+                                        "petal length", "petal width"]))
+
+   # binary and MDL candidates compete in the evaluation
+   both = WhiBoTreeClassifier(numerical_split=["binary", "multiway_mdl"]).fit(X, y)
+
+Categorical attributes
+~~~~~~~~~~~~~~~~~~~~~~
+
+A categorical split is a partition of the categories present in the node into
+groups, one branch per group. Categories not seen in a node during training go
+to that node's largest branch at prediction time.
+
+``"binary"`` (default; CART)
+   The best partition of the categories into two groups. Up to
+   ``max_exhaustive_categories`` (default 10) categories, all
+   :math:`2^{m-1} - 1` partitions are tried. Above that, categories are sorted
+   by their share of the node's most frequent class and only the :math:`m - 1`
+   cuts along this order are tried; this is exact for two classes (Breiman et
+   al., 1984) and a heuristic otherwise. Binary splits keep enough cases in
+   every branch, so the tree can split the same attribute again further down.
+   The exhaustive search doubles in cost with each extra category, which is
+   why the limit exists.
+
+``"multiway"`` (ID3, C4.5)
+   One branch per category. Simple, fast and easy to read, but every category
+   gets its own subtree, so rare categories produce tiny branches. With
+   ``min_samples_leaf > 1`` a multiway split is not allowed at all if any
+   category in the node has fewer cases than ``min_samples_leaf``.
+
+``"significant"`` (CHAID)
+   Categories are grouped by significance: the pair of groups whose class
+   distributions differ least is merged while its chi-square p-value exceeds
+   ``chaid_alpha_merge``; a merged group of three or more categories is split
+   again into its most significant binary partition when that partition's
+   p-value is below ``chaid_alpha_split`` (both default 0.05; searched 0.01,
+   0.05, 0.1). The result has as many branches as there are significantly
+   different groups of categories: fewer, larger branches than ``multiway``,
+   more than two when the data supports it.
+
+``"all"``
+   The union of the three; the evaluation measure picks the winner per node.
+
+.. code-block:: python
+
+   import numpy as np
+   import pandas as pd
+   from pywhibo import WhiBoTreeClassifier
+
+   rng = np.random.default_rng(0)
+   X = pd.DataFrame({"colour": rng.choice(["red", "green", "blue", "grey"], 300),
+                     "size": rng.normal(size=300)})
+   y = (X["colour"].isin(["red", "blue"]) ^ (X["size"] > 1)).astype(int)
+
+   for split in ["binary", "multiway", "significant"]:
+       clf = WhiBoTreeClassifier(categorical_split=split, max_depth=2).fit(X, y)
+       print(split, clf.categorical_features_, clf.get_n_leaves())
+   print(clf.export_text())
+
+The ``colour`` column (dtype object) is detected as categorical automatically.
+``binary`` and ``significant`` find the groups {blue, red} and {green, grey};
+``multiway`` gives every colour its own branch and repeats the ``size`` split
+four times.
+
+.. note::
+
+   With ``information_gain`` or ``gini``, merging branches never increases the
+   score, so a multiway split scores at least as high as any grouping of its
+   categories. ``categorical_split="all"`` combined with these measures
+   therefore effectively always chooses ``multiway``. Combine ``"all"`` with
+   ``gain_ratio``, ``distance``, ``chi_square`` or ``g_statistic``, which
+   penalise many branches, if you want the grouping components to compete.
+
+.. list-table:: Choosing split creation
+   :header-rows: 1
+   :widths: 20 25 25 30
+
+   * - Component
+     - Tree shape
+     - Speed
+     - Use it when
+   * - numerical ``binary``
+     - Deep, binary
+     - Exact search, one sort per attribute and node
+     - Default
+   * - numerical ``quantile``
+     - As binary
+     - Fewer candidates
+     - Large nodes, many attributes
+   * - numerical ``random``
+     - Large, irregular
+     - Fastest
+     - Ensembles (Extra-Trees)
+   * - numerical ``multiway_mdl``
+     - Shallow, multiway intervals
+     - Recursive discretisation per node
+     - Readable "low / medium / high" rules
+   * - numerical ``chaid``
+     - Multiway, coarse thresholds
+     - Pairwise tests of adjacent bins
+     - CHAID-style reports
+   * - categorical ``binary``
+     - Binary groups
+     - Exponential up to 10 categories
+     - Default; few categories
+   * - categorical ``multiway``
+     - One branch per category
+     - Fastest
+     - Few, frequent categories
+   * - categorical ``significant``
+     - Significant groups
+     - Pairwise tests
+     - Many categories, interpretable groups
+
+
+Evaluate split
+--------------
+
+``split_evaluation`` (default ``"gini"``) scores every candidate from its
+class counts: the parent's counts :math:`c_k` (:math:`n` cases, class shares
+:math:`p_k`) and the counts :math:`c_{bk}` of class :math:`k` in branch
+:math:`b` (:math:`n_b` cases). Higher is better. Most measures are the
+*decrease* of an impurity :math:`I`,
+
+.. math::
+
+   \Delta I = I(\text{parent}) - \sum_b \frac{n_b}{n} I(b),
+
+and differ in the impurity used.
+
+.. figure:: ../_static/figures/trees/impurity_curves.png
+   :alt: Entropy, Gini, misclassification and Kearns-Mansour impurity as a
+         function of the class share of a two-class node.
+   :width: 95%
+
+   Impurity of a two-class node as a function of the class share :math:`p`.
+   All are zero for pure nodes and maximal at :math:`p = 0.5`. The concave
+   curves (entropy, Gini, DKM) reward splits that make one branch purer even
+   if the majority class does not change; misclassification is linear on each
+   side and does not.
+
+Impurity-based measures
+~~~~~~~~~~~~~~~~~~~~~~~
+
+``"information_gain"`` (ID3; Quinlan, 1986)
+   Decrease of the class entropy :math:`H = -\sum_k p_k \log_2 p_k` (bits).
+
+   .. math:: \mathrm{IG} = H(C) - \sum_b \frac{n_b}{n} H(C \mid b)
+
+   Sensitive and well understood, but strongly biased towards splits with many
+   branches: a multiway split on an ID-like attribute has maximal gain.
+   Use it with binary splits or a fixed number of branches.
+
+``"gain_ratio"`` (C4.5; Quinlan, 1993)
+   Information gain divided by the *split information*, the entropy of the
+   branch sizes:
+
+   .. math::
+
+      \mathrm{GR} = \frac{\mathrm{IG}}{-\sum_b \frac{n_b}{n}\log_2 \frac{n_b}{n}}.
+
+   This removes most of the multiway bias. Pitfall: a very unbalanced split
+   has small split information and can get a large ratio from a tiny gain.
+   C4.5 additionally requires the gain to be at least the average gain of all
+   candidates; pywhibo's ``gain_ratio`` is the plain ratio, so
+   ``min_samples_leaf`` (2 in the ``c45`` preset) is the guard against such
+   splits. A candidate with split information 0 scores 0.
+
+``"gini"`` (CART; Breiman et al., 1984)
+   Decrease of the Gini impurity :math:`G = 1 - \sum_k p_k^2`, the
+   probability that two random cases of the node have different classes.
+   Behaves very much like information gain (see the figure), is cheap to
+   compute, and is the default. Same multiway bias as information gain.
+
+``"misclassification"``
+   Decrease of the training error rate,
+   :math:`\left(\sum_b \max_k c_{bk} - \max_k c_k\right)/n`. It is the measure
+   that is "really" minimised, but as a split criterion it is weak: a split
+   that does not change the majority class in any branch scores 0 even if it
+   isolates a nearly pure group, so growth stops too early. Mostly of didactic
+   value.
+
+``"dkm"`` (Kearns & Mansour, 1996; Dietterich, Kearns & Mansour, 1996)
+   Decrease of :math:`\sum_k \sqrt{p_k(1-p_k)}`, which equals
+   :math:`2\sqrt{p(1-p)}` for two classes (for more classes the one-vs-rest
+   sum is used). It is the most concave of the four curves, and for two
+   classes Kearns & Mansour (1996) show boosting-style guarantees for
+   top-down growth with it. As the figure on imbalanced data below shows,
+   the ranking of two-class splits by ``dkm`` does not change with the class
+   prior.
+
+Distance and normalised measures
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``"distance"`` (Mantaras, 1991)
+   One minus de Mantaras' normalised distance between the class partition and
+   the branch partition, which equals the information gain divided by the
+   *joint* entropy of class and branch:
+
+   .. math:: 1 - d_N = \frac{\mathrm{IG}}{H(C, B)}.
+
+   Like the gain ratio it removes the multiway bias, but it does not favour
+   very unbalanced splits: the joint entropy is at least the class entropy,
+   so the denominator cannot become small the way the split information
+   can.
+
+``"twoing"`` (CART)
+   For binary splits only:
+
+   .. math::
+
+      \frac{n_L n_R}{4 n^2}\left(\sum_k \lvert p(k \mid L) - p(k \mid R)\rvert\right)^2.
+
+   It looks for the split that best separates two *groups of classes*, which
+   gives balanced, interpretable top splits on many-class problems.
+   Candidates with more than two branches score :math:`-\infty`, i.e. are not
+   eligible (see :ref:`tree-interactions`).
+
+``"kolmogorov_smirnov"`` (Friedman, 1977)
+   For binary splits only: the largest difference between the
+   class-conditional probabilities of the left branch,
+   :math:`\max_{j,k} \lvert P(L \mid j) - P(L \mid k)\rvert`. It depends only on
+   the class-conditional distributions, so it is insensitive to the class
+   priors.
+
+Statistical tests
+~~~~~~~~~~~~~~~~~
+
+``"chi_square"`` (CHAID; Kass, 1980)
+   Pearson's chi-square test of independence of the branch x class table,
+   :math:`\chi^2 = \sum_{b,k} (c_{bk} - E_{bk})^2 / E_{bk}`, with
+   :math:`(B-1)(K-1)` degrees of freedom over the non-empty rows and columns.
+   The score is :math:`-\log_{10} p`, so splits with different numbers of
+   branches are compared fairly through the degrees of freedom, and a score of
+   1.3 means :math:`p = 0.05`. Tests become very significant on large nodes,
+   so the score grows with the node size.
+
+``"g_statistic"`` (Mingers, 1989a)
+   The likelihood-ratio (G) test of the same table, :math:`G = 2 n \ln 2 \cdot
+   \mathrm{IG}`, also reported as :math:`-\log_{10} p`. Information gain with a
+   significance scale; close to ``chi_square`` in practice.
+
+Imbalance-insensitive measures
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With a rare class, impurity measures are dominated by the majority class: a
+split that isolates half of the minority cases changes the overall impurity
+very little. Two components replace class *shares* by class-*conditional*
+rates.
+
+``"hellinger"`` (HDDT; Cieslak & Chawla, 2008; Cieslak et al., 2012)
+   The Hellinger distance between the branch distributions of the two
+   classes,
+
+   .. math::
+
+      d_H = \sqrt{\sum_b \left(\sqrt{P(b \mid +)} - \sqrt{P(b \mid -)}\right)^2},
+
+   where :math:`P(b \mid +)` is the share of the positive class that goes to
+   branch :math:`b`. It does not depend on the class priors at all. For more
+   than two classes the mean over one-vs-rest problems is used (Cieslak et
+   al., 2012). Because only class-conditional rates enter, ``class_weight``
+   does not change which split ``hellinger`` chooses.
+
+``"ccp"`` and ``"ccp_gini"`` (CCPDT; Liu, Chawla, Cieslak & Chawla, 2010)
+   The *class confidence proportion* :math:`\mathrm{CCP}(b \to k) = P(b \mid
+   k) / \sum_j P(b \mid j)` replaces the rule confidence :math:`P(k \mid b)`
+   inside the entropy (``ccp``) or the Gini impurity (``ccp_gini``):
+
+   .. math::
+
+      \mathrm{CCP\text{-}IG} = \log_2 K - \sum_b \frac{n_b}{n}
+      \, H\big(\mathrm{CCP}(b \to \cdot)\big).
+
+   The parent's CCP distribution is uniform over its :math:`K` classes, and
+   branches are weighted by their share of the cases.
+
+   .. note::
+
+      The ``ccp`` components were implemented from the description in Liu et
+      al. (2010) without access to the reference implementation. The
+      weighting of branches by :math:`n_b/n` and the uniform parent
+      distribution are not verified against the paper. Because :math:`n_b/n`
+      depends on the class priors, ``ccp`` is less prior-insensitive than
+      ``hellinger`` (see the figure).
+
+.. figure:: ../_static/figures/trees/imbalance.png
+   :alt: Two panels. Left: the score of one split relative to its score at a
+         balanced prior, as the minority share falls from 0.5 to 0.01; Gini,
+         information gain and gain ratio fall towards zero, Hellinger and
+         Kolmogorov-Smirnov stay constant. Right: the ratio of the scores of
+         two candidate splits; for Gini and gain ratio it grows strongly as the
+         minority class becomes rare, for Hellinger it stays constant.
+   :width: 95%
+
+   The same splits under changing class priors (the class-conditional branch
+   rates are fixed, only the minority share changes). Left: Gini, information
+   gain and gain ratio lose almost all of their score when the minority class
+   is rare, ``hellinger`` and ``kolmogorov_smirnov`` do not change, and
+   ``ccp`` changes slightly through its branch weights. Right: which of two
+   candidate splits is preferred. For ``hellinger``, ``kolmogorov_smirnov``
+   and ``dkm`` the ratio is constant, so the preference never depends on the
+   prior; for Gini and gain ratio it changes with the prior.
+
+Comparison
+~~~~~~~~~~
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 14 26 20 20
+
+   * - Component
+     - Branches
+     - Multiway bias
+     - Class priors
+     - numba engine
+   * - ``information_gain``
+     - any
+     - strong
+     - sensitive
+     - yes
+   * - ``gain_ratio``
+     - any
+     - corrected (favours unbalanced splits)
+     - sensitive
+     - yes
+   * - ``gini``
+     - any
+     - strong
+     - sensitive
+     - yes
+   * - ``distance``
+     - any
+     - corrected
+     - sensitive
+     - yes
+   * - ``chi_square``
+     - any
+     - corrected by degrees of freedom
+     - sensitive
+     - yes
+   * - ``g_statistic``
+     - any
+     - corrected by degrees of freedom
+     - sensitive
+     - no
+   * - ``misclassification``
+     - any
+     - weak
+     - sensitive
+     - no
+   * - ``dkm``
+     - any
+     - strong
+     - ranking insensitive (two classes)
+     - no
+   * - ``twoing``
+     - binary only
+     - n/a
+     - sensitive
+     - no
+   * - ``kolmogorov_smirnov``
+     - binary only
+     - n/a
+     - insensitive
+     - no
+   * - ``hellinger``
+     - any
+     - moderate
+     - insensitive
+     - no
+   * - ``ccp``, ``ccp_gini``
+     - any
+     - moderate
+     - largely insensitive
+     - no
+
+**How to choose.**
+
+* Start with ``gini`` (CART) or ``gain_ratio`` (C4.5); with binary splits the
+  differences between the impurity measures are usually small.
+* With multiway categorical or numerical splits, use ``gain_ratio``,
+  ``distance`` or ``chi_square`` to counter the bias towards many branches.
+* With a rare class, use ``hellinger`` (with ``leaf_label="laplace"``, as in
+  the ``hddt`` preset) or ``ccp`` (with ``pruning="fisher"``, the ``ccpdt``
+  preset), or keep ``gini`` and set ``class_weight="balanced"``.
+* ``chi_square`` and ``g_statistic`` have a natural significance scale: set
+  ``min_gain=1.3`` to require :math:`p < 0.05` for every split.
+* The scale of the score differs between measures, so ``min_gain`` and the
+  values of ``feature_importances_`` (the sum of ``n_samples * score`` over a
+  feature's splits, normalised) are only comparable within one measure.
+
+A custom measure is any callable ``f(parent_counts, children_counts)`` with
+shapes ``(n_classes,)`` and ``(n_candidates, n_branches, n_classes)`` that
+returns one score per candidate:
+
+.. code-block:: python
+
+   import numpy as np
+   from sklearn.datasets import load_breast_cancer
+   from pywhibo import WhiBoTreeClassifier
+
+   def balanced_purity(parent, children):
+       """Mean over branches of the largest class-conditional rate."""
+       rates = children / np.maximum(children.sum(axis=-2, keepdims=True), 1e-12)
+       return rates.max(axis=-1).mean(axis=-1)
+
+   X, y = load_breast_cancer(return_X_y=True)
+   clf = WhiBoTreeClassifier(split_evaluation=balanced_purity, max_depth=4).fit(X, y)
+   print(clf.score(X, y))
+
+
+Stop criteria
+-------------
+
+Stop criteria are plain estimator parameters (pre-pruning). They act during
+growth, so they also make fitting faster.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 12 40 28
+
+   * - Parameter
+     - Default
+     - Effect
+     - Typical values
+   * - ``max_depth``
+     - None
+     - Nodes at this depth are not split.
+     - 3-10; None for fully grown trees
+   * - ``min_samples_split``
+     - 2
+     - Nodes with fewer cases are not split.
+     - 2-20
+   * - ``min_samples_leaf``
+     - 1
+     - Every branch of a split must receive at least this many cases;
+       candidates that violate it are discarded.
+     - 1-10; 2 in C4.5
+   * - ``min_gain``
+     - 0.0
+     - The best split must score above this value (on the scale of the
+       split evaluation).
+     - 0-0.01 for impurity decreases; 1.3 for ``chi_square``
+   * - ``stop_alpha``
+     - None
+     - The chosen split is made only if its branch x class table is
+       significant at this level (chi-square test; ANOVA F test for the
+       regressor).
+     - 0.01-0.05
+   * - ``max_leaf_nodes``
+     - None
+     - The tree is grown best-first and stops at this many leaves.
+     - 8-32
+   * - ``max_purity``
+     - None
+     - Nodes whose majority class has at least this share of the
+       (weighted) cases are not split.
+     - 0.95-0.99
+
+``min_samples_split`` and ``min_samples_leaf`` count *cases* (rows), not
+weights. ``max_leaf_nodes`` switches growth from depth-first to *best-first*:
+the frontier node whose best split has the largest ``score * n_samples`` is
+split next, and a multiway split that would exceed the limit is skipped. This
+gives the most informative tree of a given size, which is a convenient way to
+get a small readable tree without choosing a depth.
+
+.. code-block:: python
+
+   from sklearn.datasets import load_breast_cancer
+   from pywhibo import WhiBoTreeClassifier
+
+   X, y = load_breast_cancer(return_X_y=True)
+   small = WhiBoTreeClassifier(max_leaf_nodes=6).fit(X, y)
+   significant = WhiBoTreeClassifier(split_evaluation="chi_square", stop_alpha=0.01).fit(X, y)
+   print(small.get_n_leaves(), significant.get_n_leaves())
+
+Pre-pruning is cheap but short-sighted: a split that looks useless can enable
+very good splits below it (the XOR problem). Post-pruning (next sections)
+first grows the full tree and then removes what does not pay off, which is
+usually more accurate but slower.
+
+
+Handle missing values
+---------------------
+
+``missing_values`` decides how missing values (``NaN``, or ``None`` / ``NaN``
+in categorical columns) are treated, at fit and at prediction time.
+
+``"error"`` (default)
+   Missing values raise a ``ValueError``. Choose this to make sure the data
+   is complete.
+
+``"impute"``
+   Missing values are replaced by the training mean (numerical) or mode
+   (categorical) before growing; the same values are used at prediction.
+   Simple and fast, but every missing case is pushed to the branch of the
+   mean, and the tree cannot learn that "missing" itself carries
+   information.
+
+``"majority"`` (Quinlan, 1989)
+   Each split is scored on the cases whose value is known; cases with a
+   missing value then follow the largest branch (by training weight), during
+   training and prediction. Cheap and robust; works well when values are
+   missing completely at random and not too often.
+
+``"c45"`` (C4.5; Quinlan, 1993)
+   The score of a split on an attribute with missing values is multiplied by
+   the fraction of known (weighted) cases, which penalises attributes that are
+   often missing. A case with a missing value is sent down *every* branch with
+   a weight proportional to the branch size, at fit and at prediction; the
+   predicted class probabilities are the weighted mixture of the reached
+   leaves. This uses all the information and gives smooth probabilities, but
+   fractional cases keep many nodes "alive" (``min_samples_split`` counts
+   rows, including fractional ones), so unpruned trees can become much larger.
+   Combine it with pruning; the ``c45_missing`` preset uses error-based
+   pruning and ``min_samples_leaf=2``.
+
+``"surrogate"`` (CART; Breiman et al., 1984)
+   At every split, up to ``max_surrogates`` (default 5) *surrogate splits* on
+   other attributes are stored, ranked by how often they send the training
+   cases to the same branch as the primary split; a surrogate is kept only if
+   it agrees more often than "always go to the largest branch". A case whose
+   primary value is missing follows the first surrogate whose value is known,
+   and the largest branch if none is. Numerical surrogates are only built for
+   binary primary splits; categorical surrogates for any split. You gain the
+   most accurate routing when attributes are correlated; you pay a full
+   surrogate search at every node.
+
+.. figure:: ../_static/figures/trees/missing_values.png
+   :alt: Accuracy against the share of missing values for the four strategies;
+         surrogate splits stay highest, C4.5 fractional cases fall most at high
+         missing rates.
+   :width: 80%
+
+   Missing values injected completely at random into six correlated
+   attributes, in training and test data (error-based pruning,
+   ``min_samples_leaf=5``). Surrogate splits exploit the correlation and lose
+   least. The ranking of the other strategies depends on the data; here
+   fractional cases suffer most at high missing rates.
+
+.. code-block:: python
+
+   import numpy as np
+   from sklearn.datasets import load_breast_cancer
+   from sklearn.model_selection import cross_val_score
+   from pywhibo import WhiBoTreeClassifier
+
+   X, y = load_breast_cancer(return_X_y=True)
+   X = X.copy()
+   X[np.random.default_rng(0).random(X.shape) < 0.2] = np.nan
+
+   for strategy in ["impute", "majority", "c45", "surrogate"]:
+       clf = WhiBoTreeClassifier(missing_values=strategy, pruning="error_based",
+                                 random_state=0)
+       print(strategy, cross_val_score(clf, X, y, cv=5).mean().round(3))
+
+Pitfalls: a model trained with ``missing_values="error"`` also refuses missing
+values at prediction; choose a strategy if they can occur later. If values are
+missing *not* at random (missingness depends on the class), encoding
+"missing" as its own category or adding an indicator column often beats all
+four strategies.
+
+
+Label leaves
+------------
+
+``leaf_label`` turns the training cases of a leaf into class probabilities
+(``predict_proba``); ``predict`` returns the most probable class. With
+:math:`c_k` cases of class :math:`k` among :math:`n` in the leaf and
+:math:`K` classes:
+
+``"majority"`` (default)
+   Relative frequencies :math:`c_k / n`. Unbiased, but a pure leaf of 2 cases
+   predicts probability 1, so probabilities are extreme and badly calibrated
+   in deep trees.
+
+``"laplace"`` (Provost & Domingos, 2003)
+   :math:`(c_k + 1)/(n + K)`. Small leaves are shrunk towards the uniform
+   distribution: a pure leaf of 2 cases gives 0.75 for two classes. Improves
+   the ranking of cases (ROC AUC) and probability estimates of unpruned trees
+   at no cost.
+
+``"m_estimate"`` (Cestnik, 1990)
+   :math:`(c_k + m\,\pi_k)/(n + m)`, with :math:`\pi_k` the class distribution
+   at the root and :math:`m` = ``leaf_m`` (default 2; searched 1, 2, 10).
+   Shrinks towards the class *prior* rather than the uniform distribution,
+   which is better for imbalanced data; larger :math:`m` means stronger
+   smoothing.
+
+``"naive_bayes"`` (NBTree; Kohavi, 1996)
+   A Gaussian naive Bayes model is fitted on the cases of each leaf (numerical
+   attributes; categorical attributes one-hot encoded) and gives the leaf's
+   probabilities per case.
+
+``"logistic"`` (LMT; Landwehr, Hall & Frank, 2005)
+   A standardised logistic regression is fitted per leaf (a functional tree).
+
+Model leaves are only fitted in leaves with at least 10 cases and at least 5
+cases of every class present; other leaves keep the class frequencies. They
+therefore only matter in combination with large leaves (``min_samples_leaf``,
+pruning, ``max_depth``); the ``nbtree`` preset uses ``min_samples_leaf=10``.
+pywhibo fits the models in the leaves of a normally grown tree; it does not
+choose splits by the utility of the leaf models as the original NBTree does.
+
+.. figure:: ../_static/figures/trees/leaf_labels.png
+   :alt: Brier score and ROC AUC on a test set against min_samples_leaf for
+         five leaf labels; Laplace and m-estimate are much better than
+         majority for small leaves, model leaves only differ from majority for
+         large leaves.
+   :width: 95%
+
+   The same Gini trees with five leaf labels. For small leaves, ``laplace`` and
+   ``m_estimate`` give much better probabilities (Brier score) and rankings
+   (AUC) than ``majority``. Model leaves fall back to ``majority`` while
+   leaves are small and only pay off once leaves are large (here at
+   ``min_samples_leaf=100``).
+
+.. code-block:: python
+
+   from sklearn.datasets import load_breast_cancer
+   from pywhibo import WhiBoTreeClassifier
+
+   X, y = load_breast_cancer(return_X_y=True)
+   for label in ["majority", "laplace", "m_estimate"]:
+       clf = WhiBoTreeClassifier(leaf_label=label, leaf_m=10.0).fit(X, y)
+       print(label, clf.predict_proba(X[:1]).round(3))
+
+``leaf_label`` never changes the structure of the tree.
+
+
+Prune tree
+----------
+
+``pruning`` (default None) simplifies the fully grown tree. Every method
+replaces subtrees by leaves when the subtree does not pay off by some estimate
+of its error; they differ in that estimate.
+
+``"pessimistic"`` (PEP; Quinlan, 1987)
+   Top-down. The training errors are corrected by 1/2 per leaf (a continuity
+   correction); a subtree with corrected error :math:`E_T = \sum (e_l +
+   \tfrac12)` is replaced by a leaf with error :math:`e + \tfrac12` if
+
+   .. math:: e + \tfrac12 \le E_T + \sqrt{E_T (n - E_T) / n}.
+
+   No extra data needed, fast, moderate pruning. Used in the 80-algorithm
+   space of Delibasic et al. (2011).
+
+``"error_based"`` (EBP, C4.5; Quinlan, 1993)
+   Bottom-up. The error of a leaf with :math:`e` errors on :math:`n` cases is
+   estimated by :math:`n \cdot U_{CF}(e, n)`, the upper limit of the binomial
+   confidence interval at confidence ``pruning_confidence`` (default 0.25;
+   searched 0.05, 0.1, 0.25, 0.4). A subtree is replaced by a leaf when the
+   leaf's estimate is not larger than the sum of its children's estimates
+   plus 0.1. Smaller confidence means more pruning. Only subtree replacement
+   is done (no subtree raising).
+
+``"reduced_error"`` (REP; Quinlan, 1987)
+   ``pruning_fraction`` (default 1/3; searched 0.2, 1/3, 0.5) of the training
+   cases are held out (stratified); the tree is grown on the rest and,
+   bottom-up, a subtree is replaced by a leaf unless that increases the errors
+   on the held-out cases. Prunes according to real out-of-sample errors and
+   usually gives small, accurate trees on large data; on small data the tree
+   is grown on less data and the result varies with ``random_state``.
+
+``"cost_complexity"`` (CART; Breiman et al., 1984)
+   Weakest-link pruning. For every internal node :math:`t` with subtree
+   :math:`T_t`,
+
+   .. math::
+
+      g(t) = \frac{R(t) - R(T_t)}{\lvert\mathrm{leaves}(T_t)\rvert - 1},
+
+   the increase of the training error rate :math:`R` (squared error per unit
+   weight for the regressor) per removed leaf. Nodes with the smallest
+   :math:`g` are collapsed repeatedly while :math:`g \le` ``ccp_alpha``.
+   With the default ``ccp_alpha=0`` only splits that do not reduce the
+   training error at all are removed. ``ccp_alpha`` is on the scale of the
+   error rate per leaf: 0.005 means a leaf must reduce the training error by
+   half a percent of all cases (searched 0, 0.001, 0.005, 0.01, 0.02).
+
+``"cv_cost_complexity"`` (CART with cross-validation)
+   The sequence of ``ccp_alpha`` values of the full tree is computed; in
+   ``pruning_folds`` (default 5) folds, a tree grown on the other folds is
+   pruned along its own sequence and its error is measured on the fold. The
+   largest ``ccp_alpha`` whose mean error is within one standard error of the
+   minimum is used (the 1-SE rule) and stored in ``ccp_alpha_``. The most
+   principled choice of the tree size, at the cost of ``pruning_folds``
+   additional trees; the 1-SE rule deliberately prefers small trees.
+
+``"minimum_error"`` (Niblett & Bratko, 1986)
+   Bottom-up. The expected error rate of a leaf is the Laplace estimate
+   :math:`(n - n_c + K - 1)/(n + K)`; a subtree is replaced by a leaf when
+   this is not larger than the size-weighted expected error of its (already
+   pruned) children. Prunes little when classes are many.
+
+``"critical_value"`` (Mingers, 1987)
+   Bottom-up. A node whose children are all leaves is collapsed when its
+   size-weighted split score (``score * n_samples``) is below the critical
+   value, the ``critical_quantile`` (default 0.25; searched 0.1, 0.25, 0.5)
+   quantile of these scores over the lowest splits of the grown tree.
+   Collapsing cascades upwards. Using a quantile makes the rule independent of
+   the scale of the split evaluation; it always removes roughly that share of
+   the lowest splits, whether they are noise or not.
+
+``"fisher"`` (CCPDT; Liu et al., 2010)
+   Bottom-up. A node whose children are all leaves is collapsed when its
+   branch x class table is not significant at ``pruning_alpha`` (default
+   0.05; searched 0.01, 0.05, 0.1), by Fisher's exact test for 2 x 2 tables
+   and the chi-square test otherwise. A significance test does not depend on
+   the class priors the way error rates do, which suits imbalanced data.
+
+.. figure:: ../_static/figures/trees/pruning_methods.png
+   :alt: Bar charts of tree size and cross-validated accuracy for nine pruning
+         settings on noisy data; reduced error and cost-complexity pruning give
+         the smallest and most accurate trees.
+   :width: 95%
+
+   Pruning a Gini tree on noisy data (15 % flipped labels, 1000 cases). The
+   unpruned tree (black) fits the noise. ``reduced_error`` and
+   ``cost_complexity`` cut it to a few dozen leaves or less and gain most
+   accuracy; ``cv_cost_complexity`` gives the smallest tree, as its 1-SE rule
+   intends. ``minimum_error`` and ``critical_value`` prune little here.
+
+.. code-block:: python
+
+   from sklearn.datasets import load_breast_cancer
+   from pywhibo import WhiBoTreeClassifier
+
+   X, y = load_breast_cancer(return_X_y=True)
+   for pruning in [None, "pessimistic", "error_based", "reduced_error",
+                   "cv_cost_complexity", "fisher"]:
+       clf = WhiBoTreeClassifier(pruning=pruning, random_state=0).fit(X, y)
+       print(pruning, clf.get_n_leaves())
+   print("chosen ccp_alpha:", clf.set_params(pruning="cv_cost_complexity").fit(X, y).ccp_alpha_)
+
+**How to choose.** ``cv_cost_complexity`` when you can afford the extra
+trees and want a small, reliable tree; ``reduced_error`` on large data;
+``error_based`` or ``pessimistic`` for C4.5-like trees on small data without
+extra fits; ``fisher`` for imbalanced data; no pruning for ensembles and for
+``ctree`` or ``stop_alpha`` trees, which are already stopped by significance.
+
+
+Regression trees
+----------------
+
+:class:`~pywhibo.WhiBoTreeRegressor` is the same generic tree with node
+statistics :math:`(w, wy, wy^2)`. Its components:
+
+* ``criterion`` (*evaluate split*):
+
+  * ``"squared_error"`` (default; CART): decrease of the weighted sum of
+    squared errors per unit of node weight (variance reduction);
+  * ``"friedman_mse"`` (Friedman, 2001): Friedman's improvement
+    :math:`\propto w_L w_R (\bar y_L - \bar y_R)^2`; binary splits only;
+  * ``"poisson"``: decrease of the half Poisson deviance, for non-negative
+    count targets (``y`` must be non-negative with a positive sum; a branch
+    whose mean target is 0 is not allowed);
+  * ``"anova_f"``: :math:`-\log_{10} p` of the one-way ANOVA F test of the
+    branch means (CHAID for continuous targets).
+
+* ``leaf_prediction``: ``"mean"`` (default) or ``"median"`` (robust to
+  outliers), or a callable ``f(y, sample_weight)``.
+* ``numerical_split``: ``"binary"``, ``"quantile"``, ``"random"`` (or a
+  list); ``categorical_split``: ``"binary"`` (categories ordered by their mean
+  target, exact for squared error) or ``"multiway"``.
+* ``attribute_selection``: None or ``"random"``; ``missing_values``: as for
+  the classifier.
+* ``pruning``: None, ``"reduced_error"``, ``"cost_complexity"`` or
+  ``"cv_cost_complexity"``, with squared error as the error measure.
+* Stop criteria as for the classifier; ``stop_alpha`` uses the ANOVA F test.
+
+.. code-block:: python
+
+   from sklearn.datasets import load_diabetes
+   from sklearn.model_selection import cross_val_score
+   from pywhibo import WhiBoTreeRegressor
+
+   X, y = load_diabetes(return_X_y=True)
+   for kw in [dict(), dict(pruning="cv_cost_complexity", random_state=0),
+              dict(criterion="anova_f", stop_alpha=0.01),
+              dict(leaf_prediction="median", min_samples_leaf=10)]:
+       reg = WhiBoTreeRegressor(**kw)
+       print(kw, cross_val_score(reg, X, y, cv=5, scoring="r2").mean().round(3))
+
+The regressor has no ``remove_insignificant``, ``leaf_label``,
+``class_weight`` or ``engine`` parameter, and the classification-only
+components (``multiway_mdl``, ``chaid``, the significance-based attribute
+selections and the PEP, EBP, minimum error, critical value and Fisher pruning)
+are not available.
+
+
+.. _tree-interactions:
+
+Interactions between components
+-------------------------------
+
+Components are designed to combine freely, but some combinations matter more
+than others.
+
+**Evaluation x number of branches.** ``twoing`` and ``kolmogorov_smirnov``
+give multiway candidates the score :math:`-\infty`. With
+``numerical_split="multiway_mdl"`` or ``"chaid"``, or
+``categorical_split="multiway"`` or ``"significant"``, those candidates are
+never chosen, and if *only* multiway candidates exist the node becomes a leaf
+(``twoing`` with ``numerical_split="multiway_mdl"`` on iris gives a single
+leaf). No error is raised. ``information_gain``, ``gini``, ``dkm`` and
+``misclassification`` favour more branches (see the note on
+``categorical_split="all"`` above); combine multiway splits with
+``gain_ratio``, ``distance``, ``chi_square`` or ``g_statistic``.
+
+**Statistical evaluations and stopping.** ``chi_square`` and ``g_statistic``
+pair naturally with ``min_gain`` (a significance threshold on the
+:math:`-\log_{10} p` scale), ``stop_alpha``, ``attribute_selection="ctree"``
+and ``pruning="fisher"``. Combining several significance rules stops growth
+early; that is the CHAID / ctree philosophy, but do not also add strong
+post-pruning.
+
+**Missing values and pruning.** ``missing_values="c45"`` grows larger trees
+because fractional cases reach many nodes; prune (``error_based``) or raise
+``min_samples_leaf``. ``reduced_error`` and ``cv_cost_complexity`` route the
+held-out cases with the configured strategy, so they also judge the missing
+value handling.
+
+**Leaf models and tree size.** ``naive_bayes`` and ``logistic`` leaves need
+leaves of at least 10 cases with 5 per class; use them with
+``min_samples_leaf`` of 10 or more, ``max_depth`` or strong pruning.
+
+**Class weights.** ``class_weight`` (and ``sample_weight``) multiply the
+counts seen by every component: impurity measures, tests, stop criteria based
+on purity, pruning errors and leaf labels. ``hellinger`` and
+``kolmogorov_smirnov`` only use class-conditional rates, so their *split
+choice* is unaffected by class weights, but pruning and leaf labels are.
+
+**Attribute selection.** ``remove_insignificant`` runs first, then
+``attribute_selection`` on what is left; ``"significance"`` and ``"ctree"``
+reduce the split search to a single attribute, so ``numerical_split`` and
+``categorical_split`` then only choose the split point.
+
+**Errors you may meet.**
+
+* An unknown component name raises ``ValueError`` listing the available
+  components of that sub-problem (aliases such as ``"entropy"`` for
+  ``information_gain`` or ``"ebp"`` for ``error_based`` are accepted).
+* Classification-only components in the regressor (for example
+  ``numerical_split="multiway_mdl"`` or ``pruning="pessimistic"``) raise the
+  same ``ValueError``; ``remove_insignificant`` is not a regressor parameter
+  (``TypeError``).
+* ``criterion="poisson"`` with negative targets raises ``ValueError``.
+* ``engine="numba"`` without numba installed raises ``ImportError``.
+
+
+Reproducing known algorithms
+----------------------------
+
+Presets
+~~~~~~~
+
+:meth:`~pywhibo.WhiBoTreeClassifier.from_preset` builds a known algorithm;
+keyword arguments override single components.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 14 50 36
+
+   * - Preset
+     - Components (everything else at its default)
+     - Notes
+   * - ``id3``
+     - multiway categorical, ``information_gain``, no pruning
+     - Numerical attributes get binary splits.
+   * - ``c45``
+     - multiway categorical, ``gain_ratio``, ``error_based``,
+       ``min_samples_leaf=2``
+     - Plain gain ratio; subtree replacement only.
+   * - ``c45_missing``
+     - ``c45`` + ``missing_values="c45"``
+     - Fractional cases.
+   * - ``cart``
+     - binary categorical, ``gini``, ``cost_complexity``
+     - Set ``ccp_alpha``; with the default 0 almost nothing is pruned.
+   * - ``cart_cv``
+     - binary categorical, ``gini``, ``cv_cost_complexity``, surrogate splits
+     - CART as published (1-SE rule).
+   * - ``chaid``
+     - ``significant`` categorical, ``chi_square``, no pruning
+     - Add ``numerical_split="chaid"`` and ``stop_alpha=0.05`` for CHAID's
+       treatment of numerical attributes and its significance stop.
+   * - ``ctree``
+     - ``attribute_selection="ctree"``, ``chi_square``, no pruning
+     - Chi-square / ANOVA tests instead of permutation tests.
+   * - ``quest``
+     - ``attribute_selection="significance"``, ``gini``,
+       ``cv_cost_complexity``
+     - Split point by Gini search on the chosen attribute.
+   * - ``hddt``
+     - ``hellinger``, no pruning, ``laplace`` leaves
+     - Imbalanced data.
+   * - ``ccpdt``
+     - ``ccp``, ``fisher`` pruning
+     - Imbalanced data; see the note on ``ccp``.
+   * - ``extra_tree``
+     - ``random`` numerical split, ``random`` attribute selection,
+       ``max_features="sqrt"``
+     - Ensemble member.
+   * - ``random_tree``
+     - ``random`` attribute selection, ``max_features="sqrt"``
+     - Random Forest member.
+   * - ``nbtree``
+     - ``gain_ratio``, ``naive_bayes`` leaves, ``min_samples_leaf=10``
+     - NB models in the leaves of a normally grown tree.
+
+.. figure:: ../_static/figures/trees/preset_boundaries.png
+   :alt: Decision regions of eight presets on the two-moons data, with the
+         number of leaves and cross-validated accuracy of each.
+   :width: 95%
+
+   Decision regions of eight presets on noisy two-moons data (300 cases).
+   Unpruned ``id3`` and ``extra_tree`` produce many small regions; pruned and
+   significance-stopped trees (``c45``, ``cart_cv``, ``ctree``, ``quest``)
+   are much simpler at similar or better accuracy.
+
+The paper notation and the 80-algorithm space
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Delibasic et al. (2011) name an algorithm by its components in the order
+RIA-CSC-ES-PT (remove insignificant attributes, create split for categorical
+attributes, evaluate split, prune tree). :meth:`~pywhibo.WhiBoTreeClassifier.from_code`
+reads this notation:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - Part
+     - Codes
+   * - RIA
+     - ``C`` = ``"chi2_anova"``, ``!`` = none
+   * - CSC
+     - ``B`` = binary, ``M`` = multiway, ``S`` = significant, ``A`` = all
+   * - ES
+     - ``C`` = chi_square, ``I`` = information_gain, ``GR`` = gain_ratio,
+       ``G`` = gini, ``D`` = distance
+   * - PT
+     - ``P`` = pessimistic, ``E`` = error_based, ``R`` = reduced_error,
+       ``CCP`` = cost_complexity, ``!`` = none
+
+For example ``"!-B-G-!"`` is CART without pruning, ``"!-M-GR-P"`` C4.5 with
+pessimistic pruning and ``"C-S-D-!"`` the significance filter with CHAID
+grouping and the Mantaras distance. :func:`~pywhibo.tree_component_grid`
+returns the parameter grid of the 80 algorithms of the paper: 2 RIA x 4 CSC x
+5 ES x 2 PT (none or pessimistic).
+
+.. code-block:: python
+
+   from sklearn.datasets import load_iris
+   from sklearn.model_selection import GridSearchCV, ParameterGrid
+   from pywhibo import WhiBoTreeClassifier, describe, tree_component_grid
+
+   print(describe(WhiBoTreeClassifier.from_code("C-S-D-!")))
+   print(len(ParameterGrid(tree_component_grid())))      # 80
+
+   X, y = load_iris(return_X_y=True)
+   search = GridSearchCV(WhiBoTreeClassifier(), tree_component_grid(), cv=3).fit(X, y)
+   print(search.best_params_, round(search.best_score_, 3))
+
+The paper's statistical comparison of these algorithms over many data sets is
+reproduced by :doc:`experiments`.
+
+
+Practical guidance
+------------------
+
+.. _tree-data-preparation:
+
+Data preparation
+~~~~~~~~~~~~~~~~
+
+* **Scaling** is not needed: thresholds are invariant to monotone
+  transformations of an attribute.
+* **Categorical attributes** are handled natively. With a pandas DataFrame,
+  columns of dtype object, string, category and bool are categorical
+  automatically (``categorical_features="auto"``); otherwise pass
+  ``categorical_features`` as indices, column names or a boolean mask. A NumPy
+  array of strings is not detected; ``fit`` then fails with "could not convert
+  string to float", so pass ``categorical_features`` explicitly. Categories are
+  stored in ``categories_``. Do not one-hot encode categorical attributes for
+  a tree: it turns one multiway or grouped split into many weak binary ones.
+* **Missing values** need ``missing_values`` (see above); the default refuses
+  them.
+* **Weights**: ``fit(X, y, sample_weight=...)`` and ``class_weight`` (dict or
+  ``"balanced"``) are supported by every component.
+
+.. _tree-speed:
+
+Speed
+~~~~~
+
+* The binary numerical split search is the hot loop. With numba installed
+  (``pip install pywhibo[fast]``), ``engine="auto"`` uses a compiled,
+  multi-threaded kernel for the ``information_gain``, ``gain_ratio``,
+  ``gini``, ``chi_square`` and ``distance`` evaluations; both engines build
+  the same trees. Other evaluations and split components use NumPy.
+* ``numerical_split="quantile"`` reduces the candidates on large nodes;
+  ``attribute_selection="significance"`` searches one attribute per node.
+* ``categorical_split="binary"`` is exponential up to
+  ``max_exhaustive_categories``; lower it for attributes with many categories.
+* ``cv_cost_complexity`` grows ``pruning_folds`` extra trees, ``surrogate``
+  searches surrogates at every node, model leaves fit one model per leaf.
+
+Inspection
+~~~~~~~~~~
+
+.. code-block:: python
+
+   from sklearn.datasets import load_iris
+   from pywhibo import WhiBoTreeClassifier, describe
+
+   iris = load_iris()
+   clf = WhiBoTreeClassifier.from_preset("cart_cv", random_state=0).fit(iris.data, iris.target)
+
+   print(describe(clf))                    # components, sources, parameters
+   print(clf.export_text(feature_names=iris.feature_names, decimals=2))
+   print(clf.get_depth(), clf.get_n_leaves(), clf.weighted_average_tree_depth())
+   print(clf.feature_importances_.round(3))
+
+   root = clf.tree_                        # TreeNode
+   print(root.feature, root.threshold, root.counts, [c.n_samples for c in root.children])
+
+* :func:`~pywhibo.describe` lists the component of every sub-problem with its
+  source (``format="markdown"`` gives a table).
+* ``export_text`` prints the rules; leaves show the predicted class and the
+  training counts per class.
+* ``weighted_average_tree_depth()`` is the WATD complexity measure of the
+  WhiBo papers: the depth of the leaves averaged over the training cases,
+  i.e. the expected number of tests to classify a training case.
+* ``tree_`` is the root ``pywhibo.tree.TreeNode``; every node has
+  ``counts``, ``depth``, ``feature``, ``threshold`` / ``thresholds`` /
+  ``groups``, ``children``, ``score``, ``default_child`` and, for leaves,
+  ``value``.
+* :func:`~pywhibo.catalogue` (``catalogue("tree")``) returns every component
+  with its description and reference; :func:`~pywhibo.catalogue_frame` gives
+  the same as a DataFrame.
+
+Searching the component space
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Instead of choosing components by hand, :class:`~pywhibo.ComponentSearchCV`
+searches the space built from the catalogue with the evolutionary algorithm of
+Jovanovic et al. (2014); see :doc:`search`.
+
+.. code-block:: python
+
+   from sklearn.datasets import load_iris
+   from pywhibo import ComponentSearchCV, WhiBoTreeClassifier
+
+   X, y = load_iris(return_X_y=True)
+   search = ComponentSearchCV(WhiBoTreeClassifier(), population_size=6, n_generations=3,
+                              cv=3, random_state=0).fit(X, y)
+   print(round(search.best_score_, 3))
+   print(search.describe())
+
+
+References
+----------
+
+* Breiman, L., Friedman, J. H., Olshen, R. A., Stone, C. J. (1984).
+  *Classification and Regression Trees*. Wadsworth.
+* Breiman, L. (2001). Random forests. *Machine Learning* 45:5-32.
+* Cestnik, B. (1990). Estimating probabilities: a crucial task in machine
+  learning. *ECAI*, pp. 147-149.
+* Cieslak, D. A., Chawla, N. V. (2008). Learning decision trees for
+  unbalanced data. *ECML PKDD*.
+* Cieslak, D. A., Hoens, T. R., Chawla, N. V., Kegelmeyer, W. P. (2012).
+  Hellinger distance decision trees are robust and skew-insensitive. *Data
+  Mining and Knowledge Discovery* 24:136-158.
+* de Mantaras, R. L. (1991). A distance-based attribute selection measure for
+  decision tree induction. *Machine Learning* 6:81-92.
+* Delibasic, B., Jovanovic, M., Vukicevic, M., Suknovic, M., Obradovic, Z.
+  (2011). Component-based decision trees for classification. *Intelligent
+  Data Analysis* 15(5).
+* Dietterich, T., Kearns, M., Mansour, Y. (1996). Applying the weak learning
+  framework to understand and improve C4.5. *ICML*.
+* Fayyad, U. M., Irani, K. B. (1993). Multi-interval discretization of
+  continuous-valued attributes for classification learning. *IJCAI*,
+  pp. 1022-1027.
+* Friedman, J. H. (1977). A recursive partitioning decision rule for
+  nonparametric classification. *IEEE Transactions on Computers*
+  C-26:404-408.
+* Friedman, J. H. (2001). Greedy function approximation: a gradient boosting
+  machine. *Annals of Statistics* 29:1189-1232.
+* Geurts, P., Ernst, D., Wehenkel, L. (2006). Extremely randomized trees.
+  *Machine Learning* 63:3-42.
+* Hothorn, T., Hornik, K., Zeileis, A. (2006). Unbiased recursive
+  partitioning: a conditional inference framework. *Journal of Computational
+  and Graphical Statistics* 15:651-674.
+* Jovanovic, M., Delibasic, B., Vukicevic, M., Suknovic, M., Martic, M.
+  (2014). Evolutionary approach for automated component-based decision tree
+  algorithm design. *Intelligent Data Analysis* 18(1):63-77.
+* Kass, G. V. (1980). An exploratory technique for investigating large
+  quantities of categorical data. *Applied Statistics* 29:119-127.
+* Kearns, M., Mansour, Y. (1996). On the boosting ability of top-down
+  decision tree learning algorithms. *STOC*.
+* Kohavi, R. (1996). Scaling up the accuracy of naive-Bayes classifiers: a
+  decision-tree hybrid. *KDD*, pp. 202-207.
+* Landwehr, N., Hall, M., Frank, E. (2005). Logistic model trees. *Machine
+  Learning* 59:161-205.
+* Liu, W., Chawla, S., Cieslak, D. A., Chawla, N. V. (2010). A robust
+  decision tree algorithm for imbalanced data sets. *SIAM SDM*, pp. 766-777.
+* Loh, W.-Y., Shih, Y.-S. (1997). Split selection methods for classification
+  trees. *Statistica Sinica* 7:815-840.
+* Loh, W.-Y. (2002). Regression trees with unbiased variable selection and
+  interaction detection. *Statistica Sinica* 12:361-386.
+* Mingers, J. (1987). *Journal of the Operational Research Society*
+  38:303-311 (critical value pruning).
+* Mingers, J. (1989a). An empirical comparison of selection measures for
+  decision-tree induction. *Machine Learning* 3:319-342.
+* Mingers, J. (1989b). An empirical comparison of pruning methods for
+  decision tree induction. *Machine Learning* 4:227-243.
+* Niblett, T., Bratko, I. (1986). Learning decision rules in noisy domains.
+  *Research and Development in Expert Systems III*, pp. 25-34.
+* Provost, F., Domingos, P. (2003). Tree induction for probability-based
+  ranking. *Machine Learning* 52:199-215.
+* Quinlan, J. R. (1986). Induction of decision trees. *Machine Learning*
+  1:81-106.
+* Quinlan, J. R. (1987). Simplifying decision trees. *International Journal
+  of Man-Machine Studies* 27:221-234.
+* Quinlan, J. R. (1989). Unknown attribute values in induction. *Proc. 6th
+  International Workshop on Machine Learning*, pp. 164-168.
+* Quinlan, J. R. (1993). *C4.5: Programs for Machine Learning*. Morgan
+  Kaufmann.
+
+
+.. _tree-component-reference:
+
+Component reference (classification)
+------------------------------------
+
+Generated from the catalogue (:func:`~pywhibo.catalogue`).
+
+.. include:: ../generated/components_tree.rst
+
+Component reference (regression)
+--------------------------------
+
+.. include:: ../generated/components_tree_regression.rst

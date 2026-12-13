@@ -1,0 +1,277 @@
+# pywhibo
+
+White-box, component-based machine learning for scikit-learn: a Python port and
+extension of the [WhiBo](https://whibo.fon.bg.ac.rs) framework (Faculty of
+Organizational Sciences, University of Belgrade).
+
+Author: Sandro Radovanović
+
+In WhiBo an algorithm is not a black box but an assembly of *reusable components*, one
+per sub-problem. Classic algorithms (ID3, C4.5, CART, CHAID, k-means, X-means, CN2,
+RIPPER, Random Forest, AdaBoost, TAN, ...) are particular component choices, and new
+algorithms are one parameter away. Every estimator is a regular scikit-learn estimator.
+
+| Family | Estimators |
+|---|---|
+| Decision trees | `WhiBoTreeClassifier`, `WhiBoTreeRegressor` |
+| Clustering | `WhiBoClustering` |
+| Rule induction (separate-and-conquer) | `WhiBoRuleClassifier` |
+| Ensembles | `WhiBoEnsembleClassifier` |
+| Nearest neighbours | `WhiBoKNNClassifier`, `WhiBoKNNRegressor` |
+| Bayesian network classifiers | `WhiBoBayesClassifier` |
+
+On top of the families:
+
+* `pywhibo.catalogue` describes every component: what it does, the algorithm it comes
+  from and a reference. `describe(estimator)` explains an assembled algorithm.
+* `ComponentSearchCV` designs algorithms automatically with the evolutionary search of
+  Jovanović et al. (2014).
+* `pywhibo.experiments` reproduces the component experiments of the WhiBo papers: the
+  5x2cv F test, win/draw/loss points and rules that explain which components work.
+
+```bash
+pip install -e .            # from this folder
+pip install -e ".[fast]"    # optional: numba-compiled, multi-threaded tree and clustering kernels
+pip install -e ".[test]"    # with pytest and pandas for the tests
+pip install -e ".[docs]"    # Sphinx documentation (docs/, examples/)
+```
+
+Runnable examples are in [examples/](examples/); the Sphinx documentation is in
+[docs/](docs/) (`make -C docs html`).
+
+## Decision trees: `WhiBoTreeClassifier`, `WhiBoTreeRegressor`
+
+| Sub-problem | Parameter | Components |
+|---|---|---|
+| Remove insignificant attributes | `remove_insignificant` | `None`, `"chi2_anova"`, `SignificanceFilter(...)` |
+| Select attribute | `attribute_selection` | `None` (joint search), `"significance"` (QUEST/GUIDE), `"ctree"` (conditional inference), `"random"` (Random Forest, `max_features`) |
+| Create split (numerical) | `numerical_split` | `"binary"`, `"quantile"`, `"random"` (Extra-Trees), `"multiway_mdl"` (Fayyad-Irani), `"chaid"`, a list |
+| Create split (categorical) | `categorical_split` | `"binary"` (CART), `"multiway"` (ID3/C4.5), `"significant"` (CHAID), `"all"`, a list |
+| Evaluate split | `split_evaluation` | `"information_gain"`, `"gain_ratio"`, `"gini"`, `"chi_square"`, `"distance"` (Mantaras), `"hellinger"` (HDDT), `"ccp"`, `"ccp_gini"` (CCPDT), `"twoing"`, `"dkm"`, `"g_statistic"`, `"kolmogorov_smirnov"`, `"misclassification"` |
+| Handle missing values | `missing_values` | `"error"`, `"impute"`, `"majority"`, `"c45"` (fractional cases), `"surrogate"` (CART) |
+| Stop criteria | `max_depth`, `min_samples_split`, `min_samples_leaf`, `min_gain`, `stop_alpha`, `max_leaf_nodes` (best-first), `max_purity` | |
+| Label leaf | `leaf_label` | `"majority"`, `"laplace"`, `"m_estimate"`, `"naive_bayes"` (NBTree), `"logistic"` (LMT) |
+| Prune tree | `pruning` | `None`, `"pessimistic"`, `"error_based"` (C4.5), `"reduced_error"`, `"cost_complexity"`, `"cv_cost_complexity"` (CART, 1-SE), `"minimum_error"`, `"critical_value"`, `"fisher"` (CCPDT) |
+
+Both trees accept `sample_weight`; the classifier also takes `class_weight`. The
+regressor uses `criterion` (`"squared_error"`, `"friedman_mse"`, `"poisson"`,
+`"anova_f"`) and `leaf_prediction` (`"mean"`, `"median"`), with the same split, missing
+value, stop and pruning components where they make sense.
+
+```python
+from pywhibo import WhiBoTreeClassifier, describe
+
+# categorical columns of a DataFrame (object / category / bool) are detected automatically
+clf = WhiBoTreeClassifier(
+    remove_insignificant="chi2_anova",
+    categorical_split="significant",   # CHAID-style grouping of categories
+    split_evaluation="ccp",            # Class Confidence Proportion, for imbalanced data
+    missing_values="c45",
+    pruning="fisher",
+).fit(X, y)
+print(clf.export_text())
+print(describe(clf))
+
+WhiBoTreeClassifier.from_preset("c45")   # id3, c45, cart, chaid, c45_missing, cart_cv, ctree,
+                                         # quest, hddt, ccpdt, extra_tree, random_tree, nbtree
+WhiBoTreeClassifier.from_code("C-S-D-!") # the paper's RIA-CSC-ES-PT notation
+```
+
+`tree_component_grid()` is the 80-algorithm space of Delibašić et al. (2011) for
+`GridSearchCV`.
+
+## Clustering: `WhiBoClustering`
+
+The generic clustering algorithm has three phases: initialization, refinement and,
+optionally, hierarchical division from `n_clusters` (minK) up to `max_clusters` (maxK),
+guided by a cluster evaluation measure, followed by optional merging.
+
+| Sub-problem | Parameter | Components |
+|---|---|---|
+| Normalize data | `normalization` | `"z"`, `"minmax"`, `"l1"`, `"l2"`, `"linf"`, `"mean"`, `"decimal_scaling"`, `"sigmoid"`, `"softmax"`, `"non_monotonic"`, `"comprehensive"`, any sklearn transformer |
+| Initialize representatives | `initialization` | `"random"`, `"forgy"`, `"kmeans++"`, `"kkz"`, `"quantile"`, `"ccia"`, `"pca"`, `"xmeans"`, `"gmeans"`, `"agnes"`, `"ward"`, `"diana"` |
+| Measure distance | `distance` | `"euclidean"`, `"squared_euclidean"`, `"manhattan"`, `"chebyshev"`, `"minkowski"` (`minkowski_p`), `"mahalanobis"`, `"canberra"`, `"cosine"`, `"correlation"`, `"sorensen"`, `"jensen_shannon"`, any SciPy metric |
+| Categorical / mixed data | `categorical_features`, `categorical_distance` | `"kprototypes"` (`categorical_gamma`), `"matching"`, `"gower"` |
+| Assign to clusters | `assignment` | `"hard"`, `"fuzzy"` (`fuzzifier`), `"trimmed"` (`trim_fraction`), `"balanced"` |
+| Update representatives | `update` | `"mean"`, `"median"`, `"medoid"`, `"trimmed_mean"`, `"geometric_mean"`, `"harmonic_mean"`, `"quadratic_mean"`, `"trimean"`, `"midhinge"`, `"midrange"`, `"online"`, `"spherical"`, `"geometric_median"`, `"minibatch"` |
+| Handle empty clusters | `empty_cluster` | `"keep"`, `"farthest"`, `"drop"` |
+| Evaluate clusters | `evaluation` | `"aic"`, `"bic"`, `"silhouette"`, `"compact"`, `"xb"`, `"connectivity"`, `"calinski_harabasz"`, `"davies_bouldin"`, `"gap"`, `"dunn"`, `"pbm"`, `"s_dbw"`, `"stability"` |
+| Choose cluster to split | `cluster_selection` | `"all"`, `"largest_sse"`, `"largest_size"`, `"largest_diameter"` |
+| Decide on a split | `split_decision` | `"global"`, `"xmeans_bic"`, `"gmeans"` (Anderson-Darling) |
+| Refine after a split | `refinement` | `"local"`, `"global"` |
+| Merge clusters | `merge` | `None`, `"closest"`, `"threshold"` |
+
+```python
+from pywhibo import WhiBoClustering
+
+WhiBoClustering(n_clusters=3).fit(X)        # k-means: identical partitions to sklearn KMeans
+
+model = WhiBoClustering(                    # a divisive algorithm that finds k itself
+    n_clusters=2, max_clusters=10, initialization="gmeans",
+    split_decision="gmeans", cluster_selection="largest_sse", refinement="global",
+).fit(X)
+model.n_clusters_, model.evaluation_history_
+```
+
+`cluster_component_grid()` is the 1008-algorithm space of Vukićević et al. (2012).
+
+## Rule induction: `WhiBoRuleClassifier`
+
+Separate-and-conquer rule learners decomposed after Fürnkranz (1999).
+
+| Sub-problem | Parameter | Components |
+|---|---|---|
+| Refinement | `refinement` | `"top_down"`, `"bottom_up"` |
+| Search strategy | `search_strategy` | `"hill_climbing"`, `"beam"` (`beam_width`), `"exhaustive"` (`max_conditions`) |
+| Search heuristic | `search_heuristic` | `"precision"`, `"laplace"`, `"m_estimate"`, `"foil_gain"`, `"wracc"`, `"correlation"`, `"entropy"`, `"ccp"`, `"accuracy"`, `"relative_cost"` |
+| Rule stopping | `rule_stopping` | `None`, `"min_coverage"`, `"likelihood_ratio"` (CN2), `"mdl"`, `"purity"` |
+| Rule pruning | `rule_pruning` | `None`, `"rep"`, `"irep"`, `"ripper"` |
+| Theory stopping | `theory_stopping` | `None`, `"max_rules"`, `"accuracy_on_prune_set"`, `"mdl"` |
+| Post-processing | `post_processing` | `None`, `"ripper_optimization"` |
+| Model type | `model_type` | `"frequency_ordered"` (RIPPER), `"ordered"` (CN2 decision list), `"unordered"` (CN2 rule set) |
+| Default rule | `default_rule` | `"uncovered"`, `"majority"` |
+
+Presets: `cn2_ordered`, `cn2_unordered`, `ripper`, `irep`, `foil`, `prism`;
+`rule_component_grid()` spans 540 algorithms. RIPPER's description length and
+optimization phase are simplified; FOIL is propositional.
+
+## Ensembles: `WhiBoEnsembleClassifier`
+
+| Sub-problem | Parameter | Components |
+|---|---|---|
+| Sample instances | `sampling` | `"none"`, `"bootstrap"`, `"subsample"`, `"balanced_bootstrap"` |
+| Sample features | `feature_sampling` | `None`, `"random_subspace"`, `"rotation"` (Rotation Forest) |
+| Reweight instances | `reweighting` | `None`, `"adaboost"` (SAMME), `"samme_r"` |
+| Combine members | `combination` | `"majority_vote"`, `"weighted_vote"`, `"average_proba"`, `"log_proba_sum"`, `"stacking"` |
+| Prune ensemble | `ensemble_pruning` | `None`, `"accuracy_ordering"`, `"kappa"`, `"reduce_error"` |
+
+Members default to `WhiBoTreeClassifier`; any scikit-learn classifier works. Presets:
+`bagging`, `random_forest`, `adaboost`, `random_subspace`, `rotation_forest`,
+`balanced_bagging`. A true per-node Random Forest is
+`WhiBoEnsembleClassifier.from_preset("bagging", base_params={"attribute_selection": "random"})`.
+
+## Nearest neighbours: `WhiBoKNNClassifier`, `WhiBoKNNRegressor`
+
+| Sub-problem | Parameter | Components |
+|---|---|---|
+| Normalize data | `normalization` | the clustering normalizations |
+| Weight features | `feature_weighting` | `"mutual_information"`, `"relief"` (ReliefF) |
+| Measure distance | `distance` | `"euclidean"`, `"manhattan"`, `"chebyshev"`, `"minkowski"`, `"mahalanobis"`, `"cosine"`, ... |
+| Select prototypes | `prototype_selection` | `"enn"`, `"renn"`, `"allknn"`, `"cnn"` |
+| Generate prototypes | `prototype_generation` | `"cluster_centres"`, `"lvq1"` |
+| Define neighbourhood | `neighbourhood` | `"k"`, `"radius"`, `"adaptive"` |
+| Weight votes | `vote_weighting` | `"uniform"`, `"inverse_distance"`, `"inverse_squared"`, kernels (`"gaussian"`, `"epanechnikov"`, `"tricube"`, ...), `"dudani"`, `"optimal"` |
+
+With default parameters the classifier reproduces scikit-learn's `KNeighborsClassifier`.
+
+## Bayesian network classifiers: `WhiBoBayesClassifier`
+
+| Sub-problem | Parameter | Components |
+|---|---|---|
+| Discretize numerical attributes | `discretization` | `"mdl"`, `"equal_width"`, `"equal_frequency"`, `"gaussian"`, `"kde"` |
+| Learn structure | `structure` | `"naive_bayes"`, `"selective_nb"`, `"tan"`, `"fan"`, `"kdb"` (`kdb_k`), `"aode"` |
+| Estimate parameters | `parameter_estimation` | `"laplace"`, `"mle"`, `"dirichlet"`, `"m_estimate"`, `"backoff"` |
+
+With `discretization="gaussian"` it reproduces `GaussianNB`; categorical naive Bayes with
+Laplace estimates reproduces `CategoricalNB(alpha=1)`.
+
+## Component catalogue
+
+```python
+import pywhibo
+pywhibo.catalogue("tree")              # ComponentInfo(name, description, source, reference, ...)
+pywhibo.catalogue_frame()              # every component of every family as a DataFrame
+print(pywhibo.describe(WhiBoTreeClassifier.from_preset("c45"), format="markdown"))
+```
+
+## Automatic algorithm design: `ComponentSearchCV`
+
+The evolutionary search of Jovanović et al. (2014) over the catalogued components: one
+gene per sub-problem, whose allele is a component plus its parameters. It uses uniform
+crossover, component or parameter mutation, roulette selection with elitism, a fitness
+cache, an optional surrogate phase on a sample, and CV folds re-drawn each generation.
+
+```python
+from pywhibo import ComponentSearchCV, WhiBoTreeClassifier
+
+search = ComponentSearchCV(WhiBoTreeClassifier(), population_size=15, n_generations=30,
+                           surrogate_generations=0.3, parameter_phase=0.4, random_state=0)
+search.fit(X, y)
+search.best_params_, search.best_score_, search.describe()
+# pandas.DataFrame(search.evaluations_) is the full evaluation log
+```
+
+`strategy="exhaustive"` tries every combination, and `search_space=` restricts the space.
+It works for every family, including clustering (scored by ARI against `y`, or by the
+silhouette).
+
+## Reproducing the component experiments
+
+```python
+from pywhibo import run_component_experiment, extract_component_rules, compare_two
+
+res = run_component_experiment({"iris": (X1, y1), "wine": (X2, y2)})  # 80 algorithms, 5x2cv F test
+res.to_frame()            # points (win 2 / draw 1 / loss 0) per algorithm, e.g. "!-B-G-!"
+res.to_frame("datasets")  # share of significantly different pairs
+print(extract_component_rules(res))  # which components make algorithms best or worst
+compare_two(est_a, est_b, X, y)      # Alpaydin's 5x2cv F test of two algorithms
+```
+
+## Custom components
+
+Every component parameter also accepts a callable with the signature of the built-in
+components (see the module docstrings of `pywhibo.<family>._components`), e.g.
+
+```python
+def purity_gain(parent, children):          # (K,), (n_candidates, n_branches, K)
+    return children.max(axis=-1).sum(axis=-1) - parent.max()
+
+WhiBoTreeClassifier(split_evaluation=purity_gain)
+```
+
+## Notes and limitations
+
+* **Missing values:**
+  * Trees support them through `missing_values`; the default `"error"` refuses them.
+  * Bayesian classifiers skip them when counting.
+  * Rule conditions are never satisfied by a missing value.
+  * Clustering, kNN and ensembles need complete data. Ensemble members get a float
+    matrix, so categorical columns must be encoded first.
+* **Clustering:** with `max_clusters` set, `n_clusters` is the *minimum* and
+  `n_clusters_` may be larger. `cluster_centers_` live in the normalized space, and
+  `inertia_` is the sum of distances (not squared distances as in `KMeans`).
+* **Speed:**
+  * With numba installed (`pip install pywhibo[fast]`), the binary numerical split
+    search of the ID3, C4.5, CART, CHAID and Mantaras evaluations runs in a compiled,
+    multi-threaded kernel (`engine="auto"`). Fitting 20 000 x 20 then takes about
+    0.25 s, against 0.5 s for scikit-learn and 1.3 s for the NumPy engine.
+  * Both engines build identical trees, also with sample weights.
+  * The first fit compiles the kernel (about 5 s, once; cached on disk).
+  * For clustering, numba runs the `"online"` and `"medoid"` updates.
+* **Ties:** split scores equal up to rounding error are ties, broken by the lowest
+  feature index.
+* **Class Confidence Proportion** (`split_evaluation="ccp"`) follows Liu et al. (2010):
+  CCP replaces the confidence inside each branch's entropy, the parent is uniform over
+  its classes, and branches are weighted by their share of the cases.
+  `pruning="fisher"` prunes with Fisher's exact test.
+
+## References
+
+* Delibašić, Jovanović, Vukićević, Suknović, Obradović (2011). Component-based decision
+  trees for classification. *Intelligent Data Analysis* 15(5).
+* Vukićević, Jovanović, Delibašić, Išljamović, Suknović (2012). Reusable component-based
+  architecture for decision tree algorithm design. *Int. J. on Artificial Intelligence Tools*,
+  doi:10.1142/S0218213012500224.
+* Delibašić, Vukićević, Jovanović, Kirchner, Ruhland, Suknović (2012). An architecture for
+  component-based design of representative-based clustering algorithms. *Data & Knowledge Engineering* 75.
+* Vukićević, Delibašić, Jovanović, Suknović, Obradović (2012). A method for design of
+  data-tailored partitioning algorithms for optimizing the number of clusters in microarray analysis.
+* Jovanović, Delibašić, Vukićević, Suknović, Martić (2014). Evolutionary approach for
+  automatic generation of decision tree algorithms. *Intelligent Data Analysis* 18(1):63-77,
+  doi:10.3233/IDA-130628; Jovanović (2016), PhD thesis, University of Belgrade.
+* Liu, Chawla, Cieslak, Chawla (2010). A robust decision tree algorithm for imbalanced
+  data sets. *SIAM SDM*, 766-777.
+* Fürnkranz (1999). Separate-and-conquer rule learning. *Artificial Intelligence Review* 13:3-54.
+* Alpaydın (1999). Combined 5x2 cv F test for comparing supervised classification learning
+  algorithms. *Neural Computation* 11:1885-1892.
+* R package [`whiboclustering`](https://cran.r-project.org/package=whiboclustering).

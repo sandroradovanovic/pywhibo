@@ -1,0 +1,61 @@
+"""pywhibo: white-box, component-based machine learning for scikit-learn.
+
+A Python port and extension of the WhiBo framework (Faculty of
+Organizational Sciences, University of Belgrade): algorithms are assembled
+from reusable components, one per sub-problem, so known algorithms can be
+reproduced and new ones built by swapping a single component.
+
+Families: decision trees (classification and regression), clustering,
+separate-and-conquer rule induction, ensembles, nearest neighbours and
+Bayesian network classifiers. :mod:`pywhibo.catalogue` describes every
+component, :class:`ComponentSearchCV` searches the component space and
+:mod:`pywhibo.experiments` reproduces the component experiments of the
+WhiBo papers.
+"""
+
+from .bayes import WhiBoBayesClassifier, bayes_component_grid
+from . import catalogue  # a module that is also callable: pywhibo.catalogue('tree')
+from .catalogue import catalogue_frame, describe
+from .cluster import WhiBoClustering, cluster_component_grid
+from .ensemble import WhiBoEnsembleClassifier, ensemble_component_grid
+from .experiments import (
+    compare_two,
+    extract_component_rules,
+    five_by_two_cv_f_test,
+    fold_scores,
+    run_component_experiment,
+)
+from .neighbors import WhiBoKNNClassifier, WhiBoKNNRegressor, neighbors_component_grid
+from .rules import WhiBoRuleClassifier, rule_component_grid
+from .search import ComponentSearchCV, search_space_from_catalogue
+from .tree import WhiBoTreeClassifier, WhiBoTreeRegressor, tree_component_grid
+
+__version__ = "0.2.0"
+
+__all__ = [
+    "WhiBoTreeClassifier",
+    "WhiBoTreeRegressor",
+    "WhiBoClustering",
+    "WhiBoRuleClassifier",
+    "WhiBoEnsembleClassifier",
+    "WhiBoKNNClassifier",
+    "WhiBoKNNRegressor",
+    "WhiBoBayesClassifier",
+    "tree_component_grid",
+    "cluster_component_grid",
+    "rule_component_grid",
+    "ensemble_component_grid",
+    "neighbors_component_grid",
+    "bayes_component_grid",
+    "ComponentSearchCV",
+    "search_space_from_catalogue",
+    "catalogue",
+    "catalogue_frame",
+    "describe",
+    "compare_two",
+    "extract_component_rules",
+    "five_by_two_cv_f_test",
+    "fold_scores",
+    "run_component_experiment",
+    "__version__",
+]
