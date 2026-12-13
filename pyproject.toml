@@ -32,8 +32,10 @@ dependencies = [
 ]
 
 [project.urls]
+Homepage = "https://github.com/sandroradovanovic/pywhibo"
 Documentation = "https://pywhibo.readthedocs.io"
-# Homepage, Source and Issues are added once the GitHub username is confirmed.
+Source = "https://github.com/sandroradovanovic/pywhibo"
+Issues = "https://github.com/sandroradovanovic/pywhibo/issues"
 
 [project.optional-dependencies]
 fast = ["numba>=0.58"]

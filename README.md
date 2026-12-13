@@ -4,7 +4,7 @@ White-box, component-based machine learning for scikit-learn: a Python port and
 extension of the [WhiBo](https://whibo.fon.bg.ac.rs) framework (Faculty of
 Organizational Sciences, University of Belgrade).
 
-Author: Sandro Radovanović
+Author: Sandro Radovanović · [Documentation](https://pywhibo.readthedocs.io) · [Source](https://github.com/sandroradovanovic/pywhibo)
 
 In WhiBo an algorithm is not a black box but an assembly of *reusable components*, one
 per sub-problem. Classic algorithms (ID3, C4.5, CART, CHAID, k-means, X-means, CN2,

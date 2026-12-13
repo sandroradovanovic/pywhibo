@@ -69,6 +69,11 @@ html_static_path = ["_static"]
 html_theme_options = {
     "show_toc_level": 2,
     "navigation_with_keys": False,
+    "github_url": "https://github.com/sandroradovanovic/pywhibo",
+    "icon_links": [
+        {"name": "PyPI", "url": "https://pypi.org/project/pywhibo/",
+         "icon": "fa-brands fa-python"},
+    ],
 }
 
 # ---------------------------------------------------------------------------
