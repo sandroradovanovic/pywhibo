@@ -1,0 +1,100 @@
+cff-version: 1.2.0
+message: >-
+  If you use pywhibo in your research, please cite the software as below.
+  Please also cite the WhiBo papers that describe the component-based
+  approach your work relies on (listed under references).
+type: software
+title: "pywhibo: component-based (white-box) machine learning algorithms for Python"
+abstract: >-
+  pywhibo is a scikit-learn compatible port and extension of the WhiBo
+  component-based framework. Decision trees, clustering, rule induction,
+  ensembles, nearest neighbours and Bayesian network classifiers are
+  assembled from interchangeable, documented components, and the
+  component space can be searched automatically.
+authors:
+  - family-names: "Radovanović"
+    given-names: "Sandro"
+version: 0.2.0
+date-released: "2026-12-13"
+license: GPL-3.0-or-later
+repository-code: "https://github.com/sandroradovanovic/pywhibo"
+url: "https://pywhibo.readthedocs.io"
+keywords:
+  - machine learning
+  - component-based design
+  - white-box algorithms
+  - decision trees
+  - clustering
+  - scikit-learn
+references:
+  - type: article
+    title: "Component-based decision trees for classification"
+    authors:
+      - family-names: "Delibašić"
+        given-names: "Boris"
+      - family-names: "Jovanović"
+        given-names: "Miloš"
+      - family-names: "Vukićević"
+        given-names: "Milan"
+      - family-names: "Suknović"
+        given-names: "Milija"
+      - family-names: "Obradović"
+        given-names: "Zoran"
+    journal: "Intelligent Data Analysis"
+    volume: 15
+    issue: 5
+    year: 2011
+  - type: article
+    title: "Reusable component-based architecture for decision tree algorithm design"
+    authors:
+      - family-names: "Vukićević"
+        given-names: "Milan"
+      - family-names: "Jovanović"
+        given-names: "Miloš"
+      - family-names: "Delibašić"
+        given-names: "Boris"
+      - family-names: "Išljamović"
+        given-names: "Sonja"
+      - family-names: "Suknović"
+        given-names: "Milija"
+    journal: "International Journal on Artificial Intelligence Tools"
+    year: 2012
+    doi: "10.1142/S0218213012500224"
+  - type: article
+    title: "An architecture for component-based design of representative-based clustering algorithms"
+    authors:
+      - family-names: "Delibašić"
+        given-names: "Boris"
+      - family-names: "Vukićević"
+        given-names: "Milan"
+      - family-names: "Jovanović"
+        given-names: "Miloš"
+      - family-names: "Kirchner"
+        given-names: "Kathrin"
+      - family-names: "Ruhland"
+        given-names: "Johannes"
+      - family-names: "Suknović"
+        given-names: "Milija"
+    journal: "Data & Knowledge Engineering"
+    volume: 75
+    year: 2012
+  - type: article
+    title: "Evolutionary approach for automated component-based decision tree algorithm design"
+    authors:
+      - family-names: "Jovanović"
+        given-names: "Miloš"
+      - family-names: "Delibašić"
+        given-names: "Boris"
+      - family-names: "Vukićević"
+        given-names: "Milan"
+      - family-names: "Suknović"
+        given-names: "Milija"
+      - family-names: "Martić"
+        given-names: "Milan"
+    journal: "Intelligent Data Analysis"
+    volume: 18
+    issue: 1
+    start: 63
+    end: 77
+    year: 2014
+    doi: "10.3233/IDA-130628"

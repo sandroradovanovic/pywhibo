@@ -275,3 +275,26 @@ WhiBoTreeClassifier(split_evaluation=purity_gain)
 * Alpaydın (1999). Combined 5x2 cv F test for comparing supervised classification learning
   algorithms. *Neural Computation* 11:1885-1892.
 * R package [`whiboclustering`](https://cran.r-project.org/package=whiboclustering).
+
+## Citing pywhibo
+
+If you use pywhibo in your research, please cite it as:
+
+> Radovanović, S. (2026). *pywhibo: component-based (white-box) machine learning
+> algorithms for Python* (Version 0.2.0) [Computer software].
+> https://github.com/sandroradovanovic/pywhibo
+
+```bibtex
+@software{radovanovic_pywhibo_2026,
+  author  = {Radovanović, Sandro},
+  title   = {pywhibo: component-based (white-box) machine learning algorithms for Python},
+  year    = {2026},
+  version = {0.2.0},
+  license = {GPL-3.0-or-later},
+  url     = {https://github.com/sandroradovanovic/pywhibo}
+}
+```
+
+Please also cite the WhiBo papers listed under [References](#references) that describe
+the approach you use. GitHub's **Cite this repository** button (from `CITATION.cff`)
+gives the same citation in APA and BibTeX.
