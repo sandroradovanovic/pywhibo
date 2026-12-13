@@ -30,7 +30,7 @@ from .rules import WhiBoRuleClassifier, rule_component_grid
 from .search import ComponentSearchCV, search_space_from_catalogue
 from .tree import WhiBoTreeClassifier, WhiBoTreeRegressor, tree_component_grid
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = [
     "WhiBoTreeClassifier",

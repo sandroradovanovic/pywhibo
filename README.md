@@ -281,7 +281,7 @@ WhiBoTreeClassifier(split_evaluation=purity_gain)
 If you use pywhibo in your research, please cite it as:
 
 > Radovanović, S. (2026). *pywhibo: component-based (white-box) machine learning
-> algorithms for Python* (Version 0.2.0) [Computer software].
+> algorithms for Python* (Version 0.2.1) [Computer software].
 > https://github.com/sandroradovanovic/pywhibo
 
 ```bibtex
@@ -289,7 +289,7 @@ If you use pywhibo in your research, please cite it as:
   author  = {Radovanović, Sandro},
   title   = {pywhibo: component-based (white-box) machine learning algorithms for Python},
   year    = {2026},
-  version = {0.2.0},
+  version = {0.2.1},
   license = {GPL-3.0-or-later},
   url     = {https://github.com/sandroradovanovic/pywhibo}
 }
