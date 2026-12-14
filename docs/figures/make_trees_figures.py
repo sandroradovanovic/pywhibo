@@ -262,6 +262,8 @@ def pruning_methods():
         ("minimum_error", dict(pruning="minimum_error")),
         ("critical_value", dict(pruning="critical_value")),
         ("fisher", dict(pruning="fisher")),
+        ("mdl", dict(pruning="mdl")),
+        ("optimal_size", dict(pruning="optimal_size")),
     ]
     cv = StratifiedKFold(5, shuffle=True, random_state=0)
     labels, acc, leaves = [], [], []
@@ -271,7 +273,7 @@ def pruning_methods():
         leaves.append(clf.fit(X, y).get_n_leaves())
         labels.append(label)
     colours = [PALETTE[7]] + [PALETTE[0]] * (len(configs) - 1)
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(8, 3.5))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(8.5, 3.6))
     pos = np.arange(len(labels))
     ax1.bar(pos, leaves, color=colours)
     ax1.set_yscale("log")
@@ -446,6 +448,59 @@ def oblique_boundaries():
     save(fig, "oblique_boundaries.png")
 
 
+# ---------------------------------------------------------------------------
+# Selection bias of the attribute selection components
+# ---------------------------------------------------------------------------
+
+
+def selection_bias():
+    """How often each attribute is chosen at the root when no attribute is related to y."""
+    from pywhibo.tree._components import (
+        guide_selection,
+        significance_selection,
+    )
+
+    rng = np.random.default_rng(0)
+    n, trials = 200, 300
+    names = ["2 values", "4 values", "10 values", "continuous"]
+    counts = {key: np.zeros(4) for key in ["None (joint search)", "significance", "guide",
+                                           "permutation"]}
+    for _ in range(trials):
+        X = np.column_stack([rng.integers(0, 2, n), rng.integers(0, 4, n),
+                             rng.integers(0, 10, n), rng.normal(size=n)]).astype(float)
+        y = rng.integers(0, 2, n)
+        root = WhiBoTreeClassifier(max_depth=1).fit(X, y).tree_
+        if not root.is_leaf:
+            counts["None (joint search)"][root.feature] += 1
+        counts["significance"][significance_selection(X, y, 2, np.zeros(4, bool),
+                                                      np.arange(4))[0]] += 1
+        counts["guide"][guide_selection(X, y, 2, np.zeros(4, bool), np.arange(4))[0]] += 1
+    # permutation selection stops on noise, so measure its choice without the stop
+    for _ in range(trials // 3):
+        X = np.column_stack([rng.integers(0, 2, n), rng.integers(0, 4, n),
+                             rng.integers(0, 10, n), rng.normal(size=n)]).astype(float)
+        y = rng.integers(0, 2, n)
+        root = WhiBoTreeClassifier(attribute_selection="permutation", selection_alpha=0.99,
+                                   n_permutations=19, max_depth=1,
+                                   random_state=int(rng.integers(1 << 30))).fit(X, y).tree_
+        if not root.is_leaf:
+            counts["permutation"][root.feature] += 1
+    fig, ax = plt.subplots(figsize=(7.5, 3.4))
+    width = 0.2
+    pos = np.arange(4)
+    for i, (label, c) in enumerate(counts.items()):
+        ax.bar(pos + (i - 1.5) * width, c / c.sum(), width, label=label, color=PALETTE[i])
+    ax.axhline(0.25, color="black", lw=1, ls="--")
+    ax.text(-0.45, 0.262, "unbiased (1/4)", fontsize=8, ha="left")
+    ax.set_xticks(pos, names)
+    ax.set_ylabel("share of root splits")
+    ax.set_xlabel("noise attribute")
+    ax.legend(fontsize=8, ncol=2)
+    ax.set_title("Root attribute chosen when no attribute is related to the class "
+                 f"({n} cases, {trials} data sets)", fontsize=9.5)
+    save(fig, "selection_bias.png")
+
+
 if __name__ == "__main__":
     flow_chart()
     impurity_curves()
@@ -456,3 +511,4 @@ if __name__ == "__main__":
     imbalance()
     leaf_labels()
     oblique_boundaries()
+    selection_bias()

@@ -8,7 +8,9 @@ algorithm serves both tasks.
 
 from __future__ import annotations
 
+import functools
 import heapq
+import inspect
 import numbers
 
 import numpy as np
@@ -232,6 +234,16 @@ def tree_component_grid():
     }
 
 
+def _bind_options(component, options):
+    """Bind the keyword options a component declares (e.g. ``entropy_order``, ``prior``)."""
+    try:
+        params = inspect.signature(component).parameters
+    except (TypeError, ValueError):
+        return component
+    bound = {k: v for k, v in options.items() if k in params}
+    return functools.partial(component, **bound) if bound else component
+
+
 def _is_missing(value):
     return value is None or (isinstance(value, float) and value != value)
 
@@ -409,6 +421,17 @@ class _BaseWhiBoTree(BaseEstimator):
         _check_int("pruning_folds", self.pruning_folds, 2)
         _check_int("oblique_trials", self.oblique_trials, 1)
         _check_int("max_oblique_features", self.max_oblique_features, 1, allow_none=True)
+        _check_int("n_permutations", self.n_permutations, 1)
+        _check_int("pruning_leaves", self.pruning_leaves, 1, allow_none=True)
+        _check_fraction("selection_alpha", self.selection_alpha)
+        if (isinstance(self.attribute_selection, str) and self.attribute_selection in (
+                "permutation", "permutation_test")
+                and 1.0 / (self.n_permutations + 1) >= self.selection_alpha):
+            raise ValueError(
+                f"n_permutations={self.n_permutations} cannot give a p-value below "
+                f"selection_alpha={self.selection_alpha}: the smallest p-value is "
+                f"1 / (n_permutations + 1). Use n_permutations >= "
+                f"{int(np.ceil(1.0 / self.selection_alpha))}.")
         _check_fraction("pruning_fraction", self.pruning_fraction)
         _check_fraction("stop_alpha", self.stop_alpha, allow_none=True)
         if not isinstance(self.ccp_alpha, numbers.Real) or self.ccp_alpha < 0:
@@ -438,7 +461,11 @@ class _BaseWhiBoTree(BaseEstimator):
             X[:, self.categorical_features_] < 0).any()) if self._missing in (
             "majority", "c45", "surrogate") else False
         self._unit_weights = bool(np.all(w == 1.0))
+        self._class_prior = (np.bincount(y, weights=w, minlength=self._n_targets) / w.sum()
+                             if self._is_classifier_tree else None)
         self._setup_components()
+        self._criterion = _bind_options(self._criterion, dict(
+            entropy_order=getattr(self, "entropy_order", 2.0), prior=self._class_prior))
 
         index = np.flatnonzero(w > 0)
         grow_idx, prune_idx = index, None
@@ -465,6 +492,7 @@ class _BaseWhiBoTree(BaseEstimator):
                 pruning_alpha=getattr(self, "pruning_alpha", 0.05),
                 critical_quantile=getattr(self, "critical_quantile", 0.25),
                 pruning_folds=self.pruning_folds,
+                pruning_leaves=self.pruning_leaves,
                 random_state=self._rng,
                 grow=lambda idx: self._grow(X, y, w, idx),
                 holdout_node_errors=lambda root, idx: self._node_errors(root, X, y, w, idx),
@@ -479,7 +507,7 @@ class _BaseWhiBoTree(BaseEstimator):
         self.feature_importances_ = self._importances()
         for attr in ("_criterion", "_numba_criterion", "_cat_splitters", "_num_splitters", "_ria",
                      "_selection", "_rng", "_prune_fn", "_leaf_fn", "_has_missing",
-                     "_unit_weights", "_oblique"):
+                     "_unit_weights", "_oblique", "_class_prior"):
             if hasattr(self, attr):
                 delattr(self, attr)
         return self
@@ -531,7 +559,7 @@ class _BaseWhiBoTree(BaseEstimator):
             return True
         return self._is_pure(node)
 
-    def _candidate_features(self, X, y, idx, node):
+    def _candidate_features(self, X, y, idx, wn, node):
         features = np.arange(X.shape[1])
         if self._ria is None and self._selection is None:
             return features
@@ -543,15 +571,35 @@ class _BaseWhiBoTree(BaseEstimator):
             features = np.asarray(self._selection(
                 X_node, y_node, self._n_targets, self.categorical_features_, features,
                 rng=self._rng, alpha=getattr(self, "selection_alpha", 0.05),
-                max_features=self.max_features,
+                max_features=self.max_features, n_permutations=self.n_permutations,
+                score_feature=lambda j, perm: self._feature_score(X, y, idx, wn, j, perm),
             ), dtype=np.intp)
         return features
+
+    def _feature_score(self, X, y, idx, wn, j, permutation=None):
+        """Best split score of feature ``j`` at the node, with the node's labels permuted."""
+        if permutation is not None:
+            y = y.copy()
+            y[idx] = y[idx[permutation]]
+            wn = wn[permutation]
+        col = X[idx, j]
+        known = (col >= 0) if self.categorical_features_[j] else ~np.isnan(col)
+        kidx, kw = idx[known], wn[known]
+        if len(kidx) < 2:
+            return -np.inf
+        counts = self._stats(y, kidx, kw)
+        if self.categorical_features_[j]:
+            found = self._categorical_candidates(X[kidx, j], j, y, kidx, kw, counts)
+        else:
+            found = self._numerical_candidates(X, y, kidx, kw, counts, [j])
+        scores = [c[0] for c in found if np.isfinite(c[0])]
+        return max(scores) if scores else -np.inf
 
     def _best_split(self, X, y, idx, wn, node):
         n = len(idx)
         if self._stop(node, n):
             return None
-        features = self._candidate_features(X, y, idx, node)
+        features = self._candidate_features(X, y, idx, wn, node)
         if len(features) == 0:
             return None
         is_cat = self.categorical_features_[features]
@@ -1090,7 +1138,11 @@ class WhiBoTreeClassifier(ClassifierMixin, _BaseWhiBoTree):
         when no attribute is significant at ``selection_alpha``; ``"random"``
         searches a random subset of ``max_features`` attributes per node.
     selection_alpha : float, default=0.05
-        Significance level of ``attribute_selection="ctree"``.
+        Significance level of ``attribute_selection="ctree"`` and
+        ``"permutation"`` (the node is not split when no attribute is
+        significant).
+    n_permutations : int, default=99
+        Label permutations per attribute for ``attribute_selection="permutation"``.
     max_features : int, float, "sqrt", "log2" or None, default=None
         Number of attributes drawn per node by ``attribute_selection="random"``
         (None means "sqrt").
@@ -1130,10 +1182,18 @@ class WhiBoTreeClassifier(ClassifierMixin, _BaseWhiBoTree):
         ``"gain_ratio"`` (C4.5), ``"gini"`` (CART), ``"chi_square"`` (CHAID),
         ``"distance"`` (Mantaras), ``"hellinger"`` (HDDT), ``"ccp"`` (CCPDT),
         ``"twoing"``, ``"dkm"``, ``"g_statistic"``, ``"kolmogorov_smirnov"``,
-        ``"misclassification"``. A callable receives ``(parent_counts,
-        children_counts)`` with shapes ``(n_classes,)`` and ``(n_candidates,
-        n_branches, n_classes)`` and returns one score per candidate (higher
-        is better).
+        ``"misclassification"``, ``"tsallis"`` and ``"renyi"`` (entropy
+        families of order ``entropy_order``), ``"grassberger"``
+        (bias-corrected information gain), ``"asymmetric_entropy"``,
+        ``"auc"`` (AUCsplit) or ``"bayes"`` (Buntine's Bayes factor). A
+        callable receives ``(parent_counts, children_counts)`` with shapes
+        ``(n_classes,)`` and ``(n_candidates, n_branches, n_classes)`` and
+        returns one score per candidate (higher is better); keyword-only
+        arguments named ``entropy_order`` or ``prior`` (the training class
+        distribution) are filled in by the tree.
+    entropy_order : float, default=2.0
+        Order ``q`` of ``"tsallis"`` and ``alpha`` of ``"renyi"`` (1 gives
+        Shannon entropy; ``"tsallis"`` at 2 is the Gini decrease).
     missing_values : {"error", "impute", "majority", "c45", "surrogate"}, default="error"
         Sub-problem *Handle missing values* (NaN, or None in categorical
         columns): refuse them, impute the training mean/mode, send them to
@@ -1170,7 +1230,11 @@ class WhiBoTreeClassifier(ClassifierMixin, _BaseWhiBoTree):
         ``"error_based"`` (C4.5 EBP), ``"reduced_error"`` (REP, uses a hold-out
         set), ``"cost_complexity"`` (CART), ``"cv_cost_complexity"`` (CART with
         cross-validation and the 1-SE rule), ``"minimum_error"``,
-        ``"critical_value"`` or ``"fisher"`` (CCPDT).
+        ``"critical_value"``, ``"fisher"`` (CCPDT), ``"mdl"`` (minimum
+        description length) or ``"optimal_size"`` (OPT).
+    pruning_leaves : int, default=None
+        Leaf budget of ``pruning="optimal_size"``: the best subtree with at
+        most this many leaves. None chooses the size by cross-validation.
     pruning_confidence : float, default=0.25
         Confidence factor of error-based pruning.
     pruning_fraction : float, default=1/3
@@ -1252,6 +1316,9 @@ class WhiBoTreeClassifier(ClassifierMixin, _BaseWhiBoTree):
         numerical_split="binary",
         n_quantiles=32,
         chaid_bins=10,
+        entropy_order=2.0,
+        n_permutations=99,
+        pruning_leaves=None,
         oblique_split=None,
         oblique_trials=5,
         max_oblique_features=None,
@@ -1291,6 +1358,9 @@ class WhiBoTreeClassifier(ClassifierMixin, _BaseWhiBoTree):
         self.numerical_split = numerical_split
         self.n_quantiles = n_quantiles
         self.chaid_bins = chaid_bins
+        self.entropy_order = entropy_order
+        self.n_permutations = n_permutations
+        self.pruning_leaves = pruning_leaves
         self.oblique_split = oblique_split
         self.oblique_trials = oblique_trials
         self.max_oblique_features = max_oblique_features
@@ -1379,6 +1449,8 @@ class WhiBoTreeClassifier(ClassifierMixin, _BaseWhiBoTree):
         _check_fraction("max_purity", self.max_purity, closed=True, allow_none=True)
         if not isinstance(self.leaf_m, numbers.Real) or self.leaf_m < 0:
             raise ValueError("leaf_m must be >= 0.")
+        if not isinstance(self.entropy_order, numbers.Real) or self.entropy_order <= 0:
+            raise ValueError("entropy_order must be > 0.")
         if self.engine not in ("auto", "numpy", "numba"):
             raise ValueError("engine must be 'auto', 'numpy' or 'numba'.")
         if self.engine == "numba" and not _numba.AVAILABLE:
@@ -1511,8 +1583,14 @@ default="squared_error"
         Sub-problem *Evaluate split*. A callable receives ``(parent_stats,
         children_stats)`` with shapes ``(3,)`` and ``(n_candidates,
         n_branches, 3)`` holding ``(w, w y, w y^2)``.
-    attribute_selection : None, "random" or callable, default=None
-        Sub-problem *Select attribute* (``"random"``: random subspace).
+    attribute_selection : None, "random", "guide", "permutation" or callable, default=None
+        Sub-problem *Select attribute*: ``"random"`` (random subspace),
+        ``"guide"`` (GUIDE's curvature tests on residual signs) or
+        ``"permutation"`` (permutation test of the best split, with a stop).
+    selection_alpha : float, default=0.05
+        Significance level of ``attribute_selection="permutation"``.
+    n_permutations : int, default=99
+        Label permutations per attribute for ``attribute_selection="permutation"``.
     max_features : int, float, "sqrt", "log2" or None, default=None
         Attributes drawn per node by ``attribute_selection="random"``.
     numerical_split : {"binary", "quantile", "random"} or list, default="binary"
@@ -1543,8 +1621,11 @@ default=None
     leaf_prediction : {"mean", "median"} or callable, default="mean"
         Sub-problem *Label leaf*. A callable receives ``(y, sample_weight)``
         of the leaf's training cases.
-    pruning : {None, "reduced_error", "cost_complexity", "cv_cost_complexity"}, default=None
+    pruning : {None, "reduced_error", "cost_complexity", "cv_cost_complexity", \
+"optimal_size"}, default=None
         Sub-problem *Prune tree*, with squared error as the error measure.
+    pruning_leaves : int, default=None
+        Leaf budget of ``pruning="optimal_size"`` (None: cross-validation).
     pruning_fraction, ccp_alpha, pruning_folds
         Parameters of the pruning components.
     categorical_features : "auto", None, array-like of int, str or bool, default="auto"
@@ -1572,6 +1653,8 @@ default=None
         self,
         criterion="squared_error",
         attribute_selection=None,
+        selection_alpha=0.05,
+        n_permutations=99,
         max_features=None,
         numerical_split="binary",
         n_quantiles=32,
@@ -1592,11 +1675,14 @@ default=None
         pruning_fraction=1 / 3,
         ccp_alpha=0.0,
         pruning_folds=5,
+        pruning_leaves=None,
         categorical_features="auto",
         random_state=None,
     ):
         self.criterion = criterion
         self.attribute_selection = attribute_selection
+        self.selection_alpha = selection_alpha
+        self.n_permutations = n_permutations
         self.max_features = max_features
         self.numerical_split = numerical_split
         self.n_quantiles = n_quantiles
@@ -1617,6 +1703,7 @@ default=None
         self.pruning_fraction = pruning_fraction
         self.ccp_alpha = ccp_alpha
         self.pruning_folds = pruning_folds
+        self.pruning_leaves = pruning_leaves
         self.categorical_features = categorical_features
         self.random_state = random_state
 

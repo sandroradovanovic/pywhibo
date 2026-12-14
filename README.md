@@ -44,21 +44,22 @@ Runnable examples are in [examples/](examples/); the Sphinx documentation is in
 | Sub-problem | Parameter | Components |
 |---|---|---|
 | Remove insignificant attributes | `remove_insignificant` | `None`, `"chi2_anova"`, `SignificanceFilter(...)` |
-| Select attribute | `attribute_selection` | `None` (joint search), `"significance"` (QUEST/GUIDE), `"ctree"` (conditional inference), `"random"` (Random Forest, `max_features`) |
+| Select attribute | `attribute_selection` | `None` (joint search), `"significance"` (QUEST), `"guide"` (GUIDE curvature tests), `"ctree"` (conditional inference), `"permutation"` (Frank & Witten permutation tests), `"random"` (Random Forest, `max_features`) |
 | Create split (numerical) | `numerical_split` | `"binary"`, `"quantile"`, `"random"` (Extra-Trees), `"multiway_mdl"` (Fayyad-Irani), `"chaid"`, a list |
 | Create split (oblique) | `oblique_split` | `None` (axis-parallel), `"oc1"` (OC1), `"cart_lc"` (CART-LC), `"householder"` (HHCART), `"lda"`, `"logistic"`, `"random_projection"` (Forest-RC/SPORF); `max_oblique_features`, `oblique_trials` |
-| Create split (categorical) | `categorical_split` | `"binary"` (CART), `"multiway"` (ID3/C4.5), `"significant"` (CHAID), `"all"`, a list |
-| Evaluate split | `split_evaluation` | `"information_gain"`, `"gain_ratio"`, `"gini"`, `"chi_square"`, `"distance"` (Mantaras), `"hellinger"` (HDDT), `"ccp"`, `"ccp_gini"` (CCPDT), `"twoing"`, `"dkm"`, `"g_statistic"`, `"kolmogorov_smirnov"`, `"misclassification"` |
+| Create split (categorical) | `categorical_split` | `"binary"` (CART), `"multiway"` (ID3/C4.5), `"significant"` (CHAID), `"pca_ordering"` (Coppersmith et al.), `"all"`, a list |
+| Evaluate split | `split_evaluation` | `"information_gain"`, `"gain_ratio"`, `"gini"`, `"chi_square"`, `"distance"` (Mantaras), `"hellinger"` (HDDT), `"ccp"`, `"ccp_gini"` (CCPDT), `"twoing"`, `"dkm"`, `"g_statistic"`, `"kolmogorov_smirnov"`, `"misclassification"`, `"tsallis"`, `"renyi"` (`entropy_order`), `"grassberger"`, `"asymmetric_entropy"`, `"auc"` (AUCsplit), `"bayes"` (Buntine) |
 | Handle missing values | `missing_values` | `"error"`, `"impute"`, `"majority"`, `"c45"` (fractional cases), `"surrogate"` (CART) |
 | Stop criteria | `max_depth`, `min_samples_split`, `min_samples_leaf`, `min_gain`, `stop_alpha`, `max_leaf_nodes` (best-first), `max_purity` | |
 | Label leaf | `leaf_label` | `"majority"`, `"laplace"`, `"m_estimate"`, `"naive_bayes"` (NBTree), `"logistic"` (LMT) |
-| Prune tree | `pruning` | `None`, `"pessimistic"`, `"error_based"` (C4.5), `"reduced_error"`, `"cost_complexity"`, `"cv_cost_complexity"` (CART, 1-SE), `"minimum_error"`, `"critical_value"`, `"fisher"` (CCPDT) |
+| Prune tree | `pruning` | `None`, `"pessimistic"`, `"error_based"` (C4.5), `"reduced_error"`, `"cost_complexity"`, `"cv_cost_complexity"` (CART, 1-SE), `"minimum_error"`, `"critical_value"`, `"fisher"` (CCPDT), `"mdl"`, `"optimal_size"` (OPT, `pruning_leaves`) |
 
 Both trees accept `sample_weight`; the classifier also takes `class_weight`. The
 regressor uses `criterion` (`"squared_error"`, `"friedman_mse"`, `"poisson"`,
 `"anova_f"`) and `leaf_prediction` (`"mean"`, `"median"`), with the same split, missing
 value, stop and pruning components where they make sense (oblique splits: `"cart_lc"`,
-`"oc1"`, `"linear"`, `"random_projection"`).
+`"oc1"`, `"linear"`, `"random_projection"`; attribute selection: `"guide"`, `"permutation"`;
+pruning: `"optimal_size"`).
 
 Oblique splits test a linear combination of numerical attributes, `w . x <= t`, and are
 used where they beat the best axis-parallel split; they combine with every other component:
@@ -99,18 +100,18 @@ guided by a cluster evaluation measure, followed by optional merging.
 
 | Sub-problem | Parameter | Components |
 |---|---|---|
-| Normalize data | `normalization` | `"z"`, `"minmax"`, `"l1"`, `"l2"`, `"linf"`, `"mean"`, `"decimal_scaling"`, `"sigmoid"`, `"softmax"`, `"non_monotonic"`, `"comprehensive"`, any sklearn transformer |
-| Initialize representatives | `initialization` | `"random"`, `"forgy"`, `"kmeans++"`, `"kkz"`, `"quantile"`, `"ccia"`, `"pca"`, `"xmeans"`, `"gmeans"`, `"agnes"`, `"ward"`, `"diana"` |
-| Measure distance | `distance` | `"euclidean"`, `"squared_euclidean"`, `"manhattan"`, `"chebyshev"`, `"minkowski"` (`minkowski_p`), `"mahalanobis"`, `"canberra"`, `"cosine"`, `"correlation"`, `"sorensen"`, `"jensen_shannon"`, any SciPy metric |
+| Normalize data | `normalization` | `"z"`, `"minmax"`, `"l1"`, `"l2"`, `"linf"`, `"mean"`, `"decimal_scaling"`, `"sigmoid"`, `"softmax"`, `"non_monotonic"`, `"comprehensive"`, `"robust"`, `"yeo_johnson"`, any sklearn transformer |
+| Initialize representatives | `initialization` | `"random"`, `"forgy"`, `"kmeans++"`, `"kkz"`, `"quantile"`, `"ccia"`, `"pca"`, `"xmeans"`, `"gmeans"`, `"agnes"`, `"ward"`, `"diana"`, `"greedy_kmeans++"`, `"var_part"`, `"kaufman"`, `"anomalous_pattern"` (iK-means) |
+| Measure distance | `distance` | `"euclidean"`, `"squared_euclidean"`, `"manhattan"`, `"chebyshev"`, `"minkowski"` (`minkowski_p`), `"mahalanobis"`, `"canberra"`, `"cosine"`, `"correlation"`, `"sorensen"`, `"jensen_shannon"`, `"kl_divergence"`, `"itakura_saito"`, any SciPy metric |
 | Categorical / mixed data | `categorical_features`, `categorical_distance` | `"kprototypes"` (`categorical_gamma`), `"matching"`, `"gower"` |
-| Assign to clusters | `assignment` | `"hard"`, `"fuzzy"` (`fuzzifier`), `"trimmed"` (`trim_fraction`), `"balanced"` |
-| Update representatives | `update` | `"mean"`, `"median"`, `"medoid"`, `"trimmed_mean"`, `"geometric_mean"`, `"harmonic_mean"`, `"quadratic_mean"`, `"trimean"`, `"midhinge"`, `"midrange"`, `"online"`, `"spherical"`, `"geometric_median"`, `"minibatch"` |
+| Assign to clusters | `assignment` | `"hard"`, `"fuzzy"` (`fuzzifier`), `"trimmed"` (`trim_fraction`), `"balanced"`, `"entropy"` (`temperature`), `"noise_cluster"` (`noise_distance`, `noise_factor`) |
+| Update representatives | `update` | `"mean"`, `"median"`, `"medoid"`, `"trimmed_mean"`, `"geometric_mean"`, `"harmonic_mean"`, `"quadratic_mean"`, `"trimean"`, `"midhinge"`, `"midrange"`, `"online"`, `"spherical"`, `"geometric_median"`, `"minibatch"`, `"lp_center"` (`minkowski_p`) |
 | Handle empty clusters | `empty_cluster` | `"keep"`, `"farthest"`, `"drop"` |
-| Evaluate clusters | `evaluation` | `"aic"`, `"bic"`, `"silhouette"`, `"compact"`, `"xb"`, `"connectivity"`, `"calinski_harabasz"`, `"davies_bouldin"`, `"gap"`, `"dunn"`, `"pbm"`, `"s_dbw"`, `"stability"` |
+| Evaluate clusters | `evaluation` | `"aic"`, `"bic"`, `"silhouette"`, `"compact"`, `"xb"`, `"connectivity"`, `"calinski_harabasz"`, `"davies_bouldin"`, `"gap"`, `"dunn"`, `"pbm"`, `"s_dbw"`, `"stability"`, `"generalized_dunn"`, `"cop"`, `"c_index"`, `"simplified_silhouette"` |
 | Choose cluster to split | `cluster_selection` | `"all"`, `"largest_sse"`, `"largest_size"`, `"largest_diameter"` |
-| Decide on a split | `split_decision` | `"global"`, `"xmeans_bic"`, `"gmeans"` (Anderson-Darling) |
+| Decide on a split | `split_decision` | `"global"`, `"xmeans_bic"`, `"gmeans"` (Anderson-Darling), `"duda_hart"`, `"pseudo_t2"`, `"beale"` (`split_alpha`) |
 | Refine after a split | `refinement` | `"local"`, `"global"` |
-| Merge clusters | `merge` | `None`, `"closest"`, `"threshold"` |
+| Merge clusters | `merge` | `None`, `"closest"`, `"threshold"`, `"ward"` |
 
 ```python
 from pywhibo import WhiBoClustering
@@ -292,7 +293,7 @@ WhiBoTreeClassifier(split_evaluation=purity_gain)
 If you use pywhibo in your research, please cite it as:
 
 > Radovanović, S. (2026). *pywhibo: component-based (white-box) machine learning
-> algorithms for Python* (Version 0.3.0) [Computer software].
+> algorithms for Python* (Version 0.4.0) [Computer software].
 > https://github.com/sandroradovanovic/pywhibo
 
 ```bibtex
@@ -300,7 +301,7 @@ If you use pywhibo in your research, please cite it as:
   author  = {Radovanović, Sandro},
   title   = {pywhibo: component-based (white-box) machine learning algorithms for Python},
   year    = {2026},
-  version = {0.3.0},
+  version = {0.4.0},
   license = {GPL-3.0-or-later},
   url     = {https://github.com/sandroradovanovic/pywhibo}
 }

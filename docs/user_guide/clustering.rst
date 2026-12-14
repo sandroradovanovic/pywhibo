@@ -144,9 +144,37 @@ large range dominates the clustering unless the data is normalized.
    * - ``"comprehensive"``
      - :math:`1 - \exp(-\lvert x - \min\rvert / (\max - \min))`
      - Values in [0, 1); positive except at the minimum.
+   * - ``"robust"``
+     - :math:`(x - \mathrm{median})/(Q_3 - Q_1)`
+     - Centre and scale are not moved by outliers (the interquartile range
+       is a robust scale; Rousseeuw & Croux, 1993). Outliers keep their
+       large values, so combine it with a robust assignment or update.
+   * - ``"yeo_johnson"`` (Yeo & Johnson, 2000)
+     - Yeo-Johnson power transform :math:`\psi_\lambda(x)`, then z-scores;
+       :math:`\lambda` per feature by maximum likelihood
+     - Makes skewed features (incomes, counts, durations) more symmetric,
+       so that a long tail does not dominate the distance. Works with
+       negative values, unlike Box-Cox.
 
 Any scikit-learn transformer (for example
 :class:`~sklearn.preprocessing.RobustScaler`) can be passed instead of a name.
+
+``"yeo_johnson"`` transforms a feature with
+
+.. math::
+
+   \psi_\lambda(x) = \begin{cases}
+     ((x + 1)^\lambda - 1)/\lambda & x \ge 0,\ \lambda \ne 0 \\
+     \log(x + 1) & x \ge 0,\ \lambda = 0 \\
+     -((1 - x)^{2 - \lambda} - 1)/(2 - \lambda) & x < 0,\ \lambda \ne 2 \\
+     -\log(1 - x) & x < 0,\ \lambda = 2
+   \end{cases}
+
+and chooses :math:`\lambda` by maximising the Gaussian likelihood of the
+transformed training data (it uses scikit-learn's
+:class:`~sklearn.preprocessing.PowerTransformer`). Like every normalization,
+the :math:`\lambda` values, means and standard deviations are estimated in
+``fit`` and reused unchanged by ``predict``, ``transform`` and ``score``.
 
 .. figure:: ../_static/figures/clustering/normalization.png
    :alt: Two scatter plots of the same data clustered into two groups; without
@@ -237,9 +265,29 @@ initialization (k-means++, KKZ, DIANA), medoids and several evaluations.
      - Jensen-Shannon distance between rows read as probability
        distributions (rows normalised to sum to one)
      - Histograms, compositions; requires non-negative data
+   * - ``"kl_divergence"``
+     - Generalized I-divergence :math:`\sum_j x_j \log(x_j/c_j) - x_j + c_j`
+       from object :math:`x` to representative :math:`c`
+     - Counts, intensities, non-normalised histograms; non-negative data
+   * - ``"itakura_saito"``
+     - :math:`\sum_j x_j/c_j - \log(x_j/c_j) - 1`
+     - Power spectra and other positive data where relative (scale-free)
+       errors matter; strictly positive data
 
 A callable ``f(u, v) -> float`` can be passed as well (it is slower, since it
 is evaluated pair by pair).
+
+**Bregman divergences.** ``"kl_divergence"`` and ``"itakura_saito"`` are
+Bregman divergences (Banerjee, Merugu, Dhillon & Ghosh, 2005). For every
+Bregman divergence the arithmetic mean of a cluster minimises the summed
+divergence of the members to the representative, so the default ``"mean"``
+update keeps k-means' guarantee that each refinement step lowers the
+objective. They are not symmetric and not metrics: the divergence is always
+computed from the object to the representative, :math:`d(x, c)`, as in
+Banerjee et al. Zeros are allowed for the I-divergence (both arguments are
+shifted by :math:`10^{-10}`); the Itakura-Saito divergence needs strictly
+positive values. Data outside the domain raises ``ValueError`` in ``fit``
+and ``predict``; ``normalization="softmax"`` maps any data into (0, 1).
 
 .. figure:: ../_static/figures/clustering/distances.png
    :alt: Regions of three fixed representatives under five distances; the
@@ -259,7 +307,9 @@ is evaluated pair by pair).
 **Distance and update belong together.** Each update minimises a particular
 sum of distances: the mean minimises squared Euclidean distances, the
 coordinate-wise median the Manhattan distances, the geometric median the
-Euclidean distances, and the medoid any distance among the members. Pairing a
+Euclidean distances, ``lp_center`` the Minkowski distance with the same
+:math:`p`, the mean also every Bregman divergence (``kl_divergence``,
+``itakura_saito``), and the medoid any distance among the members. Pairing a
 distance with a mismatched update (for example cosine with the mean) still
 works, but the refinement no longer decreases one well-defined objective, so
 it may need more iterations or oscillate until ``max_iter``.
@@ -386,14 +436,55 @@ the initialization matters.
    closer to it than to the rest. Uses the configured distance and at most
    2000 objects.
 
+``"greedy_kmeans++"`` (Arthur & Vassilvitskii, 2007; Celebi et al., 2013)
+   k-means++ in which every step draws :math:`2 + \lfloor\ln k\rfloor`
+   candidates with probability proportional to :math:`D(x)^2` and keeps the
+   one that lowers the potential :math:`\sum_i D(x_i)^2` most. This is
+   scikit-learn's default seeding; it is less likely than plain k-means++ to
+   place two representatives in one cluster, at a few times the cost.
+
+``"var_part"`` (Var-Part; Su & Dy, 2007)
+   Divisive and deterministic: start with one cluster and repeatedly split
+   the cluster with the largest sum of squared errors by a hyperplane
+   perpendicular to its highest-variance feature, through the cluster mean.
+   The representatives are the means of the :math:`k` parts. Cheap
+   (:math:`O(nkd)`), but it only cuts along feature axes, so normalize first.
+
+``"kaufman"`` (BUILD of PAM; Kaufman & Rousseeuw, 1990)
+   Greedy and deterministic: the first representative is the most central
+   object (smallest total distance to all objects); each next one is the
+   object :math:`i` with the largest gain
+   :math:`\sum_j \max(D_j - d(x_j, x_i), 0)`, where :math:`D_j` is the
+   distance of object :math:`j` to its nearest chosen representative. Uses
+   the configured distance and at most 2000 objects (a random sample above
+   that); :math:`O(n^2)` memory. A strong deterministic start, also with
+   non-Euclidean distances.
+
+``"anomalous_pattern"`` (iK-means; Chiang & Mirkin, 2010)
+   Anomalous pattern clustering. The reference point is the grand mean. The
+   object farthest from it seeds a tentative centre; objects closer to the
+   centre than to the reference point form the "anomalous" cluster, whose mean
+   becomes the new centre, until the cluster no longer changes. That cluster
+   is removed and the procedure repeats on the remaining objects until none is
+   left. Deterministic. The procedure finds its own number of patterns:
+   iK-means takes the patterns with more than one object as the clusters.
+   Here ``n_clusters`` is fixed, so the representatives are the means of the
+   ``n_clusters`` *largest* patterns. Because it looks for far, anomalous
+   groups first, small far-away groups get a representative, while outliers
+   become small patterns that are not used. The function
+   ``pywhibo.cluster._components.anomalous_patterns`` returns all the
+   patterns and their sizes, if you want iK-means' estimate of the number of
+   clusters.
+
 A callable ``f(X, k, rng, metric)`` returning a ``(k, n_features)`` array can
 be passed too.
 
 ``n_init="auto"`` runs the whole algorithm once for the deterministic
 initializations (``kkz``, ``quantile``, ``ccia``, ``pca``, ``gmeans``,
-``agnes``, ``ward``, ``diana``) and for ``kmeans++``, and 10 times for
-``random``, ``forgy`` and ``xmeans``. Set ``n_init`` explicitly to run
-``kmeans++`` several times as well.
+``agnes``, ``ward``, ``diana``, ``var_part``, ``kaufman``,
+``anomalous_pattern``) and for ``kmeans++`` and ``greedy_kmeans++``, and 10
+times for ``random``, ``forgy`` and ``xmeans``. Set ``n_init`` explicitly to
+run ``kmeans++`` several times as well.
 
 .. figure:: ../_static/figures/clustering/initializations.png
    :alt: Nine scatter plots of the same eight-cluster data showing initial
@@ -422,9 +513,12 @@ initializations (``kkz``, ``quantile``, ``ccia``, ``pca``, ``gmeans``,
        print(f"{init:9s} inertia={model.inertia_:.0f}")
 
 **How to choose.** ``kmeans++`` (perhaps with ``n_init=10``) as the default;
-``ward`` or ``diana`` for a deterministic, high-quality start on up to a few
-thousand objects; ``pca`` or ``gmeans`` for a cheap deterministic start and
-for the divisive phase; ``kkz`` only on normalized data without outliers.
+``greedy_kmeans++`` when one run must be good; ``ward``, ``diana`` or
+``kaufman`` for a deterministic, high-quality start on up to a few thousand
+objects (``kaufman`` with any distance); ``pca``, ``gmeans`` or ``var_part``
+for a cheap deterministic start and for the divisive phase;
+``anomalous_pattern`` when cluster sizes and spreads differ a lot; ``kkz``
+only on normalized data without outliers.
 
 
 Assign objects
@@ -472,6 +566,53 @@ to representative :math:`j`.
    panels); it splits natural clusters of unequal size. The exact solver is
    cubic in the number of objects.
 
+``"entropy"`` (maximum entropy / deterministic annealing; Rose, Gurewitz & Fox, 1990)
+   Soft memberships that maximise the entropy of the assignment at a given
+   expected distortion,
+
+   .. math::
+
+      u_{ij} = \frac{\exp(-d_{ij}^2/T)}{\sum_l \exp(-d_{il}^2/T)},
+      \qquad
+      c_j = \frac{\sum_i u_{ij} x_i}{\sum_i u_{ij}},
+
+   at temperature :math:`T` = ``temperature``. The default (None) is
+   data-scaled: at the start of each refinement :math:`T` is the mean squared
+   distance of the objects to their nearest representative divided by the
+   number of features, roughly the per-feature variance within the clusters.
+   :math:`T \to 0` gives k-means; large :math:`T` pulls the representatives
+   together (in deterministic annealing they all coincide above a critical
+   temperature). Unlike fuzzy c-means, the memberships fall off exponentially
+   with the squared distance, so far objects have practically no influence.
+   The temperature used is ``temperature_``; ``membership_``, ``labels_`` and
+   ``predict`` are as for ``"fuzzy"``. Requires ``update="mean"`` or
+   ``"spherical"``. Only a fixed temperature is implemented: the annealing
+   schedule of Rose (1998), which lowers :math:`T` step by step to escape
+   poor local optima, is not.
+
+``"noise_cluster"`` (Dave, 1991)
+   A virtual extra "noise" prototype lies at the same distance :math:`\delta`
+   from every object. An object goes to its nearest representative unless the
+   noise prototype is closer (:math:`\min_j d_{ij} > \delta`); then it gets
+   the label -1 and does not move any representative. :math:`\delta` is
+   ``noise_distance`` if given; by default it is ``noise_factor`` (default 3;
+   searched 2, 3, 5) times the mean distance of the non-noise objects to
+   their nearest representative, recomputed at every assignment by a short
+   fixed-point iteration (similar to the outlier rule of KMOR, Gan & Ng,
+   2017). Dave scales :math:`\delta^2` by the mean squared distance to *all*
+   representatives instead; that depends on how far apart the clusters are,
+   so the nearest-representative scale is used here. Unlike ``"trimmed"``,
+   the number of flagged objects is not fixed: on compact clusters without
+   far objects nothing or only an occasional far-tail object is flagged, and
+   every far object is, however many there are.
+   ``noise_distance_`` is the final :math:`\delta`; ``predict`` returns -1
+   for new objects farther than it from every representative. If a too small
+   ``noise_distance`` would make every object noise, the plain nearest
+   representative assignment is used. As with trimmed k-means, a seed placed
+   on an outlier makes it a cluster of its own, so use several runs
+   (``n_init``); ``inertia_`` ignores noise, so the best run is the one that
+   sets the outliers aside.
+
 A callable ``f(D) -> labels`` on the ``(n_samples, n_clusters)`` distance
 matrix (-1 for unassigned objects) can be passed as well. The divisive and
 merge phases always work with hard assignments; the configured assignment is
@@ -489,6 +630,20 @@ applied again to the final representatives.
    (crosses) are left out, and mostly they are the outliers. ``balanced``:
    all clusters have 105 objects, so the large cluster is cut into pieces.
 
+.. figure:: ../_static/figures/clustering/noise_cluster.png
+   :alt: Three scatter plots of three clusters surrounded by twelve far
+         outliers: hard assignment labels every object, trimmed assignment
+         labels fifteen objects -1 including three edge points of the
+         clusters, the noise cluster labels exactly the twelve outliers -1 and
+         shows dashed circles of radius delta around the representatives.
+   :width: 95%
+
+   Three clusters and 12 far outliers (``initialization="forgy"``,
+   ``n_init=10``). ``trimmed`` removes a fixed 5 % (15 objects), so it also
+   cuts three edge points of real clusters. ``noise_cluster`` flags objects
+   farther than :math:`\delta` (dashed circles) from every representative:
+   exactly the 12 outliers.
+
 .. code-block:: python
 
    from sklearn.datasets import make_blobs
@@ -504,6 +659,14 @@ applied again to the final representatives.
                              random_state=0).fit(X)
    print((trimmed.labels_ == -1).sum(), round(trimmed.trim_radius_, 2))
    print(trimmed.predict([[100.0, 100.0]]))        # far away: -1
+
+   noise = WhiBoClustering(n_clusters=4, assignment="noise_cluster", n_init=10,
+                           random_state=0).fit(X)
+   print((noise.labels_ == -1).sum(), round(noise.noise_distance_, 2))
+   print(noise.predict([[100.0, 100.0]]))          # far away: -1
+
+   soft = WhiBoClustering(n_clusters=4, assignment="entropy", random_state=0).fit(X)
+   print(round(soft.temperature_, 3), soft.membership_[:3].round(2))
 
 
 Update representatives
@@ -534,6 +697,12 @@ stated otherwise.
      - Point minimising the sum of Euclidean distances, by Weiszfeld
        iterations
      - Optimal for Euclidean distance; robust, rotation-invariant
+   * - ``"lp_center"`` (de Amorim & Mirkin, 2012)
+     - Per feature, the minimiser of :math:`\sum_i \lvert x_i - c\rvert^p`,
+       :math:`p` = ``minkowski_p``
+     - Optimal for ``distance="minkowski"`` with the same :math:`p`; the mean
+       for :math:`p=2`, the median for :math:`p=1`, more robust as :math:`p`
+       decreases
    * - ``"trimmed_mean"``
      - Mean without the 10 % lowest and highest values
      - Robust compromise between mean and median
@@ -572,6 +741,17 @@ stated otherwise.
        time for quality
 
 A callable ``f(members, metric) -> representative`` is accepted as well.
+
+**Minkowski centre.** With ``distance="minkowski"`` none of the other updates
+minimises the objective :math:`\sum_i \lVert x_i - c\rVert_p^p` for
+:math:`p \ne 1, 2`. The objective separates over features, so
+``"lp_center"`` finds each coordinate independently: for :math:`p \ge 1` the
+1-D function is convex and is minimised by a bounded Brent search between the
+smallest and largest member value (the mean and median are used directly for
+:math:`p = 2` and :math:`p = 1`); for :math:`p < 1` it is concave between
+consecutive member values, so the best member value is taken. This is the
+centre of Minkowski k-means (de Amorim & Mirkin, 2012), without their feature
+weights. It costs one 1-D search per feature and cluster in every iteration.
 
 .. figure:: ../_static/figures/clustering/updates.png
    :alt: One cluster with six outliers and the representative of seven update
@@ -678,6 +858,55 @@ hard assignment on the cluster's objects) and **refine after a split**
    are never split. Finds Gaussian clusters of any size and orientation; a
    smaller ``gmeans_alpha`` gives fewer clusters.
 
+The next three are classic "stopping rules" of hierarchical clustering;
+Milligan & Cooper (1985) compared 30 such rules, and Duda-Hart, Beale and the
+pseudo :math:`t^2` were among the better ones. Each tests one split
+locally, from :math:`J_e(1)`, the sum of squared Euclidean distances of the
+parent's :math:`n` objects to their mean, and :math:`J_e(2)`, the same sum
+within the two children around their own means; :math:`p` is the number of
+features. They use Euclidean geometry whatever the configured distance.
+
+``"duda_hart"`` (Duda & Hart, 1973)
+   Accept the split if
+
+   .. math::
+
+      \frac{J_e(2)}{J_e(1)} < 1 - \frac{2}{\pi p}
+        - z \sqrt{\frac{2\,(1 - 8/(\pi^2 p))}{n p}},
+
+   the critical value of a normal approximation under the hypothesis that the
+   parent is one Gaussian cluster. ``split_alpha=None`` (default) uses
+   :math:`z = 3.20`, the standard score that worked best in Milligan & Cooper
+   (1985) and the default of NbClust (Charrad et al., 2014); a value sets
+   :math:`z = \Phi^{-1}(1 - \alpha)` (searched None, :math:`10^{-3}`,
+   :math:`10^{-2}`). Among accepted splits, the one with the largest
+   standardized statistic wins.
+
+``"pseudo_t2"`` (Duda & Hart, 1973)
+   The pseudo :math:`t^2 = (J_e(1) - J_e(2)) / (J_e(2)/(n - 2))`, accepted
+   when it exceeds :math:`(1 - \text{crit})/\text{crit}\,(n - 2)`, where
+   crit is the Duda-Hart critical value above (as in NbClust). This is an
+   algebraic rewriting of the Duda-Hart rule, so the accept/reject decision is
+   the same; only the priority that ranks candidate splits (with
+   ``cluster_selection="all"``) differs: :math:`t^2` grows with :math:`n`, so
+   it favours splitting large clusters.
+
+``"beale"`` (Beale, 1969)
+   Beale's F-type statistic
+
+   .. math::
+
+      F = \frac{(J_e(1) - J_e(2)) / J_e(2)}{\frac{n-1}{n-2}\, 2^{2/p} - 1},
+
+   compared with an F distribution with :math:`p` and :math:`(n - 2)p`
+   degrees of freedom; the split is accepted if the p-value is below
+   ``split_alpha`` (default None = 0.1, the default of NbClust; searched
+   None, 0.01, 0.05). The F reference ignores that the split was optimised,
+   which makes the test conservative: it accepts only splits into clearly
+   separated halves (in two dimensions roughly :math:`J_e(2)/J_e(1) < 0.3`).
+   In a top-down division of data with many moderately separated clusters,
+   the first split of all the data often fails, and division stops early.
+
 A callable ``f(X_cluster, parent_center, child_centers, child_labels,
 metric) -> (accept, priority)`` can be passed as well.
 
@@ -710,6 +939,10 @@ metric) -> (accept, priority)`` can be passed as well.
    print(xmeans.n_clusters_, bisecting.n_clusters_)
    print(bisecting.evaluation_history_)          # (number of clusters, BIC) per step
 
+   duda = WhiBoClustering(n_clusters=1, max_clusters=12, initialization="gmeans",
+                          split_decision="duda_hart", random_state=0).fit(X)
+   print(duda.n_clusters_)
+
    # Division is greedy: on this data no single split of one cluster improves the BIC.
    print(WhiBoClustering(n_clusters=1, max_clusters=12, evaluation="bic",
                          random_state=0).fit(X).n_clusters_)    # 1
@@ -731,7 +964,7 @@ Evaluate clusters
 
 ``evaluation`` (default None) scores a whole partition; higher is better
 (indices where smaller is better are negated). It is used for three things:
-the ``"global"`` split decision, the ``"closest"`` merge, and the choice of
+the ``"global"`` split decision, the ``"closest"`` and ``"ward"`` merges, and the choice of
 the best of the ``n_init`` runs. If it is None, division and merging use
 ``"bic"`` and runs are compared by ``inertia_``. Every step of division and
 merging is recorded in ``evaluation_history_``.
@@ -798,10 +1031,64 @@ merging is recorded in ``evaluation_history_``.
      - mean adjusted Rand index against k-means on 10 subsamples of 80 %
      - configured distance
      - 10 k-means runs per evaluation
+   * - ``"generalized_dunn"`` (Bezdek & Pal, 1998)
+     - :math:`\min_{j \ne l} \delta_3(C_j, C_l) / \max_j \Delta_3(C_j)`
+     - configured distance
+     - :math:`O(n^2)` memory
+   * - ``"cop"`` (Gurrutxaga et al., 2010)
+     - :math:`-\frac1n \sum_j \lvert C_j\rvert \frac{\overline{d}(C_j, \bar
+       x_j)}{\min_{x \notin C_j} \max_{y \in C_j} d(x, y)}`
+     - configured distance
+     - :math:`O(n^2)` memory
+   * - ``"c_index"`` (Hubert & Levin, 1976)
+     - :math:`-\frac{S_w - S_{\min}}{S_{\max} - S_{\min}}`
+     - configured distance
+     - :math:`O(n^2)` memory, sort of all pairs
+   * - ``"simplified_silhouette"``
+     - mean of :math:`(b_i - a_i)/\max(a_i, b_i)` with :math:`a_i, b_i`
+       distances to representatives
+     - configured distance
+     - :math:`O(nk)`
 
 "Euclidean" means that the index uses Euclidean geometry whatever the
 configured distance; with a non-Euclidean distance prefer an index marked
 "configured distance".
+
+The four indices added last did well in published comparisons: the C-index in
+Milligan & Cooper (1985), the generalized Dunn index and COP in Arbelaitz et
+al. (2013), the simplified silhouette in Vendramin, Campello & Hruschka
+(2010):
+
+* ``"generalized_dunn"``: Bezdek & Pal (1998) defined 18 variants of the Dunn
+  index from six between-cluster distances :math:`\delta_1, \dots,
+  \delta_6` and three cluster diameters :math:`\Delta_1, \Delta_2,
+  \Delta_3`. This is the variant :math:`\delta_3/\Delta_3` (gD33 in
+  clusterCrit): :math:`\delta_3(A, B)` is the average distance between the
+  members of :math:`A` and :math:`B` (average linkage) and
+  :math:`\Delta_3(A) = 2\, \overline{d}(x, \bar x_A)`, twice the mean
+  distance of the members to their centroid. Unlike ``dunn`` (single linkage
+  over complete diameter), one stray object does not decide the value.
+* ``"cop"``: for every cluster, the mean distance of its members to the
+  centroid (cohesion) over the distance from the cluster to the nearest
+  outside object, where that distance is measured to the cluster's
+  *farthest* member (separation); averaged with the cluster sizes as weights.
+  Smaller is better, so it is negated.
+* ``"c_index"``: with :math:`N_w` the number of within-cluster pairs,
+  :math:`S_w` is the sum of their distances and :math:`S_{\min}` /
+  :math:`S_{\max}` the sums of the :math:`N_w` smallest / largest distances
+  among *all* pairs. It is 0 when the within-cluster pairs are the closest
+  pairs; smaller is better, so it is negated.
+* ``"simplified_silhouette"``: the silhouette with :math:`a_i` the distance
+  to the object's own representative and :math:`b_i` the distance to the
+  nearest other representative, instead of average distances to all
+  members. It costs :math:`O(nk)` instead of :math:`O(n^2)` and is natural for
+  representative-based clustering; it uses the representatives as they are
+  (for example medoids).
+
+All four ignore objects labelled -1 (``"trimmed"``, ``"noise_cluster"``), so
+they can be applied to ``labels_`` directly. Inside ``fit`` the division,
+merge and ``n_init`` comparisons always evaluate the hard
+nearest-representative labels.
 
 **What the measures prefer.** ``compact`` always improves when a cluster is
 split, so a ``"global"`` division with it always runs to ``max_clusters``;
@@ -813,7 +1100,11 @@ less and tends to find more clusters. ``silhouette`` rewards well separated
 clusters and, in a greedy division, often stops early; the
 ``calinski_harabasz``, ``davies_bouldin`` and ``xb`` ratios balance
 compactness and separation. ``gap`` and ``stability`` compare with
-resampled or reference data and are the most expensive.
+resampled or reference data and are the most expensive. In a greedy
+``"global"`` division, ratio-type indices such as ``dunn``,
+``generalized_dunn``, ``cop`` and ``silhouette`` often stop at the first
+step on which a split does not improve them (see the warning above); they
+are most reliable for comparing fixed numbers of clusters.
 
 .. code-block:: python
 
@@ -843,6 +1134,21 @@ at the end.
    the partition improves. Starting from too many clusters, this is a
    bottom-up way to choose the number of clusters. Greedy: it stops at the
    first merge that does not improve the evaluation.
+
+``"ward"`` (Ward, 1963)
+   As ``"closest"``, but the pair merged next is the one with the smallest
+   Ward cost
+
+   .. math::
+
+      \Delta(a, b) = \frac{n_a n_b}{n_a + n_b}\, d(c_a, c_b)^2,
+
+   the increase of the within-cluster sum of squares when clusters :math:`a`
+   and :math:`b` (with :math:`n_a`, :math:`n_b` objects) are merged, exactly
+   for the Euclidean distance and mean representatives. Merging continues
+   while ``evaluation`` improves. Unlike ``"closest"``, small clusters are
+   merged before large ones at the same distance, so spurious small clusters
+   left by the division or the initialization disappear first.
 
 ``"threshold"``
    Merge representatives closer than ``merge_threshold`` (default 1; searched
@@ -882,9 +1188,9 @@ split generously, then merge what should not have been split.
 Interactions between components
 -------------------------------
 
-**Assignment x update.** ``assignment="fuzzy"`` requires ``update="mean"`` or
-``"spherical"`` (``ValueError`` otherwise), because the fuzzy representative
-is a membership-weighted mean. The sequential updates ``"online"`` and
+**Assignment x update.** ``assignment="fuzzy"`` and ``"entropy"`` require
+``update="mean"`` or ``"spherical"`` (``ValueError`` otherwise), because their
+representative is a membership-weighted mean. The sequential updates ``"online"`` and
 ``"minibatch"`` support only ``assignment="hard"``.
 
 **Distance x update.** See :ref:`the pairing of distances and updates
@@ -894,10 +1200,12 @@ with anything. ``geometric_median``, ``spherical`` and the coordinate-wise
 updates do not look at the configured distance.
 
 **Data x component.** ``update="geometric_mean"`` and ``"harmonic_mean"``
-need strictly positive data and ``distance="jensen_shannon"`` non-negative
-data; both raise ``ValueError`` with a hint to use a normalization such as
-``"softmax"`` or ``"minmax"``. Categorical features are not supported with
-``update="online"``, ``"minibatch"`` or ``assignment="fuzzy"``; with
+and ``distance="itakura_saito"`` need strictly positive data,
+``distance="jensen_shannon"`` and ``"kl_divergence"`` non-negative data; all
+raise ``ValueError`` with a hint to use a normalization such as ``"softmax"``
+or ``"minmax"``. Categorical features are not supported with
+``update="online"``, ``"minibatch"`` or ``assignment="fuzzy"`` /
+``"entropy"``; with
 ``categorical_distance="gower"`` the ``distance`` parameter is ignored.
 
 **Initialization x division.** ``initialization`` also creates the two
@@ -909,18 +1217,22 @@ simply skipped.
 
 **Evaluation x distance.** Several indices use Euclidean geometry regardless
 of ``distance`` (see the table above). With cosine, correlation or a
-categorical distance, prefer ``silhouette``, ``connectivity``, ``dunn``,
-``pbm`` or ``stability``.
+categorical distance, prefer ``silhouette``, ``simplified_silhouette``,
+``connectivity``, ``dunn``, ``generalized_dunn``, ``cop``, ``c_index``,
+``pbm`` or ``stability``. The split decisions ``duda_hart``, ``pseudo_t2``
+and ``beale`` are Euclidean too.
 
 **Evaluation x n_init.** With an ``evaluation``, the best of the ``n_init``
 runs is the one with the best evaluation, not the lowest inertia.
 
 **Parameters without effect.** ``evaluation``, ``refinement``,
 ``split_decision`` and ``cluster_selection`` only matter with ``max_clusters``
-(and ``evaluation`` also with ``merge="closest"``); ``fuzzifier``,
-``trim_fraction``, ``batch_size``, ``minkowski_p``, ``gmeans_alpha``,
-``merge_threshold``, ``gap_references`` and ``categorical_gamma`` only matter
-with their component. They are silently ignored otherwise.
+(and ``evaluation`` also with ``merge="closest"`` or ``"ward"``);
+``fuzzifier``, ``trim_fraction``, ``batch_size``, ``minkowski_p``,
+``gmeans_alpha``, ``split_alpha``, ``temperature``, ``noise_distance``,
+``noise_factor``, ``merge_threshold``, ``gap_references`` and
+``categorical_gamma`` only matter with their component (``minkowski_p`` with
+the ``minkowski`` distance and the ``lp_center`` update). They are silently ignored otherwise.
 
 **Errors you may meet.**
 
@@ -957,6 +1269,16 @@ Reproducing known algorithms
      - ``distance="cosine"``, ``update="spherical"``
    * - Fuzzy c-means
      - ``assignment="fuzzy"``, ``fuzzifier``
+   * - Maximum-entropy clustering (fixed temperature)
+     - ``assignment="entropy"``, ``temperature``
+   * - Noise clustering (hard)
+     - ``assignment="noise_cluster"``, ``noise_distance`` or ``noise_factor``
+   * - Minkowski k-means (without feature weights)
+     - ``distance="minkowski"``, ``update="lp_center"``, ``minkowski_p``
+   * - Bregman hard clustering
+     - ``distance="kl_divergence"`` or ``"itakura_saito"`` (mean update)
+   * - k-means with iK-means seeds
+     - ``initialization="anomalous_pattern"`` (fixed ``n_clusters``)
    * - Trimmed k-means
      - ``assignment="trimmed"``, ``trim_fraction``
    * - Balanced k-means
@@ -1032,8 +1354,11 @@ Data preparation
   count is the intended distance.
 * **Missing values** are not supported; impute them.
 * **Outliers** pull means and spread ``minmax`` scaling. Consider
-  ``assignment="trimmed"``, a robust update (``median``, ``medoid``,
-  ``geometric_median``) or ``normalization="sigmoid"``.
+  ``assignment="noise_cluster"`` or ``"trimmed"``, a robust update
+  (``median``, ``medoid``, ``geometric_median``) or
+  ``normalization="robust"`` or ``"sigmoid"``.
+* **Skewed features** (incomes, counts) let their long tail dominate; try
+  ``normalization="yeo_johnson"``.
 
 Speed
 ~~~~~
@@ -1044,8 +1369,9 @@ Speed
   Euclidean, squared Euclidean, Manhattan, Chebyshev, Canberra, cosine,
   correlation and Sorensen distances. Custom, parametrised (Minkowski,
   Mahalanobis) and categorical distances use NumPy/SciPy.
-* Quadratic components: ``silhouette`` and ``dunn`` evaluations, the
-  ``agnes``, ``ward`` and ``diana`` initializations (capped at 2000 objects),
+* Quadratic components: ``silhouette``, ``dunn``, ``generalized_dunn``,
+  ``cop`` and ``c_index`` evaluations, the ``agnes``, ``ward``, ``diana`` and
+  ``kaufman`` initializations (capped at 2000 objects),
   the ``balanced`` assignment (cubic, exact up to 2000 objects), ``medoid``
   without numba. ``gap`` and ``stability`` run many k-means.
 * ``cluster_selection="all"`` with ``refinement="global"`` refines the whole
@@ -1077,9 +1403,11 @@ Inspection
   source.
 * ``labels_``, ``cluster_centers_``, ``n_clusters_``, ``inertia_``,
   ``n_iter_`` and ``evaluation_history_`` describe the result;
-  ``membership_`` (fuzzy) and ``trim_radius_`` (trimmed) exist only with
-  their assignment.
-* ``predict`` gives the nearest representative (-1 beyond ``trim_radius_``),
+  ``membership_`` (fuzzy, entropy), ``temperature_`` (entropy),
+  ``trim_radius_`` (trimmed) and ``noise_distance_`` (noise cluster) exist
+  only with their assignment.
+* ``predict`` gives the nearest representative (-1 beyond ``trim_radius_``
+  or ``noise_distance_``),
   ``transform`` the distances to all representatives, ``score`` the negative
   sum of distances to the nearest representative; ``fit_predict`` and
   ``fit_transform`` work as in scikit-learn.
@@ -1111,35 +1439,66 @@ References
 
 * Arthur, D., Vassilvitskii, S. (2007). k-means++: the advantages of careful
   seeding. *SODA*, pp. 1027-1035.
+* Arbelaitz, O., Gurrutxaga, I., Muguerza, J., Perez, J. M., Perona, I.
+  (2013). An extensive comparative study of cluster validity indices.
+  *Pattern Recognition* 46(1):243-256.
 * Ball, G. H., Hall, D. J. (1965). *ISODATA, a novel method of data analysis
   and pattern classification*. Stanford Research Institute.
+* Banerjee, A., Merugu, S., Dhillon, I. S., Ghosh, J. (2005). Clustering with
+  Bregman divergences. *Journal of Machine Learning Research* 6:1705-1749.
+* Beale, E. M. L. (1969). Cited after Milligan & Cooper (1985), who describe
+  and evaluate the statistic.
 * Ben-Hur, A., Elisseeff, A., Guyon, I. (2002). A stability based method for
   discovering structure in clustered data. *Pacific Symposium on
   Biocomputing*, pp. 6-17.
 * Bezdek, J. C. (1981). *Pattern Recognition with Fuzzy Objective Function
   Algorithms*. Plenum.
+* Bezdek, J. C., Pal, N. R. (1998). Some new indexes of cluster validity.
+  *IEEE Transactions on Systems, Man, and Cybernetics B* 28(3):301-315.
 * Boley, D. (1998). Principal direction divisive partitioning. *Data Mining
   and Knowledge Discovery* 2(4):325-344.
 * Calinski, T., Harabasz, J. (1974). A dendrite method for cluster analysis.
   *Communications in Statistics* 3(1):1-27.
+* Celebi, M. E., Kingravi, H. A., Vela, P. A. (2013). A comparative study of
+  efficient initialization methods for the k-means clustering algorithm.
+  *Expert Systems with Applications* 40(1):200-210.
+* Charrad, M., Ghazzali, N., Boiteau, V., Niknafs, A. (2014). NbClust: an R
+  package for determining the relevant number of clusters in a data set.
+  *Journal of Statistical Software* 61(6).
+* Chiang, M. M.-T., Mirkin, B. (2010). Intelligent choice of the number of
+  clusters in K-Means clustering: an experimental study with different
+  cluster spreads. *Journal of Classification* 27(1):3-40.
 * Cuesta-Albertos, J. A., Gordaliza, A., Matran, C. (1997). Trimmed k-means:
   an attempt to robustify quantizers. *Annals of Statistics* 25(2):553-576.
 * D'Agostino, R. B., Stephens, M. A. (1986). *Goodness-of-Fit Techniques*.
   Marcel Dekker.
+* Dave, R. N. (1991). Characterization and detection of noise in clustering.
+  *Pattern Recognition Letters* 12(11):657-664.
 * Davies, D. L., Bouldin, D. W. (1979). A cluster separation measure. *IEEE
   TPAMI* 1(2):224-227.
+* de Amorim, R. C., Mirkin, B. (2012). Minkowski metric, feature weighting
+  and anomalous cluster initializing in K-Means clustering. *Pattern
+  Recognition* 45(3):1061-1075.
 * Delibasic, B., Vukicevic, M., Jovanovic, M., Kirchner, K., Ruhland, J.,
   Suknovic, M. (2012). An architecture for component-based design of
   representative-based clustering algorithms. *Data & Knowledge Engineering*
   75:78-98.
 * Dhillon, I. S., Modha, D. S. (2001). Concept decompositions for large sparse
   text data using clustering. *Machine Learning* 42:143-175.
+* Duda, R. O., Hart, P. E. (1973). *Pattern Classification and Scene
+  Analysis*. Wiley.
 * Dunn, J. C. (1974). Well-separated clusters and optimal fuzzy partitions.
   *Journal of Cybernetics* 4(1):95-104.
 * Forgy, E. W. (1965). Cluster analysis of multivariate data. *Biometrics*
   21:768-769.
+* Gan, G., Ng, M. K.-P. (2017). k-means clustering with outlier removal.
+  *Pattern Recognition Letters* 90:8-14.
 * Gower, J. C. (1971). A general coefficient of similarity and some of its
   properties. *Biometrics* 27(4):857-871.
+* Gurrutxaga, I., Albisua, I., Arbelaitz, O., Martin, J. I., Muguerza, J.,
+  Perez, J. M., Perona, I. (2010). SEP/COP: an efficient method to find the
+  best partition in hierarchical clustering based on a new cluster validity
+  index. *Pattern Recognition* 43(10):3364-3373.
 * Halkidi, M., Vazirgiannis, M. (2001). Clustering validity assessment:
   finding the optimal partitioning of a data set. *ICDM*, pp. 187-194.
 * Hamerly, G., Elkan, C. (2003). Learning the k in k-means. *NIPS* 16.
@@ -1150,6 +1509,9 @@ References
 * Huang, Z. (1998). Extensions to the k-means algorithm for clustering large
   data sets with categorical values. *Data Mining and Knowledge Discovery*
   2:283-304.
+* Hubert, L. J., Levin, J. R. (1976). A general statistical framework for
+  assessing categorical clustering in free recall. *Psychological Bulletin*
+  83(6):1072-1080.
 * Katsavounidis, I., Kuo, C.-C. J., Zhang, Z. (1994). A new initialization
   technique for generalized Lloyd iteration. *IEEE Signal Processing Letters*
   1(10).
@@ -1162,21 +1524,38 @@ References
   multivariate observations. *Proc. 5th Berkeley Symposium* 1:281-297.
 * Malinen, M. I., Franti, P. (2014). Balanced k-means for clustering.
   *S+SSPR*, LNCS 8621:32-41.
+* Milligan, G. W., Cooper, M. C. (1985). An examination of procedures for
+  determining the number of clusters in a data set. *Psychometrika*
+  50(2):159-179.
 * Pakhira, M. K., Bandyopadhyay, S., Maulik, U. (2004). Validity index for
   crisp and fuzzy clusters. *Pattern Recognition* 37(3):487-501.
 * Pelleg, D., Moore, A. (2000). X-means: extending k-means with efficient
   estimation of the number of clusters. *ICML*, pp. 727-734.
+* Rose, K. (1998). Deterministic annealing for clustering, compression,
+  classification, regression, and related optimization problems.
+  *Proceedings of the IEEE* 86(11):2210-2239.
+* Rose, K., Gurewitz, E., Fox, G. C. (1990). Statistical mechanics and phase
+  transitions in clustering. *Physical Review Letters* 65(8):945-948.
 * Rousseeuw, P. J. (1987). Silhouettes: a graphical aid to the interpretation
   and validation of cluster analysis. *Journal of Computational and Applied
   Mathematics* 20:53-65.
+* Rousseeuw, P. J., Croux, C. (1993). Alternatives to the median absolute
+  deviation. *Journal of the American Statistical Association*
+  88(424):1273-1283.
 * Sculley, D. (2010). Web-scale k-means clustering. *WWW*, pp. 1177-1178.
 * Steinbach, M., Karypis, G., Kumar, V. (2000). A comparison of document
   clustering techniques. *KDD Workshop on Text Mining*.
+* Su, T., Dy, J. G. (2007). In search of deterministic methods for
+  initializing K-means and Gaussian mixture clustering. *Intelligent Data
+  Analysis* 11(4):319-338.
 * Tibshirani, R., Walther, G., Hastie, T. (2001). Estimating the number of
   clusters in a data set via the gap statistic. *Journal of the Royal
   Statistical Society B* 63(2):411-423.
 * Vardi, Y., Zhang, C.-H. (2000). The multivariate L1-median and associated
   data depth. *PNAS* 97(4):1423-1426.
+* Vendramin, L., Campello, R. J. G. B., Hruschka, E. R. (2010). Relative
+  clustering validity criteria: a comparative overview. *Statistical Analysis
+  and Data Mining* 3(4):209-235.
 * Vukicevic, M., Delibasic, B., Jovanovic, M., Suknovic, M., Obradovic, Z.
   (2012). A method for design of data-tailored partitioning algorithms for
   optimizing the number of clusters in microarray analysis. *IEEE CIBCB*.
@@ -1184,6 +1563,8 @@ References
   function. *Journal of the American Statistical Association* 58:236-244.
 * Xie, X. L., Beni, G. (1991). A validity measure for fuzzy clustering.
   *IEEE TPAMI* 13(8):841-847.
+* Yeo, I.-K., Johnson, R. A. (2000). A new family of power transformations to
+  improve normality or symmetry. *Biometrika* 87(4):954-959.
 
 
 .. _cluster-component-reference:

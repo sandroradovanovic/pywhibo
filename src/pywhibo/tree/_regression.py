@@ -175,9 +175,9 @@ CATEGORICAL_SPLIT_REG.add(
     source="ID3 / C4.5", reference="Quinlan (1993), C4.5: Programs for Machine Learning.",
 )
 NUMERICAL_SPLIT_REG = _mirror(NUMERICAL_SPLIT, "numerical_split", ["binary", "quantile", "random"])
-ATTRIBUTE_SELECTION_REG = _mirror(ATTRIBUTE_SELECTION, "attribute_selection", ["random"],
-                                  optional=True)
+ATTRIBUTE_SELECTION_REG = _mirror(ATTRIBUTE_SELECTION, "attribute_selection",
+                                  ["random", "guide", "permutation"], optional=True)
 MISSING_VALUES_REG = _mirror(MISSING_VALUES, "missing_values",
                              ["error", "impute", "majority", "c45", "surrogate"], searchable=False)
 PRUNING_REG = _mirror(PRUNING, "pruning", ["reduced_error", "cost_complexity",
-                                           "cv_cost_complexity"], optional=True)
+                                           "cv_cost_complexity", "optimal_size"], optional=True)

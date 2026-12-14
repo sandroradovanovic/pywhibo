@@ -249,6 +249,43 @@ def assignments():
     save(fig, "assignments.png")
 
 
+def noise_cluster():
+    X, _ = make_blobs(n_samples=300, centers=[[0, 0], [7, 1], [3, 7]], cluster_std=1.0,
+                      random_state=4)
+    rng = np.random.default_rng(3)
+    angles = rng.uniform(0, 2 * np.pi, 12)
+    radii = rng.uniform(14, 22, 12)
+    outliers = np.c_[3.3 + radii * np.cos(angles), 2.7 + radii * np.sin(angles)]
+    X = np.vstack([X, outliers])
+    is_outlier = np.r_[np.zeros(300, bool), np.ones(12, bool)]
+    configs = [
+        ("hard", dict(assignment="hard")),
+        ("trimmed (trim_fraction=0.05)", dict(assignment="trimmed")),
+        ("noise_cluster (noise_factor=3)", dict(assignment="noise_cluster")),
+    ]
+    fig, axes = plt.subplots(1, 3, figsize=(8, 2.9), sharex=True, sharey=True)
+    for ax, (title, kw) in zip(axes, configs):
+        model = WhiBoClustering(n_clusters=3, initialization="forgy", n_init=10,
+                                random_state=0, **kw).fit(X)
+        lab = model.labels_
+        ax.scatter(*X[lab >= 0].T, s=7, c=colours(lab[lab >= 0]), edgecolor="none")
+        if (lab < 0).any():
+            ax.scatter(*X[lab < 0].T, s=18, c="k", marker="x", linewidth=0.8, label="label -1")
+            ax.legend(fontsize=7.5, loc="lower right", handletextpad=0.1)
+        ax.scatter(*model.cluster_centers_.T, s=60, marker="X", c="k", edgecolor="white")
+        if "noise_distance_" in model.__dict__:
+            for c in model.cluster_centers_:
+                ax.add_patch(plt.Circle(c, model.noise_distance_, fill=False, ls="--", lw=0.8,
+                                        color="k"))
+        flagged = lab < 0
+        caught = int((flagged & is_outlier).sum())
+        ax.set_title(f"{title}\n-1: {int(flagged.sum())} objects, {caught} of the 12 outliers",
+                     fontsize=8.5)
+        ax.set_aspect("equal")
+        tidy(ax)
+    save(fig, "noise_cluster.png")
+
+
 # ---------------------------------------------------------------------------
 # Divisive phase: number of clusters found
 # ---------------------------------------------------------------------------
@@ -346,6 +383,7 @@ if __name__ == "__main__":
     distances()
     updates_with_outliers()
     assignments()
+    noise_cluster()
     divisive()
     merging()
     normalization()

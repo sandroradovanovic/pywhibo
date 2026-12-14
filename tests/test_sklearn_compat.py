@@ -26,9 +26,22 @@ ESTIMATORS = [
     WhiBoTreeRegressor(criterion="friedman_mse", leaf_prediction="median", max_leaf_nodes=10),
     WhiBoTreeRegressor(oblique_split="linear"),
     WhiBoTreeRegressor(oblique_split="cart_lc", missing_values="c45"),
+    WhiBoTreeClassifier(split_evaluation="bayes", pruning="mdl"),
+    WhiBoTreeClassifier(split_evaluation="auc", attribute_selection="guide"),
+    WhiBoTreeClassifier(split_evaluation="tsallis", entropy_order=1.5, pruning="optimal_size",
+                        categorical_split="pca_ordering", random_state=0),
+    WhiBoTreeClassifier(split_evaluation="grassberger", attribute_selection="permutation",
+                        random_state=0),
+    WhiBoTreeRegressor(attribute_selection="guide", pruning="optimal_size", pruning_leaves=8),
     WhiBoClustering(),
     WhiBoClustering(initialization="pca", distance="manhattan", update="median"),
     WhiBoClustering(n_clusters=2, max_clusters=5, initialization="gmeans", update="online"),
+    WhiBoClustering(normalization="robust", initialization="kaufman", assignment="noise_cluster",
+                    distance="minkowski", update="lp_center", minkowski_p=1.5),
+    WhiBoClustering(normalization="yeo_johnson", initialization="greedy_kmeans++",
+                    assignment="entropy", evaluation="simplified_silhouette", n_init=2),
+    WhiBoClustering(n_clusters=2, max_clusters=5, initialization="var_part",
+                    split_decision="duda_hart", merge="ward", evaluation="cop"),
 ]
 
 if _numba.AVAILABLE:
@@ -57,7 +70,8 @@ def expected_failures(estimator):
         return failures
     if isinstance(estimator, WhiBoTreeRegressor):
         params = estimator.get_params()
-        if params["pruning"] is not None or params["max_leaf_nodes"] is not None:
+        if (params["pruning"] is not None or params["max_leaf_nodes"] is not None
+                or params["attribute_selection"] is not None):
             return {"check_sample_weight_equivalence_on_dense_data":
                     "case counts are not weights in this configuration"}
         return {}

@@ -69,8 +69,13 @@ def test_updates_for_positive_data(blobs, update):
 @pytest.mark.parametrize("distance", DISTANCE.names())
 def test_every_distance(blobs, distance):
     X, _ = blobs
-    # Jensen-Shannon compares probability vectors: it needs non-negative data.
-    normalization = "minmax" if distance == "jensen_shannon" else None
+    # Jensen-Shannon compares probability vectors and the KL / Itakura-Saito
+    # divergences need non-negative (positive) data.
+    normalization = {
+        "jensen_shannon": "minmax",
+        "kl_divergence": "softmax",
+        "itakura_saito": "softmax",
+    }.get(distance)
     model = WhiBoClustering(distance=distance, normalization=normalization, random_state=0).fit(X)
     assert_valid_partition(model, X)
 

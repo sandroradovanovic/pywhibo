@@ -320,6 +320,189 @@ def fisher_pruning(root, pruning_alpha=0.05, **_):
             node.make_leaf()
 
 
+# ---------------------------------------------------------------------------
+# Minimum description length pruning
+# ---------------------------------------------------------------------------
+
+
+def _leaf_code_length(counts):
+    """Bits to encode the class labels of a leaf (Rissanen's stochastic complexity).
+
+    ``sum_k n_k log2(n / n_k) + (K - 1) / 2 log2(n / 2) + log2(pi^(K/2) / Gamma(K/2))``,
+    as in Mehta, Rissanen & Agrawal (1995).
+    """
+    from scipy.special import gammaln, xlogy
+
+    counts = np.asarray(counts, dtype=float)
+    n, k = counts.sum(), len(counts)
+    if n <= 0:
+        return 0.0
+    data = (xlogy(counts, n) - xlogy(counts, counts)).sum() / np.log(2)
+    model = (k - 1) / 2.0 * np.log2(max(n / 2.0, 1.0))
+    model += (k / 2.0 * np.log(np.pi) - gammaln(k / 2.0)) / np.log(2)
+    return float(data + model)
+
+
+def _split_code_length(node, tree):
+    """Bits to encode the test of an internal node (attribute and split values)."""
+    n_features = getattr(tree, "n_features_in_", 1) if tree is not None else 1
+    attribute = np.log2(max(n_features, 2))
+    value = np.log2(max(node.n_samples - 1.0, 2.0))
+    if getattr(node, "oblique", None) is not None:
+        return float(len(node.oblique[0]) * (attribute + value) + value)
+    if node.groups is not None:
+        n_categories = sum(len(g) for g in node.groups)
+        return float(attribute + n_categories * np.log2(max(len(node.groups), 2)))
+    if node.thresholds is not None:
+        return float(attribute + len(node.thresholds) * value)
+    return float(attribute + value)
+
+
+def mdl_pruning(root, tree=None, **_):
+    """Minimum description length pruning (Mehta, Rissanen & Agrawal, 1995), bottom-up.
+
+    The cost of a leaf is one bit (node type) plus the code length of its
+    class labels; the cost of a subtree is one bit, the code length of its
+    test (attribute, threshold or category groups) and the costs of its
+    children. A subtree is replaced by a leaf when the leaf is not more
+    expensive. No hold-out data or parameter is needed (Quinlan & Rivest,
+    1989, use the same principle).
+    """
+    cost = {}
+    for node in reversed(iter_nodes(root)):
+        leaf_cost = 1.0 + _leaf_code_length(node.counts)
+        if node.is_leaf:
+            cost[id(node)] = leaf_cost
+            continue
+        subtree_cost = 1.0 + _split_code_length(node, tree) + sum(cost[id(c)]
+                                                                  for c in node.children)
+        if leaf_cost <= subtree_cost:
+            node.make_leaf()
+            cost[id(node)] = leaf_cost
+        else:
+            cost[id(node)] = subtree_cost
+
+
+# ---------------------------------------------------------------------------
+# Optimal pruning for every tree size (OPT)
+# ---------------------------------------------------------------------------
+
+
+def _optimal_tables(root, holdout=None):
+    """For every node, the least training error with s leaves (index s) and its holdout error.
+
+    Dynamic programming over the tree (Bohanec & Bratko, 1994): a node with s
+    leaves is either a leaf (s = 1) or distributes s leaves over its
+    children. Returns ``{id(node): (train, hold, plan)}`` where ``plan[s]``
+    gives the number of leaves of each child (None: the node is a leaf).
+    """
+    tables = {}
+    for node in reversed(iter_nodes(root)):
+        leaf_train = _leaf_errors(node)
+        leaf_hold = holdout.get(id(node), 0.0) if holdout is not None else 0.0
+        if node.is_leaf:
+            tables[id(node)] = (np.array([np.inf, leaf_train]), np.array([np.inf, leaf_hold]),
+                                [None, None])
+            continue
+        train = hold = plan = None
+        for child in node.children:
+            c_train, c_hold, _ = tables[id(child)]
+            if train is None:
+                train, hold = c_train.copy(), c_hold.copy()
+                plan = [(s,) if np.isfinite(t) else None for s, t in enumerate(train)]
+                continue
+            size = len(train) + len(c_train) - 1
+            new_train, new_hold = np.full(size, np.inf), np.full(size, np.inf)
+            new_plan = [None] * size
+            for a in np.flatnonzero(np.isfinite(train)):
+                for b in np.flatnonzero(np.isfinite(c_train)):
+                    total = train[a] + c_train[b]
+                    if total < new_train[a + b] - 1e-12:
+                        new_train[a + b] = total
+                        new_hold[a + b] = hold[a] + c_hold[b]
+                        new_plan[a + b] = plan[a] + (int(b),)
+            train, hold, plan = new_train, new_hold, new_plan
+        train[1], hold[1], plan[1] = leaf_train, leaf_hold, None
+        tables[id(node)] = (train, hold, plan)
+    return tables
+
+
+def _apply_size(node, size, tables):
+    """Prune ``node`` to its optimal subtree with ``size`` leaves."""
+    stack = [(node, size)]
+    while stack:
+        node, size = stack.pop()
+        if node.is_leaf:
+            continue
+        plan = tables[id(node)][2][size]
+        if plan is None:
+            node.make_leaf()
+            continue
+        stack.extend(zip(node.children, plan))
+
+
+def _best_size_at_most(train, budget):
+    """Smallest size up to ``budget`` with the least training error."""
+    sizes = np.flatnonzero(np.isfinite(train[: budget + 1]))
+    best = min(train[s] for s in sizes)
+    return int(min(s for s in sizes if train[s] <= best + 1e-12))
+
+
+def optimal_size_pruning(root, tree=None, grow=None, holdout_node_errors=None, index=None,
+                         strata=None, pruning_folds=5, pruning_leaves=None, random_state=None,
+                         **_):
+    """OPT: the pruned subtree with the least training error for the chosen number of leaves.
+
+    Dynamic programming finds, for every size, the subtree with the fewest
+    training errors (Bohanec & Bratko, 1994). The size is ``pruning_leaves``
+    when given (a budget: the best tree with at most that many leaves);
+    otherwise it is chosen by ``pruning_folds``-fold cross-validation with
+    the 1-SE rule: trees grown on the other folds are optimally pruned to
+    every size and scored on the held-out fold. The chosen size is stored in
+    the estimator's ``pruning_leaves_`` attribute.
+    """
+    from sklearn.model_selection import KFold, StratifiedKFold
+
+    tables = _optimal_tables(root)
+    train = tables[id(root)][0]
+    max_size = len(train) - 1
+    if max_size <= 1 or (pruning_leaves is None and (index is None or len(index) < 2)):
+        if tree is not None:  # nothing to choose: a single leaf, or too few cases for folds
+            tree.pruning_leaves_ = int(max_size)
+        return
+    if pruning_leaves is not None:
+        size = _best_size_at_most(train, min(int(pruning_leaves), max_size))
+    else:
+        if grow is None or holdout_node_errors is None or index is None:
+            raise ValueError("optimal_size pruning without pruning_leaves needs the estimator's "
+                             "growth context.")
+        n_folds = int(min(pruning_folds, len(index)))
+        splitter = KFold(n_folds, shuffle=True, random_state=random_state)
+        split_on = np.zeros(len(index))
+        if strata is not None:
+            counts = np.bincount(strata)
+            if counts[counts > 0].min() >= n_folds:
+                splitter = StratifiedKFold(n_folds, shuffle=True, random_state=random_state)
+                split_on = strata
+        errors = np.zeros((max_size + 1, n_folds))
+        for f, (fit_rows, val_rows) in enumerate(splitter.split(np.zeros(len(index)), split_on)):
+            sub = grow(index[fit_rows])
+            sub_train, sub_hold, _ = _optimal_tables(
+                sub, holdout_node_errors(sub, index[val_rows]))[id(sub)]
+            for s in range(1, max_size + 1):
+                # the fold's optimal tree with at most s leaves
+                errors[s, f] = sub_hold[_best_size_at_most(sub_train, min(s, len(sub_train) - 1))]
+        errors = errors[1:]
+        mean = errors.mean(axis=1)
+        se = errors.std(axis=1, ddof=1) / np.sqrt(n_folds) if n_folds > 1 else np.zeros(len(mean))
+        best = int(np.argmin(mean))
+        chosen = min(s for s in range(len(mean)) if mean[s] <= mean[best] + se[best]) + 1
+        size = _best_size_at_most(train, chosen)
+    if tree is not None:
+        tree.pruning_leaves_ = int(size)
+    _apply_size(root, size, tables)
+
+
 PRUNING = Registry("prune tree", family="tree", parameter="pruning", optional=True)
 PRUNING.add(
     "pessimistic", pessimistic_error_pruning, ("pep", "p", "pessimistic_error_pruning"),
@@ -375,4 +558,20 @@ PRUNING.add(
                 "(Fisher's exact test).",
     source="CCPDT", reference="Liu, Chawla, Cieslak & Chawla (2010), SIAM SDM, pp. 766-777.",
     search={"pruning_alpha": [0.01, 0.05, 0.1]},
+)
+PRUNING.add(
+    "mdl", mdl_pruning, ("minimum_description_length", "mdl_pruning"),
+    description="Bottom-up; a subtree becomes a leaf when encoding the leaf's class labels takes "
+                "no more bits than encoding the subtree's tests and leaves.",
+    source="Mehta, Rissanen & Agrawal (1995)", reference="Mehta, Rissanen & Agrawal (1995), "
+    "MDL-based decision tree pruning, KDD, pp. 216-221; Quinlan & Rivest (1989), Information "
+    "and Computation 80(3):227-248, doi:10.1016/0890-5401(89)90010-2.",
+)
+PRUNING.add(
+    "optimal_size", optimal_size_pruning, ("opt", "optimal", "bohanec_bratko"),
+    description="The subtree with the fewest training errors for the chosen number of leaves "
+                "(dynamic programming); size from pruning_leaves or cross-validation (1-SE).",
+    source="OPT", reference="Bohanec & Bratko (1994), Trading accuracy for simplicity in "
+    "decision trees, Machine Learning 15:223-250, doi:10.1023/A:1022685808937.",
+    search={"pruning_folds": [5, 10]},
 )

@@ -166,9 +166,9 @@ Sensible values: ``ria_alpha`` in 0.01-0.1 (searched values 0.01, 0.05, 0.1);
 Select attribute
 ----------------
 
-``attribute_selection=None`` (default), ``"significance"``, ``"ctree"`` or
-``"random"``. It runs after ``remove_insignificant``, on the attributes that
-filter kept.
+``attribute_selection=None`` (default), ``"significance"``, ``"guide"``,
+``"ctree"``, ``"permutation"`` or ``"random"``. It runs after
+``remove_insignificant``, on the attributes that filter kept.
 
 ``None``: joint search
    Every attribute and every split point are searched jointly, and the best
@@ -178,7 +178,7 @@ filter kept.
    the maximum over more candidates is larger even when the attribute is
    unrelated to the class.
 
-``"significance"`` (QUEST, GUIDE)
+``"significance"`` (QUEST)
    The attribute with the smallest p-value (chi-square for categorical, ANOVA
    F for numerical attributes) is chosen first; the split point is then
    searched on that attribute only, with the configured split evaluation
@@ -189,6 +189,20 @@ filter kept.
    split, so trees can be slightly less accurate on data where the best split
    is non-monotone.
 
+``"guide"`` (GUIDE's curvature tests; Loh, 2002, 2009)
+   Every numerical attribute is cut into four groups at its sample quartiles
+   (an attribute with at most four distinct values keeps its values;
+   categorical attributes keep their categories; missing values form a group
+   of their own), and a chi-square test of the group x class table gives its
+   p-value. The attribute with the smallest p-value is split, at the split
+   point found by the split components. Because every attribute is reduced to
+   a few groups, attributes with many values have no advantage (see the figure
+   below), and unlike the ANOVA F test of ``"significance"`` the test also
+   detects non-monotone relations ("curvature"). For the regressor the class
+   is replaced by the sign of the residual from the node mean (Loh, 2002).
+   GUIDE's pairwise interaction tests and its bootstrap bias calibration are
+   not included.
+
 ``"ctree"`` (conditional inference trees)
    As ``"significance``, but the p-values are Bonferroni-adjusted,
    :math:`\min(1, m\,p)` for :math:`m` candidate attributes, and the node
@@ -197,6 +211,23 @@ filter kept.
    stopping into the tree, so ``ctree`` trees usually need no pruning and are
    small. Hothorn, Hornik & Zeileis (2006) use permutation tests; pywhibo uses
    the chi-square and ANOVA F tests instead.
+
+``"permutation"`` (permutation tests; Frank & Witten, 1998)
+   For each attribute, the best split score (by ``split_evaluation``) is
+   compared with the best scores after randomly permuting the class labels of
+   the node ``n_permutations`` times (default 99); the p-value is the share of
+   permutations that score at least as well, :math:`(1 + \#\{\text{perm}
+   \ge \text{observed}\}) / (n_\text{perm} + 1)`. The attribute with the
+   smallest p-value is split; when that p-value is not below
+   ``selection_alpha`` the node becomes a leaf. This turns *any* split
+   evaluation into an unbiased one with a significance stop, and the test is
+   exact at small nodes where chi-square approximations fail. The price is
+   computation: up to ``n_permutations`` split searches per attribute and
+   node. An attribute stops being permuted as soon as it cannot become
+   significant, which saves most of the work on noise attributes. The smallest
+   possible p-value is :math:`1/(n_\text{perm}+1)`, so ``n_permutations`` must
+   be at least :math:`1/\alpha` (checked at fit time). Set ``random_state``
+   for reproducible trees.
 
 ``"random"`` (random subspace, Random Forest)
    A random subset of ``max_features`` attributes is drawn at every node and
@@ -217,6 +248,26 @@ filter kept.
                                  random_state=0).fit(X, y)
    print(ctree.get_n_leaves(), rf_tree.get_n_leaves())
 
+   guide = WhiBoTreeClassifier(attribute_selection="guide", pruning="optimal_size",
+                               random_state=0).fit(X, y)
+   perm = WhiBoTreeClassifier(attribute_selection="permutation", split_evaluation="gain_ratio",
+                              random_state=0).fit(X, y)  # unbiased gain ratio with a stop
+
+.. figure:: ../_static/figures/trees/selection_bias.png
+   :alt: Bar chart of how often each of four noise attributes (2, 4 and 10 values,
+         continuous) is chosen at the root; the joint search picks the continuous
+         attribute 65 percent of the time, the significance, guide and permutation
+         selections stay near one quarter each.
+   :width: 90%
+
+   Selection bias on pure noise (no attribute is related to the class). The
+   joint search (``None``, Gini) chooses the continuous attribute in about two
+   thirds of the data sets and the two-valued one almost never, simply because
+   the continuous attribute offers more cut points. ``significance``,
+   ``guide`` and ``permutation`` choose each attribute about equally often.
+   (For this figure the permutation stop was switched off; with it, the trees
+   on noise are mostly single leaves.)
+
 .. list-table:: Choosing the attribute selection
    :header-rows: 1
    :widths: 18 27 27 28
@@ -233,6 +284,14 @@ filter kept.
      - Unbiased attribute choice; one split search per node
      - Misses non-monotone relations
      - Mixed attributes with very different numbers of values or categories
+   * - ``"guide"``
+     - Unbiased; detects non-monotone relations; one split search per node
+     - Coarse (quartile) test; no interaction tests
+     - Mixed attributes; the GUIDE family of algorithms
+   * - ``"permutation"``
+     - Makes any split evaluation unbiased; exact significance stop
+     - Many extra split searches (slowest)
+     - Small or medium data where an unbiased, self-stopping tree matters
    * - ``"ctree"``
      - Unbiased, built-in significance stop, small trees
      - Can stop early on weak signals
@@ -450,6 +509,21 @@ four times.
      - Significant groups
      - Pairwise tests
      - Many categories, interpretable groups
+   * - categorical ``pca_ordering``
+     - Binary groups
+     - Linear in the number of categories
+     - Many categories and more than two classes
+
+``categorical_split="pca_ordering"`` (Coppersmith, Hong & Hosking, 1999)
+gives near-optimal binary partitions when ``binary`` would be exponential or
+inexact. Each category is represented by its class distribution; these
+vectors are projected on their first principal component (weighted by
+category size), and only the :math:`m - 1` cuts along that order are scored.
+With two classes the order is the order of the class proportions, so it finds
+the optimal partition exactly like CART's ordering trick; with more classes
+CART's trick (ordering by the share of one class) can miss good partitions,
+while the principal component keeps most of the differences between the
+categories.
 
 .. _tree-oblique-splits:
 
@@ -837,6 +911,87 @@ rates.
    and ``dkm`` the ratio is constant, so the preference never depends on the
    prior; for Gini and gain ratio it changes with the prior.
 
+Entropy families, ranking and Bayesian measures
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``"tsallis"`` and ``"renyi"`` (Maszczyk & Duch, 2008)
+   Gains in parametric entropies of order :math:`q` = ``entropy_order``
+   (default 2):
+
+   .. math::
+
+      S_q(p) = \frac{1 - \sum_k p_k^q}{q - 1}, \qquad
+      H_q(p) = \frac{\log_2 \sum_k p_k^q}{1 - q}.
+
+   Both become Shannon entropy as :math:`q \to 1`, and the Tsallis entropy
+   of order 2 is the Gini impurity, so ``"tsallis"`` interpolates between
+   information gain (:math:`q = 1`) and Gini (:math:`q = 2`) and goes beyond
+   them: small orders weigh rare classes more, large orders the majority
+   class. Treat ``entropy_order`` as a hyperparameter (searched 0.5, 1.5, 2,
+   3); the gains reported by Wang, Song & Xia (2015) come from tuning it.
+
+``"grassberger"`` (Nowozin, 2012)
+   Information gain with Grassberger's bias-corrected entropy estimate
+   :math:`\hat H = \log n - \frac1n \sum_k n_k G(n_k)`, where
+   :math:`G(n) = \psi(n) + \tfrac12 (-1)^n (\psi(\tfrac{n+1}{2}) -
+   \psi(\tfrac n2))` and :math:`\psi` is the digamma function. The usual
+   plug-in entropy underestimates the entropy of small samples, so small,
+   apparently pure branches look better than they are; the corrected estimate
+   reduces that optimism at no extra cost and matters most deep in the tree
+   and with many classes.
+
+``"asymmetric_entropy"`` (Zighed, Ritschard & Marcellin, 2010)
+   An entropy whose maximum is not the uniform distribution but a chosen
+   distribution :math:`w` (here the class distribution of the training
+   data),
+
+   .. math:: h_w(p) = \sum_k \frac{p_k (1 - p_k)}{(1 - 2 w_k)\,p_k + w_k^2}.
+
+   A node is "most uncertain" when it looks like the data as a whole, so a
+   branch that raises a rare class above its base rate counts as a clear
+   gain even though its majority class does not change. With balanced
+   classes it is proportional to Gini. An alternative to ``hellinger`` and
+   ``ccp`` for imbalanced data.
+
+``"auc"`` (AUCsplit; Ferri, Flach & Hernandez-Orallo, 2002)
+   The branches are ranked by their share of the positive class; ranking the
+   cases by their branch gives a ROC curve, and the score is its area minus
+   0.5 (cases in the same branch count as ties). 0 means the split does not
+   separate the classes, 0.5 that it separates them perfectly. For more than
+   two classes the one-vs-rest AUCs are averaged with the class frequencies
+   as weights. It optimises the ranking quality of the tree, which is what
+   matters for probability estimates and ROC analysis; pair it with
+   ``leaf_label="laplace"``.
+
+``"bayes"`` (Buntine, 1992)
+   The log Bayes factor of the split against keeping the node as a leaf:
+
+   .. math::
+
+      \sum_b \log \mathrm{ML}(c_b) - \log \mathrm{ML}(c), \qquad
+      \mathrm{ML}(c) = \frac{\Gamma(K)}{\Gamma(n + K)} \prod_k \Gamma(c_k + 1),
+
+   the Dirichlet-multinomial marginal likelihood of the class counts under a
+   uniform prior. Every additional branch costs probability, so multiway and
+   many-valued splits are penalised without an ad hoc normalisation such as
+   the split information of gain ratio. The score is positive when the data
+   favour the split, but since the best of many thresholds is kept, it does
+   not stop growth on noise by itself (Buntine also places a prior on tree
+   structures); combine it with pruning.
+
+.. code-block:: python
+
+   from sklearn.datasets import load_breast_cancer
+   from sklearn.model_selection import cross_val_score
+   from pywhibo import WhiBoTreeClassifier
+
+   X, y = load_breast_cancer(return_X_y=True)
+   for evaluation in ["gini", "tsallis", "grassberger", "asymmetric_entropy", "auc", "bayes"]:
+       clf = WhiBoTreeClassifier(split_evaluation=evaluation)
+       print(evaluation, cross_val_score(clf, X, y, cv=5).mean())
+   # one data set: gini 0.914, tsallis (order 2 = gini) 0.914, grassberger 0.940,
+   # asymmetric_entropy 0.926, auc 0.928, bayes 0.930
+
 Comparison
 ~~~~~~~~~~
 
@@ -909,6 +1064,31 @@ Comparison
      - moderate
      - largely insensitive
      - no
+   * - ``tsallis``, ``renyi``
+     - any
+     - strong
+     - sensitive (less for small orders)
+     - no
+   * - ``grassberger``
+     - any
+     - reduced (small branches cost)
+     - sensitive
+     - no
+   * - ``asymmetric_entropy``
+     - any
+     - strong
+     - designed for imbalance
+     - no
+   * - ``auc``
+     - any
+     - weak
+     - insensitive (rank-based)
+     - no
+   * - ``bayes``
+     - any
+     - corrected (each branch costs)
+     - sensitive
+     - no
 
 **How to choose.**
 
@@ -927,7 +1107,9 @@ Comparison
 
 A custom measure is any callable ``f(parent_counts, children_counts)`` with
 shapes ``(n_classes,)`` and ``(n_candidates, n_branches, n_classes)`` that
-returns one score per candidate:
+returns one score per candidate. Keyword-only arguments named
+``entropy_order`` or ``prior`` (the class distribution of the training data)
+are filled in by the tree:
 
 .. code-block:: python
 
@@ -1245,6 +1427,31 @@ of its error; they differ in that estimate.
    and the chi-square test otherwise. A significance test does not depend on
    the class priors the way error rates do, which suits imbalanced data.
 
+``"mdl"`` (minimum description length; Mehta, Rissanen & Agrawal, 1995)
+   Bottom-up. Every node is charged the bits needed to transmit the tree and
+   the class labels: one bit for the node type; for a leaf, the stochastic
+   complexity of its class labels,
+   :math:`\sum_k n_k \log_2 \frac{n}{n_k} + \frac{K-1}{2} \log_2 \frac n2
+   + \log_2 \frac{\pi^{K/2}}{\Gamma(K/2)}`; for an internal node, its test
+   (:math:`\log_2` of the number of attributes, plus :math:`\log_2 n` per
+   threshold or :math:`\log_2(\text{branches})` per category) and its
+   children. A subtree becomes a leaf when the leaf is not more expensive.
+   No parameter, no hold-out data, no extra trees; it prunes about as much as
+   cross-validated pruning (see the figure). The test costs are a simple code
+   for pywhibo's split types (Quinlan & Rivest, 1989, use the same principle).
+
+``"optimal_size"`` (OPT; Bohanec & Bratko, 1994)
+   Dynamic programming finds, for every number of leaves :math:`s`, the
+   pruned subtree with the fewest training errors: a node with :math:`s`
+   leaves is either a leaf or distributes :math:`s` leaves over its
+   children. The size is ``pruning_leaves`` when given, a budget ("the most
+   accurate tree with at most 8 leaves", a common interpretability
+   requirement); otherwise it is chosen by ``pruning_folds``-fold
+   cross-validation with the 1-SE rule, like ``cv_cost_complexity``. The
+   chosen size is stored in ``pruning_leaves_``. Cost-complexity pruning only
+   visits the sizes on its weakest-link sequence; OPT considers every size,
+   and at each size it is never worse on the training data.
+
 .. figure:: ../_static/figures/trees/pruning_methods.png
    :alt: Bar charts of tree size and cross-validated accuracy for nine pruning
          settings on noisy data; reduced error and cost-complexity pruning give
@@ -1256,6 +1463,8 @@ of its error; they differ in that estimate.
    ``cost_complexity`` cut it to a few dozen leaves or less and gain most
    accuracy; ``cv_cost_complexity`` gives the smallest tree, as its 1-SE rule
    intends. ``minimum_error`` and ``critical_value`` prune little here.
+   ``mdl`` and ``optimal_size`` give the smallest trees without any
+   parameter; ``optimal_size`` (cross-validated) is among the most accurate.
 
 .. code-block:: python
 
@@ -1272,8 +1481,11 @@ of its error; they differ in that estimate.
 **How to choose.** ``cv_cost_complexity`` when you can afford the extra
 trees and want a small, reliable tree; ``reduced_error`` on large data;
 ``error_based`` or ``pessimistic`` for C4.5-like trees on small data without
-extra fits; ``fisher`` for imbalanced data; no pruning for ensembles and for
-``ctree`` or ``stop_alpha`` trees, which are already stopped by significance.
+extra fits; ``mdl`` for small trees without parameters or extra fits;
+``optimal_size`` with ``pruning_leaves`` when the number of leaves is
+prescribed; ``fisher`` for imbalanced data; no pruning for ensembles and for
+``ctree``, ``permutation`` or ``stop_alpha`` trees, which are already stopped
+by significance.
 
 
 Regression trees
@@ -1301,10 +1513,12 @@ statistics :math:`(w, wy, wy^2)`. Its components:
 * ``numerical_split``: ``"binary"``, ``"quantile"``, ``"random"`` (or a
   list); ``categorical_split``: ``"binary"`` (categories ordered by their mean
   target, exact for squared error) or ``"multiway"``.
-* ``attribute_selection``: None or ``"random"``; ``missing_values``: as for
-  the classifier.
-* ``pruning``: None, ``"reduced_error"``, ``"cost_complexity"`` or
-  ``"cv_cost_complexity"``, with squared error as the error measure.
+* ``attribute_selection``: None, ``"random"``, ``"guide"`` (curvature tests
+  on the signs of the residuals) or ``"permutation"``; ``missing_values``: as
+  for the classifier.
+* ``pruning``: None, ``"reduced_error"``, ``"cost_complexity"``,
+  ``"cv_cost_complexity"`` or ``"optimal_size"``, with squared error as the
+  error measure.
 * Stop criteria as for the classifier; ``stop_alpha`` uses the ANOVA F test.
 
 .. code-block:: python
@@ -1614,21 +1828,13 @@ Jovanovic et al. (2014); see :doc:`search`.
 References
 ----------
 
+* Bohanec, M., Bratko, I. (1994). Trading accuracy for simplicity in
+  decision trees. *Machine Learning* 15:223-250.
+* Breiman, L. (2001). Random forests. *Machine Learning* 45:5-32.
 * Breiman, L., Friedman, J. H., Olshen, R. A., Stone, C. J. (1984).
   *Classification and Regression Trees*. Wadsworth.
-* Breiman, L. (2001). Random forests. *Machine Learning* 45:5-32.
-* Loh, W.-Y., Vanichsetakul, N. (1988). Tree-structured classification via
-  generalized discriminant analysis. *Journal of the American Statistical
-  Association* 83(403):715-725.
-* Murthy, S. K., Kasif, S., Salzberg, S. (1994). A system for induction of
-  oblique decision trees. *Journal of Artificial Intelligence Research*
-  2:1-32.
-* Tomita, T. M., Browne, J., Shen, C., et al. (2020). Sparse projection
-  oblique randomer forests. *Journal of Machine Learning Research*
-  21(104):1-39.
-* Wickramarachchi, D. C., Robertson, B. L., Reale, M., Price, C. J., Brown,
-  J. (2016). HHCART: an oblique decision tree. *Computational Statistics &
-  Data Analysis* 96:12-23.
+* Buntine, W. (1992). Learning classification trees. *Statistics and
+  Computing* 2(2):63-73.
 * Cestnik, B. (1990). Estimating probabilities: a crucial task in machine
   learning. *ECAI*, pp. 147-149.
 * Cieslak, D. A., Chawla, N. V. (2008). Learning decision trees for
@@ -1636,6 +1842,9 @@ References
 * Cieslak, D. A., Hoens, T. R., Chawla, N. V., Kegelmeyer, W. P. (2012).
   Hellinger distance decision trees are robust and skew-insensitive. *Data
   Mining and Knowledge Discovery* 24:136-158.
+* Coppersmith, D., Hong, S. J., Hosking, J. R. M. (1999). Partitioning
+  nominal attributes in decision trees. *Data Mining and Knowledge Discovery*
+  3(2):197-217.
 * de Mantaras, R. L. (1991). A distance-based attribute selection measure for
   decision tree induction. *Machine Learning* 6:81-92.
 * Delibasic, B., Jovanovic, M., Vukicevic, M., Suknovic, M., Obradovic, Z.
@@ -1646,6 +1855,10 @@ References
 * Fayyad, U. M., Irani, K. B. (1993). Multi-interval discretization of
   continuous-valued attributes for classification learning. *IJCAI*,
   pp. 1022-1027.
+* Ferri, C., Flach, P., Hernandez-Orallo, J. (2002). Learning decision trees
+  using the area under the ROC curve. *ICML*, pp. 139-146.
+* Frank, E., Witten, I. H. (1998). Using a permutation test for attribute
+  selection in decision trees. *ICML*, pp. 152-160.
 * Friedman, J. H. (1977). A recursive partitioning decision rule for
   nonparametric classification. *IEEE Transactions on Computers*
   C-26:404-408.
@@ -1669,18 +1882,32 @@ References
   Learning* 59:161-205.
 * Liu, W., Chawla, S., Cieslak, D. A., Chawla, N. V. (2010). A robust
   decision tree algorithm for imbalanced data sets. *SIAM SDM*, pp. 766-777.
-* Loh, W.-Y., Shih, Y.-S. (1997). Split selection methods for classification
-  trees. *Statistica Sinica* 7:815-840.
 * Loh, W.-Y. (2002). Regression trees with unbiased variable selection and
   interaction detection. *Statistica Sinica* 12:361-386.
+* Loh, W.-Y. (2009). Improving the precision of classification trees.
+  *Annals of Applied Statistics* 3(4):1710-1737.
+* Loh, W.-Y., Shih, Y.-S. (1997). Split selection methods for classification
+  trees. *Statistica Sinica* 7:815-840.
+* Loh, W.-Y., Vanichsetakul, N. (1988). Tree-structured classification via
+  generalized discriminant analysis. *Journal of the American Statistical
+  Association* 83(403):715-725.
+* Maszczyk, T., Duch, W. (2008). Comparison of Shannon, Renyi and Tsallis
+  entropy used in decision trees. *ICAISC*, LNCS, pp. 643-651.
+* Mehta, M., Rissanen, J., Agrawal, R. (1995). MDL-based decision tree
+  pruning. *KDD*, pp. 216-221.
 * Mingers, J. (1987). *Journal of the Operational Research Society*
   38:303-311 (critical value pruning).
 * Mingers, J. (1989a). An empirical comparison of selection measures for
   decision-tree induction. *Machine Learning* 3:319-342.
 * Mingers, J. (1989b). An empirical comparison of pruning methods for
   decision tree induction. *Machine Learning* 4:227-243.
+* Murthy, S. K., Kasif, S., Salzberg, S. (1994). A system for induction of
+  oblique decision trees. *Journal of Artificial Intelligence Research*
+  2:1-32.
 * Niblett, T., Bratko, I. (1986). Learning decision rules in noisy domains.
   *Research and Development in Expert Systems III*, pp. 25-34.
+* Nowozin, S. (2012). Improved information gain estimates for decision tree
+  induction. *ICML*.
 * Provost, F., Domingos, P. (2003). Tree induction for probability-based
   ranking. *Machine Learning* 52:199-215.
 * Quinlan, J. R. (1986). Induction of decision trees. *Machine Learning*
@@ -1691,6 +1918,20 @@ References
   International Workshop on Machine Learning*, pp. 164-168.
 * Quinlan, J. R. (1993). *C4.5: Programs for Machine Learning*. Morgan
   Kaufmann.
+* Quinlan, J. R., Rivest, R. L. (1989). Inferring decision trees using the
+  minimum description length principle. *Information and Computation*
+  80(3):227-248.
+* Tomita, T. M., Browne, J., Shen, C., et al. (2020). Sparse projection
+  oblique randomer forests. *Journal of Machine Learning Research*
+  21(104):1-39.
+* Wang, Y., Song, C., Xia, S.-T. (2015). Unifying decision trees split
+  criteria using Tsallis entropy. arXiv:1511.08136.
+* Wickramarachchi, D. C., Robertson, B. L., Reale, M., Price, C. J., Brown,
+  J. (2016). HHCART: an oblique decision tree. *Computational Statistics &
+  Data Analysis* 96:12-23.
+* Zighed, D. A., Ritschard, G., Marcellin, S. (2010). Asymmetric and sample
+  size sensitive entropy measures for supervised learning. In *Advances in
+  Intelligent Information Systems*, Springer, pp. 27-42.
 
 
 .. _tree-component-reference:

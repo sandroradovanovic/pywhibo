@@ -31,14 +31,20 @@ from ._components import (
     NORMALIZATION,
     REFINEMENT,
     SEQUENTIAL_UPDATES,
+    SINGLE_RUN_INITIALIZATIONS,
+    SOFT_ASSIGNMENTS,
     SPLIT_DECISION,
     UPDATE,
+    BregmanMetric,
     MixedMetric,
     MixedUpdate,
     ScipyMetric,
     assign_hard,
     bind,
+    default_temperature,
+    entropy_memberships,
     fuzzy_memberships,
+    noise_threshold,
     normalization_fit,
     normalization_transform,
     pairwise,
@@ -128,35 +134,46 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         Sub-problem *Normalize data* (numerical features only): ``"z"``,
         ``"minmax"``, ``"l1"``, ``"l2"``, ``"linf"``, ``"mean"``,
         ``"decimal_scaling"``, ``"sigmoid"``, ``"softmax"``,
-        ``"non_monotonic"``, ``"comprehensive"``, or any scikit-learn
+        ``"non_monotonic"``, ``"comprehensive"``, ``"robust"`` (median and
+        interquartile range), ``"yeo_johnson"`` (Yeo-Johnson power transform
+        with maximum-likelihood lambdas, then z-scores), or any scikit-learn
         transformer.
     initialization : str or callable, default="kmeans++"
         Sub-problem *Initialize representatives*: ``"random"``, ``"forgy"``,
         ``"kmeans++"``, ``"kkz"``, ``"quantile"``, ``"ccia"``, ``"pca"``,
-        ``"xmeans"``, ``"gmeans"``, ``"agnes"``, ``"ward"``, ``"diana"``, or a
-        callable ``f(X, k, rng, metric)``.
+        ``"xmeans"``, ``"gmeans"``, ``"agnes"``, ``"ward"``, ``"diana"``,
+        ``"greedy_kmeans++"``, ``"var_part"``, ``"kaufman"`` (PAM BUILD),
+        ``"anomalous_pattern"`` (the ``n_clusters`` largest anomalous patterns
+        of iK-means), or a callable ``f(X, k, rng, metric)``.
     distance : str or callable, default="euclidean"
         Sub-problem *Measure distance*: ``"euclidean"``,
         ``"squared_euclidean"``, ``"manhattan"``, ``"chebyshev"``,
         ``"canberra"``, ``"cosine"``, ``"correlation"``, ``"sorensen"``,
         ``"minkowski"`` (with ``minkowski_p``), ``"mahalanobis"`` (inverse
         covariance of the training data), ``"jensen_shannon"`` (non-negative
-        data), or a callable ``f(u, v)``.
+        data), ``"kl_divergence"`` (generalized I-divergence, non-negative
+        data), ``"itakura_saito"`` (strictly positive data), or a callable
+        ``f(u, v)``. The two Bregman divergences are not symmetric: they are
+        computed from the object to the representative.
     update : str or callable, default="mean"
         Sub-problem *Update representatives*: ``"mean"``, ``"median"``,
         ``"medoid"``, ``"trimmed_mean"``, ``"geometric_mean"``,
         ``"harmonic_mean"``, ``"quadratic_mean"``, ``"trimean"``,
         ``"midhinge"``, ``"midrange"``, ``"spherical"``,
-        ``"geometric_median"``, ``"online"`` (MacQueen), ``"minibatch"``
-        (Sculley, with ``batch_size``), or a callable ``f(members, metric)``.
+        ``"geometric_median"``, ``"lp_center"`` (Minkowski centre for
+        ``minkowski_p``), ``"online"`` (MacQueen), ``"minibatch"`` (Sculley,
+        with ``batch_size``), or a callable ``f(members, metric)``.
     evaluation : str or callable, default=None
         Sub-problem *Evaluate clusters*: ``"aic"``, ``"bic"``,
         ``"silhouette"``, ``"compact"``, ``"xb"``, ``"connectivity"``,
         ``"calinski_harabasz"``, ``"davies_bouldin"``, ``"gap"`` (with
         ``gap_references``), ``"dunn"``, ``"pbm"``, ``"s_dbw"``,
-        ``"stability"``, or a callable ``f(X, labels, centers, metric,
-        cache)`` (higher is better). It guides the hierarchical division and
-        the ``"closest"`` merge and chooses the best of the ``n_init`` runs.
+        ``"stability"``, ``"generalized_dunn"`` (gD33), ``"cop"``,
+        ``"c_index"``, ``"simplified_silhouette"``, or a callable ``f(X,
+        labels, centers, metric, cache)`` (higher is better; indices where
+        smaller is better are negated). It guides the hierarchical division
+        and the ``"closest"`` and ``"ward"`` merges and chooses the best of
+        the ``n_init`` runs.
         If None, division and merging use ``"bic"`` and runs are compared by
         ``inertia_``.
     refinement : {"local", "global"}, default="local"
@@ -166,7 +183,9 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         Sub-problem *Decide on a split*: ``"global"`` (the split must improve
         ``evaluation`` of the whole partition), ``"xmeans_bic"`` (local BIC of
         parent against children, X-means), ``"gmeans"`` (Anderson-Darling
-        test at ``gmeans_alpha``, G-means), or a callable
+        test at ``gmeans_alpha``, G-means), ``"duda_hart"`` (Je(2)/Je(1)
+        ratio), ``"pseudo_t2"`` (pseudo t^2), ``"beale"`` (Beale's F test), or
+        a callable
         ``f(X_cluster, parent_center, child_centers, child_labels, metric) ->
         (accept, priority)``.
     cluster_selection : str or callable, default="all"
@@ -180,17 +199,22 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         ``"fuzzy"`` (fuzzy c-means with ``fuzzifier``; ``update`` must be
         ``"mean"`` or ``"spherical"``), ``"trimmed"`` (the ``trim_fraction``
         farthest objects get label -1), ``"balanced"`` (at most
-        ``ceil(n / k)`` objects per cluster), or a callable ``f(D) ->
-        labels`` on the distance matrix. The division and merge phases work
+        ``ceil(n / k)`` objects per cluster), ``"entropy"`` (soft
+        memberships proportional to ``exp(-d^2 / temperature)``; ``update``
+        must be ``"mean"`` or ``"spherical"``), ``"noise_cluster"`` (objects
+        farther than the noise distance from every representative get label
+        -1), or a callable ``f(D) -> labels`` on the distance matrix. The division and merge phases work
         with hard assignments; the configured assignment is then applied
         once more to the final representatives.
     empty_cluster : {"keep", "farthest", "drop"}, default="keep"
         Sub-problem *Handle empty clusters* during batch refinement: keep the
         old representative, move it to the object farthest from its
         representative, or remove it.
-    merge : {"closest", "threshold"} or None, default=None
+    merge : {"closest", "ward", "threshold"} or None, default=None
         Sub-problem *Merge clusters*: ``"closest"`` merges the two closest
-        representatives while ``evaluation`` improves; ``"threshold"``
+        representatives while ``evaluation`` improves; ``"ward"`` merges the
+        pair with the smallest Ward cost ``n_a n_b / (n_a + n_b) d(c_a,
+        c_b)^2`` while ``evaluation`` improves; ``"threshold"``
         merges representatives closer than ``merge_threshold`` times the
         mean object-to-representative distance. None disables merging.
     categorical_features : "auto", None, array-like of int, str or bool, default="auto"
@@ -215,6 +239,26 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         Order ``p`` of the ``"minkowski"`` distance.
     gmeans_alpha : float, default=1e-4
         Significance level of the ``"gmeans"`` split decision.
+    split_alpha : float, default=None
+        Significance level of the ``"duda_hart"``, ``"pseudo_t2"`` and
+        ``"beale"`` split decisions. None means the classic choices: the
+        critical standard score ``z = 3.20`` of Milligan & Cooper (1985) for
+        Duda-Hart and pseudo t^2, and 0.1 for Beale (as in NbClust); a value
+        sets ``z = Phi^-1(1 - split_alpha)``, respectively Beale's level.
+    temperature : float, default=None
+        Temperature ``T > 0`` of the ``"entropy"`` assignment, on the scale of
+        squared distances. None sets it, at the start of each refinement, to
+        the mean squared distance of the objects to their nearest
+        representative divided by the number of features (a per-feature
+        within-cluster variance). Large values pull all representatives
+        together; small values approach hard assignment.
+    noise_distance : float, default=None
+        Distance ``delta`` of the noise prototype of the ``"noise_cluster"``
+        assignment. None derives it from the data with ``noise_factor``.
+    noise_factor : float, default=3.0
+        With ``noise_distance=None``, ``delta`` is ``noise_factor`` (>= 1)
+        times the mean distance of the non-noise objects to their nearest
+        representative, recomputed at every assignment.
     merge_threshold : float, default=1.0
         Relative distance threshold of the ``"threshold"`` merge.
     gap_references : int, default=10
@@ -247,7 +291,8 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         category codes, see ``categories_``).
     labels_ : ndarray of shape (n_samples,)
         Cluster of each training sample (-1 for objects left out by the
-        ``"trimmed"`` assignment).
+        ``"trimmed"`` assignment and for noise of the ``"noise_cluster"``
+        assignment).
     n_clusters_ : int
         Number of clusters found.
     inertia_ : float
@@ -258,7 +303,14 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         ``(number of clusters, evaluation)`` after each step of the division
         and merge phases of the best run (empty when no evaluation is used).
     membership_ : ndarray of shape (n_samples, n_clusters_)
-        Fuzzy memberships; only with ``assignment="fuzzy"``.
+        Soft memberships; only with ``assignment="fuzzy"`` or ``"entropy"``.
+    temperature_ : float
+        Temperature used in the last refinement; only with
+        ``assignment="entropy"``.
+    noise_distance_ : float
+        Noise distance of the final assignment; ``predict`` gives -1 to
+        samples farther than it from every representative. Only with
+        ``assignment="noise_cluster"``.
     trim_radius_ : float
         Largest distance of an assigned object to its representative;
         ``predict`` gives -1 beyond it. Only with ``assignment="trimmed"``.
@@ -302,6 +354,10 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         batch_size=1024,
         minkowski_p=2.0,
         gmeans_alpha=1e-4,
+        split_alpha=None,
+        temperature=None,
+        noise_distance=None,
+        noise_factor=3.0,
         merge_threshold=1.0,
         gap_references=10,
         categorical_gamma=None,
@@ -331,6 +387,10 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         self.batch_size = batch_size
         self.minkowski_p = minkowski_p
         self.gmeans_alpha = gmeans_alpha
+        self.split_alpha = split_alpha
+        self.temperature = temperature
+        self.noise_distance = noise_distance
+        self.noise_factor = noise_factor
         self.merge_threshold = merge_threshold
         self.gap_references = gap_references
         self.categorical_gamma = categorical_gamma
@@ -398,6 +458,13 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         real_in("trim_fraction", self.trim_fraction, 0, 1)
         real_in("minkowski_p", self.minkowski_p, 0, np.inf, low_open=True)
         real_in("gmeans_alpha", self.gmeans_alpha, 0, 1, low_open=True)
+        if self.split_alpha is not None:
+            real_in("split_alpha", self.split_alpha, 0, 1, low_open=True)
+        if self.temperature is not None:
+            real_in("temperature", self.temperature, 0, np.inf, low_open=True)
+        if self.noise_distance is not None:
+            real_in("noise_distance", self.noise_distance, 0, np.inf, low_open=True)
+        real_in("noise_factor", self.noise_factor, 1, np.inf)
         real_in("merge_threshold", self.merge_threshold, 0, np.inf, low_open=True)
         if self.categorical_gamma is not None:
             real_in("categorical_gamma", self.categorical_gamma, 0, np.inf)
@@ -544,7 +611,7 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         if callable(self.initialization):
             return 1
         name = INITIALIZATION.canonical(self.initialization)
-        return 1 if name in DETERMINISTIC_INITIALIZATIONS or name == "kmeans++" else 10
+        return 1 if name in DETERMINISTIC_INITIALIZATIONS | SINGLE_RUN_INITIALIZATIONS else 10
 
     def _fit_metric(self, X):
         """Distance component, with parameters estimated from the normalized data."""
@@ -564,6 +631,8 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
                 "The 'jensen_shannon' distance needs non-negative data; use a normalization "
                 "such as 'minmax' or 'softmax'."
             )
+        elif isinstance(metric, BregmanMetric):
+            metric.check(Xnum)
         if not cat.any():
             return metric
         kind = CATEGORICAL_DISTANCE.canonical(self.categorical_distance)
@@ -589,8 +658,8 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
             return self._refine_online(X, centers, rng, metric)
         if isinstance(update, str) and update == "minibatch":
             return self._refine_minibatch(X, centers, rng, metric)
-        if isinstance(assignment, str) and assignment == "fuzzy":
-            return self._refine_fuzzy(X, centers, metric)
+        if isinstance(assignment, str) and assignment in SOFT_ASSIGNMENTS:
+            return self._refine_soft(X, centers, metric, assignment)
         centers = np.array(centers, dtype=np.float64)
         labels = None
         n_iter = 0
@@ -628,12 +697,26 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
             centers[j] = X[i]
         return centers
 
-    def _refine_fuzzy(self, X, centers, metric):
-        """Fuzzy c-means (Bezdek): membership^m weighted means."""
+    def _memberships(self, D, kind):
+        """Soft memberships of a soft assignment for the distance matrix ``D``."""
+        if kind == "entropy":
+            return entropy_memberships(D, self._temperature)
+        return fuzzy_memberships(D, self.fuzzifier)
+
+    def _refine_soft(self, X, centers, metric, kind):
+        """Fuzzy c-means (membership^m weighted means; Bezdek) or the maximum-entropy
+        assignment at a fixed temperature (membership weighted means; Rose et al.)."""
         centers = np.array(centers, dtype=np.float64)
         n_iter = 0
+        if kind == "entropy":
+            if self.temperature is not None:
+                self._temperature = float(self.temperature)
+            else:
+                T = default_temperature(pairwise(X, centers, metric)) / max(X.shape[1], 1)
+                self._temperature = T if T > 0 else 1.0
+        power = self.fuzzifier if kind == "fuzzy" else 1.0
         for n_iter in range(1, self.max_iter + 1):
-            W = fuzzy_memberships(pairwise(X, centers, metric), self.fuzzifier) ** self.fuzzifier
+            W = self._memberships(pairwise(X, centers, metric), kind) ** power
             new_centers = (W.T @ X) / np.maximum(W.sum(axis=0), 1e-300)[:, None]
             if self._spherical:
                 norms = np.linalg.norm(new_centers, axis=1, keepdims=True)
@@ -772,17 +855,23 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         """ISODATA-style lumping of close representatives."""
         history = []
         kind = MERGE.canonical(self.merge)
-        score = evaluate(X, labels, centers, metric, cache) if kind == "closest" else None
+        guided = kind in ("closest", "ward")
+        score = evaluate(X, labels, centers, metric, cache) if guided else None
         if kind == "threshold":
             radius = float(np.mean(pairwise(X, centers, metric)[np.arange(len(X)), labels]))
         while len(centers) > 1:
             C = pairwise(centers, centers, metric)
+            if kind == "ward":  # increase of the within-cluster sum of squares
+                sizes = np.bincount(labels[labels >= 0], minlength=len(centers)).astype(float)
+                pair = np.add.outer(sizes, sizes)
+                squared = C if isinstance(metric, str) and metric == "sqeuclidean" else C**2
+                C = np.outer(sizes, sizes) / np.where(pair > 0, pair, 1.0) * squared
             np.fill_diagonal(C, np.inf)
             a, b = sorted(np.unravel_index(int(np.argmin(C)), C.shape))
             if kind == "threshold" and not C[a, b] < self.merge_threshold * radius:
                 break
             new_centers, new_labels = self._merge_pair(X, centers, labels, a, b, metric, update)
-            if kind == "closest":
+            if guided:
                 new_score = evaluate(X, new_labels, new_centers, metric, cache)
                 if not new_score > score:
                     break
@@ -813,16 +902,26 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
                 centers, labels, _ = self._refine(X, centers, rng, metric, update)
 
         distances = pairwise(X, centers, metric)
-        fuzzy = isinstance(self._assignment, str)
-        labels = assign_hard(distances) if fuzzy else np.asarray(self._assignment(distances))
+        soft = isinstance(self._assignment, str)
+        labels = assign_hard(distances) if soft else np.asarray(self._assignment(distances))
         assigned = labels >= 0
         used = np.unique(labels[assigned])
         inertia = float(distances[np.flatnonzero(assigned), labels[assigned]].sum())
         run = dict(n_iter=n_iter, history=history, inertia=inertia)
-        if fuzzy:
-            membership = fuzzy_memberships(distances, self.fuzzifier)[:, used]
+        if soft:
+            if self._assignment == "entropy":
+                run["temperature"] = self._temperature
+            membership = self._memberships(distances, self._assignment)[:, used]
             run["membership"] = membership / np.maximum(membership.sum(axis=1, keepdims=True),
                                                         1e-300)
+        if self._noise:
+            if assigned.all():  # no object is noise (or the all-noise fallback was used)
+                run["noise_distance"] = max(
+                    noise_threshold(distances, self.noise_distance, self.noise_factor),
+                    float(distances[np.arange(len(X)), labels].max()))
+            else:
+                run["noise_distance"] = noise_threshold(distances, self.noise_distance,
+                                                        self.noise_factor)
         if self._trimmed:
             run["trim_radius"] = float(distances[np.flatnonzero(assigned),
                                                  labels[assigned]].max())
@@ -837,22 +936,24 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         """Resolve component names to callables for one fit."""
         cat = self.categorical_features_
         update_name = _canonical(UPDATE, self.update)
-        update = UPDATE.get(self.update)
+        update = bind(UPDATE.get(self.update), "update", update_name, self)
 
         assignment_name = _canonical(ASSIGNMENT, self.assignment)
         assignment = bind(ASSIGNMENT.get(self.assignment), "assignment", assignment_name, self)
         self._assignment = assignment
         self._trimmed = assignment_name == "trimmed"
+        self._noise = assignment_name == "noise_cluster"
         self._spherical = update_name == "spherical"
-        if assignment_name == "fuzzy" and update_name not in ("mean", "spherical"):
-            raise ValueError("assignment='fuzzy' requires update='mean' or 'spherical'.")
+        if assignment_name in SOFT_ASSIGNMENTS and update_name not in ("mean", "spherical"):
+            raise ValueError(f"assignment={assignment_name!r} requires update='mean' or "
+                             "'spherical'.")
         if update_name in SEQUENTIAL_UPDATES and assignment is not assign_hard:
             raise ValueError(f"update={self.update!r} supports only assignment='hard'.")
         if cat.any():
-            if update_name in SEQUENTIAL_UPDATES or assignment_name == "fuzzy":
+            if update_name in SEQUENTIAL_UPDATES or assignment_name in SOFT_ASSIGNMENTS:
                 raise ValueError(
                     "Categorical features are not supported with update='online', "
-                    "update='minibatch' or assignment='fuzzy'."
+                    "update='minibatch' or assignment='fuzzy' / 'entropy'."
                 )
             if update_name != "medoid":
                 update = MixedUpdate(update, np.flatnonzero(~cat), np.flatnonzero(cat),
@@ -912,7 +1013,7 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         self.inertia_ = best["inertia"]
         self.n_iter_ = best["n_iter"]
         self.evaluation_history_ = best["history"]
-        for name in ("membership", "trim_radius"):
+        for name in ("membership", "trim_radius", "noise_distance", "temperature"):
             if name in best:
                 setattr(self, name + "_", best[name])
             elif hasattr(self, name + "_"):
@@ -932,12 +1033,16 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         """Index of the nearest representative for each sample.
 
         With ``assignment="trimmed"``, samples farther than ``trim_radius_``
-        from every representative get -1.
+        from every representative get -1; with ``assignment="noise_cluster"``,
+        samples farther than ``noise_distance_``.
         """
         D = self._distances(X)
         labels = np.argmin(D, axis=1).astype(np.intp)
+        nearest = D[np.arange(len(D)), labels]
         if getattr(self, "trim_radius_", None) is not None:
-            labels[D[np.arange(len(D)), labels] > self.trim_radius_] = -1
+            labels[nearest > self.trim_radius_] = -1
+        if getattr(self, "noise_distance_", None) is not None:
+            labels[~(nearest <= self.noise_distance_)] = -1
         return labels
 
     def transform(self, X):

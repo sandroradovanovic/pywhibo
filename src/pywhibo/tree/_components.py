@@ -35,7 +35,7 @@ import itertools
 
 import numpy as np
 from scipy import stats
-from scipy.special import xlogy
+from scipy.special import digamma, gammaln, xlogy
 
 from .._registry import Registry
 
@@ -386,6 +386,215 @@ SPLIT_EVALUATION.add(
     source="CCPDT", reference="Liu, Chawla, Cieslak & Chawla (2010), SIAM SDM, pp. 766-777.",
 )
 
+
+# ---------------------------------------------------------------------------
+# Further split evaluations (entropy families, ranking, Bayesian, bias-corrected)
+# ---------------------------------------------------------------------------
+#
+# A split evaluation may take keyword-only options after ``(parent, children)``;
+# the tree binds the ones it knows: ``entropy_order`` (the estimator parameter)
+# and ``prior`` (class distribution of the training data).
+
+
+def _impurity_gain(parent, children, impurity):
+    """``impurity(parent) - sum_b (n_b / n) impurity(child_b)``."""
+    children = np.asarray(children, dtype=float)
+    sizes = children.sum(axis=-1)
+    n = sizes.sum(axis=-1)
+    weighted = (sizes * impurity(children)).sum(axis=-1)
+    return impurity(np.asarray(parent, dtype=float)) - _safe_divide(weighted, n)
+
+
+def _proportions(counts):
+    counts = np.asarray(counts, dtype=float)
+    return _safe_divide(counts, counts.sum(axis=-1, keepdims=True))
+
+
+def tsallis_entropy(counts, q=2.0):
+    """Tsallis entropy ``(1 - sum_k p_k^q) / (q - 1)``; Shannon (nats) for ``q = 1``."""
+    p = _proportions(counts)
+    if abs(q - 1.0) < 1e-12:
+        return -xlogy(p, p).sum(axis=-1)
+    return (1.0 - (p**q).sum(axis=-1)) / (q - 1.0)
+
+
+def renyi_entropy(counts, alpha=2.0):
+    """Renyi entropy ``log2(sum_k p_k^alpha) / (1 - alpha)``; Shannon (bits) for ``alpha = 1``."""
+    p = _proportions(counts)
+    if abs(alpha - 1.0) < 1e-12:
+        return -xlogy(p, p).sum(axis=-1) / np.log(2)
+    total = (p**alpha).sum(axis=-1)
+    return np.where(total > 0, np.log2(np.where(total > 0, total, 1.0)) / (1.0 - alpha), 0.0)
+
+
+def tsallis(parent, children, *, entropy_order=2.0):
+    """Decrease of Tsallis entropy of order ``q = entropy_order``.
+
+    ``q -> 1`` gives information gain (in nats) and ``q = 2`` the Gini
+    decrease, so the order tunes a family that contains both (Maszczyk &
+    Duch, 2008; Wang, Song & Xia, 2015).
+    """
+    return _impurity_gain(parent, children, lambda c: tsallis_entropy(c, entropy_order))
+
+
+def renyi(parent, children, *, entropy_order=2.0):
+    """Decrease of Renyi entropy of order ``alpha = entropy_order`` (Maszczyk & Duch, 2008)."""
+    return _impurity_gain(parent, children, lambda c: renyi_entropy(c, entropy_order))
+
+
+def _grassberger_g(n):
+    """Grassberger's ``G(n) = psi(n) + (-1)^n (psi((n + 1) / 2) - psi(n / 2)) / 2`` for n > 0."""
+    n = np.asarray(n, dtype=float)
+    safe = np.where(n > 0, n, 1.0)
+    sign = np.where(np.floor(safe + 0.5) % 2 == 0, 1.0, -1.0)
+    return np.where(n > 0, digamma(safe) + 0.5 * sign * (digamma((safe + 1) / 2)
+                                                          - digamma(safe / 2)), 0.0)
+
+
+def grassberger_entropy(counts):
+    """Grassberger's bias-corrected entropy estimate ``log n - sum_k n_k G(n_k) / n`` (nats)."""
+    counts = np.asarray(counts, dtype=float)
+    n = counts.sum(axis=-1)
+    terms = (counts * _grassberger_g(counts)).sum(axis=-1)
+    return np.where(n > 0, np.log(np.where(n > 0, n, 1.0)) - _safe_divide(terms, n), 0.0)
+
+
+def grassberger(parent, children):
+    """Information gain with Grassberger's entropy estimator instead of the plug-in one.
+
+    The plug-in entropy underestimates the entropy of small nodes, which
+    favours splits into small, apparently pure branches; the corrected
+    estimate reduces that bias at almost no cost (Nowozin, 2012). Counts are
+    rounded for the parity term of the estimator when weights are fractional.
+    """
+    return _impurity_gain(parent, children, grassberger_entropy)
+
+
+def asymmetric_entropy_measure(counts, w):
+    """Asymmetric entropy ``sum_k p_k (1 - p_k) / ((1 - 2 w_k) p_k + w_k^2)``.
+
+    Maximal at ``p = w`` rather than at the uniform distribution (Marcellin,
+    Zighed & Ritschard, 2006; Zighed, Ritschard & Marcellin, 2010).
+    """
+    p = _proportions(counts)
+    w = np.asarray(w, dtype=float)
+    return _safe_divide(p * (1.0 - p), (1.0 - 2.0 * w) * p + w**2).sum(axis=-1)
+
+
+def asymmetric_entropy(parent, children, *, prior=None):
+    """Decrease of asymmetric entropy centred on the class distribution ``prior``.
+
+    With ``prior`` = the training class distribution (the default), a node
+    is most uncertain when it looks like the data as a whole, so splits that
+    raise the share of a rare class above its base rate are rewarded: an
+    imbalance-aware impurity.
+    """
+    parent = np.asarray(parent, dtype=float)
+    if prior is None:
+        prior = np.full(parent.shape[-1], 1.0 / parent.shape[-1])
+    return _impurity_gain(parent, children, lambda c: asymmetric_entropy_measure(c, prior))
+
+
+def auc_split(parent, children):
+    """Area under the ROC curve of the split, minus 0.5 (AUCsplit).
+
+    The branches are ranked by their share of the positive class; ranking
+    the cases by their branch gives a ROC curve whose AUC measures how well
+    the split separates the classes (ties within a branch count one half).
+    For more than two classes the one-vs-rest AUCs are averaged with the
+    class frequencies as weights. 0 means no separation (Ferri, Flach &
+    Hernandez-Orallo, 2002).
+    """
+    children = np.asarray(children, dtype=float)
+    sizes = children.sum(axis=-1)  # (C, B)
+    class_total = children.sum(axis=-2)  # (C, K)
+    n = class_total.sum(axis=-1)  # (C,)
+    out = np.zeros(children.shape[:-2])
+    weights = np.zeros_like(out)
+    for k in range(children.shape[-1]):
+        pos = children[..., k]
+        neg = sizes - pos
+        rate = _safe_divide(pos, sizes)
+        order = np.argsort(-rate, axis=-1, kind="stable")
+        pos_o = np.take_along_axis(pos, order, axis=-1)
+        neg_o = np.take_along_axis(neg, order, axis=-1)
+        above = np.cumsum(pos_o, axis=-1) - pos_o
+        P, N = pos.sum(axis=-1), neg.sum(axis=-1)
+        auc = _safe_divide((neg_o * (above + pos_o / 2.0)).sum(axis=-1), P * N)
+        valid = (P > 0) & (N > 0)
+        out += np.where(valid, auc, 0.0) * class_total[..., k] * valid
+        weights += class_total[..., k] * valid
+    return np.where(weights > 0, _safe_divide(out, weights) - 0.5, 0.0) * (n > 0)
+
+
+def _log_marginal_likelihood(counts, alpha=1.0):
+    """Log Dirichlet-multinomial marginal likelihood of class counts (symmetric prior)."""
+    counts = np.asarray(counts, dtype=float)
+    k = counts.shape[-1]
+    n = counts.sum(axis=-1)
+    return (gammaln(k * alpha) - gammaln(n + k * alpha)
+            + (gammaln(counts + alpha) - gammaln(alpha)).sum(axis=-1))
+
+
+def bayes_split(parent, children):
+    """Log Bayes factor of the split against the leaf (Buntine, 1992).
+
+    ``sum_b log ML(child_b) - log ML(parent)``, with the Dirichlet-multinomial
+    marginal likelihood under a uniform Dirichlet(1) prior. Splits into many
+    branches are penalised without an ad hoc normalisation. It is positive
+    when the data favour the split, but because the best of many candidate
+    thresholds is kept, it does not by itself stop growth on noise (Buntine
+    also places a prior on tree structures): combine it with ``min_gain``
+    or pruning.
+    """
+    children = np.asarray(children, dtype=float)
+    return (_log_marginal_likelihood(children).sum(axis=-1)
+            - _log_marginal_likelihood(np.asarray(parent, dtype=float)))
+
+
+SPLIT_EVALUATION.add(
+    "tsallis", tsallis, ("tsallis_entropy",),
+    description="Decrease of Tsallis entropy of order entropy_order: Shannon at 1, Gini at 2.",
+    source="Tsallis-entropy trees", reference="Maszczyk & Duch (2008), ICAISC, LNCS, pp. 643-651, "
+    "doi:10.1007/978-3-540-69731-2_62; Wang, Song & Xia (2015), arXiv:1511.08136.",
+    search={"entropy_order": [0.5, 1.5, 2.0, 3.0]},
+)
+SPLIT_EVALUATION.add(
+    "renyi", renyi, ("renyi_entropy",),
+    description="Decrease of Renyi entropy of order entropy_order (Shannon at 1).",
+    source="Renyi-entropy trees", reference="Maszczyk & Duch (2008), ICAISC, LNCS, pp. 643-651, "
+    "doi:10.1007/978-3-540-69731-2_62.",
+    search={"entropy_order": [0.5, 1.5, 2.0, 3.0]},
+)
+SPLIT_EVALUATION.add(
+    "grassberger", grassberger, ("grassberger_gain", "corrected_information_gain"),
+    description="Information gain with Grassberger's bias-corrected entropy estimate, which "
+                "is less optimistic about small, apparently pure branches.",
+    source="Nowozin (2012)", reference="Nowozin (2012), Improved information gain estimates "
+    "for decision tree induction, ICML; arXiv:1206.4620.",
+)
+SPLIT_EVALUATION.add(
+    "asymmetric_entropy", asymmetric_entropy, ("asymmetric", "off_centered_entropy"),
+    description="Decrease of an entropy whose maximum is the training class distribution "
+                "instead of the uniform one; rewards raising a rare class above its base rate.",
+    source="Asymmetric entropy", reference="Zighed, Ritschard & Marcellin (2010), Advances in "
+    "Intelligent Information Systems, SCI 265, Springer, pp. 27-42.",
+)
+SPLIT_EVALUATION.add(
+    "auc", auc_split, ("aucsplit", "roc"),
+    description="AUC of the ranking of the cases by their branch's positive rate, minus 0.5 "
+                "(one-vs-rest average for several classes); suits ranking and probability trees.",
+    source="AUCsplit", reference="Ferri, Flach & Hernandez-Orallo (2002), Learning decision "
+    "trees using the area under the ROC curve, ICML, pp. 139-146.",
+)
+SPLIT_EVALUATION.add(
+    "bayes", bayes_split, ("bayesian", "buntine", "marginal_likelihood"),
+    description="Log Bayes factor of the split vs the leaf (Dirichlet-multinomial marginal "
+                "likelihoods); penalises many-branched splits without normalisation.",
+    source="Buntine (1992)", reference="Buntine (1992), Learning classification trees, "
+    "Statistics and Computing 2(2):63-73, doi:10.1007/BF01889584.",
+)
+
 # ---------------------------------------------------------------------------
 # Create split (categorical) (CSC)
 # ---------------------------------------------------------------------------
@@ -480,6 +689,32 @@ def significant_split(
     return [[np.array(g) for g in groups]]
 
 
+def pca_ordering_split(category_counts, **_):
+    """Binary partitions along the first principal component of the class distributions.
+
+    Each category's class-probability vector is projected on the first
+    principal component of these vectors (weighted by category size); the
+    ``m - 1`` cuts along that order are tried. Near-optimal for many classes
+    and many categories in linear time, where Breiman's ordering is exact only
+    for two classes (Coppersmith, Hong & Hosking, 1999).
+    """
+    counts = np.asarray(category_counts, dtype=float)
+    m = len(counts)
+    if m < 2:
+        return []
+    sizes = counts.sum(axis=1)
+    p = _safe_divide(counts, sizes[:, None])
+    total = sizes.sum()
+    if total <= 0:
+        return []
+    mean = sizes @ p / total
+    centred = p - mean
+    cov = (centred * sizes[:, None]).T @ centred / total
+    values, vectors = np.linalg.eigh(cov)
+    order = np.argsort(p @ vectors[:, -1], kind="stable")
+    return [[order[:cut], order[cut:]] for cut in range(1, m)]
+
+
 CATEGORICAL_SPLIT = Registry("create split (categorical)", family="tree",
                              parameter="categorical_split")
 CATEGORICAL_SPLIT.add(
@@ -498,6 +733,14 @@ CATEGORICAL_SPLIT.add(
     description="Categories merged while their class distributions do not differ significantly.",
     source="CHAID", reference="Kass (1980), Applied Statistics 29:119-127.",
     search={"chaid_alpha_merge": [0.01, 0.05, 0.1], "chaid_alpha_split": [0.01, 0.05, 0.1]},
+)
+CATEGORICAL_SPLIT.add(
+    "pca_ordering", pca_ordering_split, ("pca", "coppersmith"),
+    description="Binary partitions along the first principal component of the categories' "
+                "class distributions; near-optimal for many classes and categories.",
+    source="Coppersmith, Hong & Hosking (1999)", reference="Coppersmith, Hong & Hosking (1999), "
+    "Partitioning nominal attributes in decision trees, Data Mining and Knowledge Discovery "
+    "3(2):197-217, doi:10.1023/A:1009869804967.",
 )
 
 # ---------------------------------------------------------------------------
@@ -956,10 +1199,95 @@ def random_selection(X, y, n_classes, is_categorical, features, rng=None, max_fe
     return np.sort(rng.choice(features, size=k, replace=False))
 
 
+def _guide_bins(col, categorical):
+    """Groups for GUIDE's curvature test: quartile bins or categories, missing as its own group."""
+    if categorical:
+        codes = np.where(col >= 0, col, -1).astype(np.intp)
+        return np.where(codes >= 0, codes + 1, 0)
+    known = ~np.isnan(col)
+    bins = np.zeros(len(col), dtype=np.intp)
+    if known.any():
+        values = col[known]
+        edges = np.unique(np.quantile(values, [0.25, 0.5, 0.75]))
+        if len(np.unique(values)) <= 4:
+            edges = np.unique(values)[:-1]
+        bins[known] = np.searchsorted(edges, values, side="left") + 1
+    return bins
+
+
+def guide_selection(X, y, n_classes, is_categorical, features, **_):
+    """GUIDE's curvature tests: the attribute with the smallest chi-square p-value.
+
+    Each numerical attribute is cut at its sample quartiles (categorical ones
+    keep their categories; missing values form their own group) and tested
+    against the class with a chi-square test of independence; for regression
+    the class is replaced by the sign of the residual from the node mean.
+    Binning every attribute into a few groups removes the bias towards
+    attributes with many split points (Loh, 2002, 2009). The split point is
+    then found by the split components. Interaction tests and the bootstrap
+    bias calibration of GUIDE are not included.
+    """
+    features = np.asarray(features)
+    if len(features) == 0:
+        return features
+    if n_classes:
+        target, n_target = np.asarray(y, dtype=np.intp), n_classes
+    else:
+        y = np.asarray(y, dtype=float)
+        target, n_target = (y >= y.mean()).astype(np.intp), 2
+    is_categorical = np.asarray(is_categorical)
+    pvals = np.ones(len(features))
+    for i, j in enumerate(features):
+        bins = _guide_bins(X[:, j], bool(is_categorical[j]))
+        table = np.zeros((int(bins.max()) + 1, n_target))
+        np.add.at(table, (bins, target), 1.0)
+        pvals[i] = contingency_pvalue(table)
+    return features[[int(np.argmin(pvals))]]
+
+
+def permutation_selection(X, y, n_classes, is_categorical, features, rng=None, alpha=0.05,
+                          score_feature=None, n_permutations=99, **_):
+    """Attribute with the smallest permutation p-value of its best split score; stop if none.
+
+    For each attribute, the best split score (by ``split_evaluation``) is
+    compared with the scores obtained after randomly permuting the class
+    labels of the node ``n_permutations`` times; its p-value is the share of
+    permutations that score at least as well. The attribute with the smallest
+    p-value is split; when even that is not below ``alpha`` the node becomes a
+    leaf. This makes any split evaluation unbiased with respect to the number
+    of possible splits and valid at small nodes (Frank & Witten, 1998). An
+    attribute stops being permuted as soon as its p-value can no longer fall
+    below ``alpha``, which does not change the result.
+    """
+    features = np.asarray(features)
+    if len(features) == 0 or score_feature is None:
+        return features
+    n = len(y)
+    observed = np.array([score_feature(j, None) for j in features])
+    exceed = np.ones(len(features))
+    limit = alpha * (n_permutations + 1)
+    perms = [rng.permutation(n) for _ in range(n_permutations)]
+    for i, j in enumerate(features):
+        if not np.isfinite(observed[i]):
+            exceed[i] = n_permutations + 1
+            continue
+        tolerance = 1e-9 * max(1.0, abs(observed[i]))
+        for perm in perms:
+            exceed[i] += score_feature(j, perm) >= observed[i] - tolerance
+            if exceed[i] >= limit:  # cannot become significant: stop permuting this attribute
+                exceed[i] = n_permutations + 1
+                break
+    pvals = exceed / (n_permutations + 1)
+    best = min(range(len(features)), key=lambda i: (pvals[i], -observed[i]))
+    if pvals[best] >= alpha:
+        return np.zeros(0, dtype=np.intp)
+    return features[[best]]
+
+
 ATTRIBUTE_SELECTION = Registry("select attribute", family="tree", parameter="attribute_selection",
                                optional=True)
 ATTRIBUTE_SELECTION.add(
-    "significance", significance_selection, ("quest", "guide", "unbiased"),
+    "significance", significance_selection, ("quest", "unbiased"),
     description="Split only the attribute most associated with the class (smallest p-value).",
     source="QUEST / GUIDE", reference="Loh & Shih (1997), Statistica Sinica 7:815-840; "
                                       "Loh (2002), Statistica Sinica 12:361-386.",
@@ -978,6 +1306,21 @@ ATTRIBUTE_SELECTION.add(
     source="Random Forest", reference="Breiman (2001), Machine Learning 45:5-32; "
                                       "Ho (1998), IEEE TPAMI 20:832-844.",
     search={"max_features": ["sqrt", "log2", 0.5]},
+)
+ATTRIBUTE_SELECTION.add(
+    "guide", guide_selection, ("curvature",),
+    description="Split only the attribute with the smallest p-value of GUIDE's curvature test "
+                "(chi-square of class, or residual sign, vs quartile bins).",
+    source="GUIDE", reference="Loh (2002), Statistica Sinica 12:361-386; Loh (2009), Annals of "
+    "Applied Statistics 3(4):1710-1737, doi:10.1214/09-AOAS260.",
+)
+ATTRIBUTE_SELECTION.add(
+    "permutation", permutation_selection, ("permutation_test",),
+    description="Split the attribute whose best split score has the smallest permutation-test "
+                "p-value; stop when it is not below selection_alpha.",
+    source="Frank & Witten (1998)", reference="Frank & Witten (1998), Using a permutation test "
+    "for attribute selection in decision trees, ICML, pp. 152-160.",
+    search={"selection_alpha": [0.01, 0.05, 0.1]},
 )
 
 
