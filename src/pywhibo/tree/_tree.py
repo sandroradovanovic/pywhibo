@@ -31,6 +31,7 @@ from ._components import (
     resolve_numerical_split,
 )
 from ._leaves import LEAF_LABEL
+from ._oblique import OBLIQUE_SPLIT, ObliqueProblem, find_oblique_split
 from ._pruning import PRUNING, iter_nodes
 
 #: Relative tolerance under which two split scores count as tied.
@@ -90,10 +91,16 @@ class TreeNode:
         ``(estimator, class_indices)`` of a model-based leaf.
     error : float or None
         Training squared error of a regression node.
+    oblique : tuple or None
+        Oblique split ``(features, coef, shares)``: ``X[:, features] @ coef <=
+        threshold`` goes to child 0. ``shares`` is each feature's share of the
+        combination on the standardised scale (used for importances).
+        ``feature`` is then the feature with the largest share.
     """
 
     __slots__ = ("counts", "depth", "feature", "threshold", "thresholds", "groups", "children",
-                 "score", "default_child", "lut", "surrogates", "value", "model", "error")
+                 "score", "default_child", "lut", "surrogates", "value", "model", "error",
+                 "oblique")
 
     def __init__(self, counts, depth):
         self.counts = counts
@@ -110,6 +117,7 @@ class TreeNode:
         self.value = None
         self.model = None
         self.error = None
+        self.oblique = None
 
     @property
     def is_leaf(self):
@@ -124,12 +132,18 @@ class TreeNode:
 
     def make_leaf(self):
         self.feature = self.threshold = self.thresholds = self.groups = None
-        self.children = self.lut = self.surrogates = None
+        self.children = self.lut = self.surrogates = self.oblique = None
         self.score = 0.0
         self.default_child = 0
 
     def branch(self, X):
         """Child of each row of ``X``, or -1 when the split value is missing or unseen."""
+        if self.oblique is not None:
+            features, coef, _ = self.oblique
+            projection = X[:, features] @ coef
+            child = (projection > self.threshold).astype(np.intp)
+            child[np.isnan(projection)] = -1
+            return child
         return _branch_index(X[:, self.feature], self.threshold, self.thresholds, self.lut)
 
     def apply_surrogates(self, X):
@@ -163,6 +177,9 @@ class TreeNode:
     def __repr__(self):
         if self.is_leaf:
             return f"TreeNode(leaf, n={self.n_samples:g}, depth={self.depth})"
+        if self.oblique is not None:
+            return (f"TreeNode(oblique features={self.oblique[0].tolist()}, "
+                    f"n={self.n_samples:g}, depth={self.depth})")
         return f"TreeNode(feature={self.feature}, n={self.n_samples:g}, depth={self.depth})"
 
 
@@ -193,6 +210,11 @@ TREE_PRESETS = {
                        max_features="sqrt"),
     "random_tree": dict(attribute_selection="random", max_features="sqrt"),
     "nbtree": dict(split_evaluation="gain_ratio", leaf_label="naive_bayes", min_samples_leaf=10),
+    "cart_lc": dict(oblique_split="cart_lc", split_evaluation="gini",
+                    pruning="cv_cost_complexity"),
+    "oc1": dict(oblique_split="oc1", split_evaluation="twoing", pruning="cv_cost_complexity"),
+    "hhcart": dict(oblique_split="householder", split_evaluation="gini",
+                   pruning="cv_cost_complexity"),
 }
 
 
@@ -385,6 +407,8 @@ class _BaseWhiBoTree(BaseEstimator):
         _check_int("n_quantiles", self.n_quantiles, 2)
         _check_int("max_surrogates", self.max_surrogates, 0)
         _check_int("pruning_folds", self.pruning_folds, 2)
+        _check_int("oblique_trials", self.oblique_trials, 1)
+        _check_int("max_oblique_features", self.max_oblique_features, 1, allow_none=True)
         _check_fraction("pruning_fraction", self.pruning_fraction)
         _check_fraction("stop_alpha", self.stop_alpha, allow_none=True)
         if not isinstance(self.ccp_alpha, numbers.Real) or self.ccp_alpha < 0:
@@ -455,7 +479,7 @@ class _BaseWhiBoTree(BaseEstimator):
         self.feature_importances_ = self._importances()
         for attr in ("_criterion", "_numba_criterion", "_cat_splitters", "_num_splitters", "_ria",
                      "_selection", "_rng", "_prune_fn", "_leaf_fn", "_has_missing",
-                     "_unit_weights"):
+                     "_unit_weights", "_oblique"):
             if hasattr(self, attr):
                 delattr(self, attr)
         return self
@@ -559,30 +583,27 @@ class _BaseWhiBoTree(BaseEstimator):
             candidates += self._numerical_candidates(X, y, idx, wn, node.counts, numeric)
             for j in categorical:
                 candidates += self._categorical_candidates(X[idx, j], j, y, idx, wn, node.counts)
-        if not candidates:
+        split = None
+        candidates = [c for c in candidates if np.isfinite(c[0])]
+        if candidates:
+            # Highest score wins. Scores equal up to rounding error (e.g. two features that
+            # induce the same branch table) are ties, broken by the lowest feature index.
+            top = max(c[0] for c in candidates)
+            tolerance = TIE_TOLERANCE * max(1.0, abs(top))
+            score, j, thresholds, groups = min(
+                (c for c in candidates if c[0] >= top - tolerance), key=lambda c: c[1]
+            )
+            split = (float(score), int(j), thresholds, groups, None)
+        if self._oblique is not None:
+            oblique = self._oblique_candidate(X, y, idx, wn, node, numeric, candidates)
+            # An oblique split must beat the best axis-parallel one (simpler splits win ties).
+            if oblique is not None and (split is None or oblique[0] > split[0] + TIE_TOLERANCE * max(
+                    1.0, abs(split[0]))):
+                split = oblique
+        if split is None or split[0] <= self.min_gain:
             return None
-        # Highest score wins. Scores equal up to rounding error (e.g. two features that
-        # induce the same branch table) are ties, broken by the lowest feature index.
-        top = max(c[0] for c in candidates)
-        if not np.isfinite(top):
-            return None
-        tolerance = TIE_TOLERANCE * max(1.0, abs(top))
-        score, j, thresholds, groups = min(
-            (c for c in candidates if c[0] >= top - tolerance), key=lambda c: c[1]
-        )
-        if score <= self.min_gain:
-            return None
-        split = (float(score), int(j), thresholds, groups)
         if self.stop_alpha is not None:
-            col = X[idx, j]
-            lut = None
-            if groups is not None:
-                lut = np.full(self._n_categories[j], -1, dtype=np.intp)
-                for g, codes in enumerate(groups):
-                    lut[codes] = g
-            child = _branch_index(col, thresholds[0] if thresholds is not None and len(
-                thresholds) == 1 else None, np.asarray(thresholds) if thresholds is not None and len(
-                thresholds) > 1 else None, lut)
+            child = self._configure(TreeNode(None, 0), split).branch(X[idx])
             known = child >= 0
             n_branches = int(child.max()) + 1
             children = np.array([self._stats(y, idx[known & (child == b)], wn[known & (child == b)])
@@ -590,6 +611,83 @@ class _BaseWhiBoTree(BaseEstimator):
             if self._split_pvalue(node.counts, children) >= self.stop_alpha:
                 return None
         return split
+
+    def _oblique_candidate(self, X, y, idx, wn, node, numeric, candidates):
+        """Best oblique split of the node's complete numerical features, or None."""
+        if len(numeric) < 2 or len(idx) < 2 * self.min_samples_leaf:
+            return None
+        Xn = X[np.ix_(idx, numeric)]
+        complete = ~np.isnan(Xn).any(axis=0)
+        features, Xn = numeric[complete], Xn[:, complete]
+        total = wn.sum()
+        if total <= 0 or len(features) < 2:
+            return None
+        mean = wn @ Xn / total
+        std = np.sqrt(np.maximum(wn @ (Xn - mean) ** 2 / total, 0.0))
+        varies = std > 1e-12 * np.maximum(1.0, np.abs(mean))
+        features, Xn, mean, std = features[varies], Xn[:, varies], mean[varies], std[varies]
+        if len(features) < 2:
+            return None
+        problem = ObliqueProblem((Xn - mean) / std, y[idx], wn, self._sample_stats(y, idx, wn),
+                                 node.counts, self._criterion, self.min_samples_leaf,
+                                 self._is_classifier_tree, self._n_targets)
+        # Search components start from the best axis-parallel split of the same features.
+        init = None
+        axis = [c for c in candidates if c[3] is None and c[2] is not None and len(c[2]) == 1
+                and c[1] in features]
+        if axis:
+            score, j, thresholds, _ = max(axis, key=lambda c: (c[0], -c[1]))
+            pos = int(np.flatnonzero(features == j)[0])
+            init = np.zeros(len(features) + 1)
+            init[pos] = 1.0
+            init[-1] = (thresholds[0] - mean[pos]) / std[pos]
+        found = find_oblique_split(problem, self._oblique, self._rng, init,
+                                   trials=self.oblique_trials,
+                                   max_features=self.max_oblique_features)
+        if found is None:
+            return None
+        score, h = found
+        w = h[:-1]
+        norm = np.linalg.norm(w)
+        if norm == 0:
+            return None
+        w, t = w / norm, h[-1] / norm
+        used = np.flatnonzero(np.abs(w) > 1e-12)
+        if len(used) < 2:
+            return None  # axis-parallel: left to the numerical split components
+        coef = w[used] / std[used]
+        threshold = float(t + np.sum(w[used] * mean[used] / std[used]))
+        # Re-score the partition as it is routed in the original units: a case lying on the
+        # hyperplane up to rounding may change sides, and a split that sends every case to one
+        # child would be found again and again.
+        side = (X[np.ix_(idx, features[used])] @ coef > threshold).astype(np.intp)
+        sizes = np.bincount(side, minlength=2)
+        if sizes.min() < self.min_samples_leaf:
+            return None
+        children = np.array([[self._stats(y, idx[side == b], wn[side == b]) for b in (0, 1)]])
+        score = float(np.asarray(self._criterion(node.counts, children), dtype=float)[0])
+        if not np.isfinite(score):
+            return None
+        shares = np.abs(w[used]) / np.abs(w[used]).sum()
+        main = int(features[used][int(np.argmax(shares))])
+        return (score, main, [threshold], None,
+                (features[used].astype(np.intp), coef, shares))
+
+    def _configure(self, node, split):
+        """Store ``split`` in ``node``; returns the node."""
+        score, feature, thresholds, groups, oblique = split
+        node.feature, node.score, node.oblique = feature, score, oblique
+        if thresholds is not None:
+            if len(thresholds) == 1:
+                node.threshold = float(thresholds[0])
+            else:
+                node.thresholds = np.asarray(thresholds, dtype=float)
+        else:
+            node.groups = groups
+            node.lut = np.full(self._n_categories[feature], -1, dtype=np.intp)
+            for g, codes in enumerate(groups):
+                node.lut[codes] = g
+        return node
 
     def _scale_for_missing(self, candidates, fraction):
         if self._missing != "c45":
@@ -704,20 +802,9 @@ class _BaseWhiBoTree(BaseEstimator):
 
     def _apply_split(self, X, y, idx, wn, node, split):
         """Turn ``node`` into an internal node; return ``(child, idx, weights)`` items."""
-        score, feature, thresholds, groups = split
-        node.feature, node.score = feature, score
-        if thresholds is not None:
-            if len(thresholds) == 1:
-                node.threshold = float(thresholds[0])
-            else:
-                node.thresholds = np.asarray(thresholds, dtype=float)
-            n_children = len(thresholds) + 1
-        else:
-            node.groups = groups
-            node.lut = np.full(self._n_categories[feature], -1, dtype=np.intp)
-            for g, codes in enumerate(groups):
-                node.lut[codes] = g
-            n_children = len(groups)
+        _, feature, thresholds, groups, _ = split
+        self._configure(node, split)
+        n_children = len(thresholds) + 1 if thresholds is not None else len(groups)
         child_of = node.branch(X[idx])
         known = child_of >= 0
         child_w = np.bincount(child_of[known], weights=wn[known], minlength=n_children)
@@ -879,8 +966,13 @@ class _BaseWhiBoTree(BaseEstimator):
     def _importances(self):
         imp = np.zeros(self.n_features_in_)
         for node in iter_nodes(self.tree_):
-            if not node.is_leaf:
-                imp[node.feature] += node.n_samples * max(node.score, 0.0)
+            if node.is_leaf:
+                continue
+            gain = node.n_samples * max(node.score, 0.0)
+            if node.oblique is not None:
+                imp[node.oblique[0]] += gain * node.oblique[2]
+            else:
+                imp[node.feature] += gain
         total = imp.sum()
         return imp / total if total > 0 else imp
 
@@ -902,7 +994,15 @@ class _BaseWhiBoTree(BaseEstimator):
         depths = np.array([leaf.depth for leaf in leaves], dtype=float)
         return float((cases * depths).sum() / cases.sum())
 
-    def _branch_labels(self, node, name, decimals):
+    def _branch_labels(self, node, names, decimals):
+        name = names[node.feature]
+        if node.oblique is not None:
+            features, coef, _ = node.oblique
+            terms = []
+            for k, (j, c) in enumerate(zip(features, coef)):
+                sign = ("-" if c < 0 else "") if k == 0 else (" - " if c < 0 else " + ")
+                terms.append(f"{sign}{abs(c):.{decimals}f}*{names[j]}")
+            name = "".join(terms)
         if node.threshold is not None:
             thr = f"{node.threshold:.{decimals}f}"
             return [f"{name} <= {thr}", f"{name} >  {thr}"]
@@ -935,7 +1035,7 @@ class _BaseWhiBoTree(BaseEstimator):
             if node.is_leaf:
                 lines.append(f"{indent}|--- {self._leaf_text(node, decimals)}")
                 continue
-            labels = self._branch_labels(node, feature_names[node.feature], decimals)
+            labels = self._branch_labels(node, feature_names, decimals)
             for child, label in reversed(list(zip(node.children, labels))):
                 stack.append((child, level + 1))
                 stack.append((f"{indent}|--- {label}", level))
@@ -1003,6 +1103,24 @@ class WhiBoTreeClassifier(ClassifierMixin, _BaseWhiBoTree):
         Candidate thresholds of the ``"quantile"`` numerical split.
     chaid_bins : int, default=10
         Initial bins of the ``"chaid"`` numerical split.
+    oblique_split : None, "oc1", "cart_lc", "householder", "lda", "logistic", \
+"random_projection" or callable, default=None
+        Sub-problem *Create split (oblique)*. ``None`` makes only
+        axis-parallel splits (``x_j <= t``). Otherwise the named component
+        also looks for a hyperplane ``w . x <= t`` over the node's complete
+        numerical features, and the oblique split is used where it scores
+        higher than the best axis-parallel split: ``"oc1"`` (OC1),
+        ``"cart_lc"`` (CART linear combinations), ``"householder"`` (HHCART),
+        ``"lda"`` (Fisher's discriminant), ``"logistic"`` (logistic
+        regression directions) or ``"random_projection"`` (sparse random
+        combinations, as in Forest-RC/SPORF). Categorical features are not
+        combined (one-hot encode them to include them).
+    oblique_trials : int, default=5
+        Random restarts of ``"oc1"``; ``"random_projection"`` draws
+        ``oblique_trials * n_features`` directions.
+    max_oblique_features : int, default=None
+        Most features one oblique split may combine (None: no limit). Small
+        values keep the tree readable.
     categorical_split : str, callable or list, default="binary"
         Sub-problem *Create split (categorical)*: ``"binary"`` (CART),
         ``"multiway"`` (ID3, C4.5), ``"significant"`` (CHAID), ``"all"`` (the
@@ -1134,6 +1252,9 @@ class WhiBoTreeClassifier(ClassifierMixin, _BaseWhiBoTree):
         numerical_split="binary",
         n_quantiles=32,
         chaid_bins=10,
+        oblique_split=None,
+        oblique_trials=5,
+        max_oblique_features=None,
         categorical_split="binary",
         split_evaluation="gini",
         missing_values="error",
@@ -1170,6 +1291,9 @@ class WhiBoTreeClassifier(ClassifierMixin, _BaseWhiBoTree):
         self.numerical_split = numerical_split
         self.n_quantiles = n_quantiles
         self.chaid_bins = chaid_bins
+        self.oblique_split = oblique_split
+        self.oblique_trials = oblique_trials
+        self.max_oblique_features = max_oblique_features
         self.categorical_split = categorical_split
         self.split_evaluation = split_evaluation
         self.missing_values = missing_values
@@ -1207,8 +1331,9 @@ class WhiBoTreeClassifier(ClassifierMixin, _BaseWhiBoTree):
         """Reconstruct a known algorithm, e.g. ``"id3"``, ``"c45"``, ``"cart"``, ``"chaid"``.
 
         Also ``"c45_missing"``, ``"cart_cv"``, ``"ctree"``, ``"quest"``,
-        ``"hddt"``, ``"ccpdt"``, ``"extra_tree"``, ``"random_tree"`` and
-        ``"nbtree"`` (see ``TREE_PRESETS``).
+        ``"hddt"``, ``"ccpdt"``, ``"extra_tree"``, ``"random_tree"``,
+        ``"nbtree"`` and the oblique ``"cart_lc"``, ``"oc1"`` and ``"hhcart"``
+        (see ``TREE_PRESETS``).
         """
         key = name.strip().lower().replace(".", "").replace("-", "_")
         if key not in TREE_PRESETS:
@@ -1273,6 +1398,7 @@ class WhiBoTreeClassifier(ClassifierMixin, _BaseWhiBoTree):
                            else ATTRIBUTE_SELECTION.get(self.attribute_selection))
         self._prune_fn = None if self.pruning is None else PRUNING.get(self.pruning)
         self._leaf_fn = LEAF_LABEL.get(self.leaf_label)
+        self._oblique = None if self.oblique_split is None else OBLIQUE_SPLIT.get(self.oblique_split)
 
     def fit(self, X, y, sample_weight=None):
         """Grow, prune and label the tree on ``X`` and ``y``."""
@@ -1393,6 +1519,15 @@ default="squared_error"
         Sub-problem *Create split (numerical)*.
     n_quantiles : int, default=32
         Candidate thresholds of the ``"quantile"`` numerical split.
+    oblique_split : None, "oc1", "cart_lc", "linear", "random_projection" or callable, \
+default=None
+        Sub-problem *Create split (oblique)*, as in :class:`WhiBoTreeClassifier`;
+        ``"linear"`` uses the direction of a least-squares fit at the node.
+    oblique_trials : int, default=5
+        Random restarts of ``"oc1"``; ``"random_projection"`` draws
+        ``oblique_trials * n_features`` directions.
+    max_oblique_features : int, default=None
+        Most features one oblique split may combine (None: no limit).
     categorical_split : {"binary", "multiway"} or list, default="binary"
         Sub-problem *Create split (categorical)*. ``"binary"`` orders the
         categories by their mean target (exact for squared error).
@@ -1440,6 +1575,9 @@ default="squared_error"
         max_features=None,
         numerical_split="binary",
         n_quantiles=32,
+        oblique_split=None,
+        oblique_trials=5,
+        max_oblique_features=None,
         categorical_split="binary",
         missing_values="error",
         max_surrogates=5,
@@ -1462,6 +1600,9 @@ default="squared_error"
         self.max_features = max_features
         self.numerical_split = numerical_split
         self.n_quantiles = n_quantiles
+        self.oblique_split = oblique_split
+        self.oblique_trials = oblique_trials
+        self.max_oblique_features = max_oblique_features
         self.categorical_split = categorical_split
         self.missing_values = missing_values
         self.max_surrogates = max_surrogates
@@ -1508,6 +1649,10 @@ default="squared_error"
                            else ATTRIBUTE_SELECTION_REG.get(self.attribute_selection))
         self._prune_fn = None if self.pruning is None else PRUNING_REG.get(self.pruning)
         self._leaf_fn = LEAF_PREDICTION.get(self.leaf_prediction)
+        from ._oblique import OBLIQUE_SPLIT_REG
+
+        self._oblique = (None if self.oblique_split is None
+                         else OBLIQUE_SPLIT_REG.get(self.oblique_split))
 
     def fit(self, X, y, sample_weight=None):
         """Grow, prune and label the regression tree on ``X`` and ``y``."""

@@ -32,6 +32,18 @@ from ._components import (
     twoing,
 )
 from ._leaves import LEAF_LABEL, LeafModel
+from ._oblique import (
+    OBLIQUE_SPLIT,
+    OBLIQUE_SPLIT_REG,
+    ObliqueProblem,
+    cart_lc,
+    householder,
+    lda,
+    linear,
+    logistic,
+    oc1,
+    random_projection,
+)
 from ._pruning import (
     PRUNING,
     cost_complexity_pruning,
@@ -68,6 +80,16 @@ __all__ = [
     "MISSING_VALUES",
     "STOP_CRITERIA",
     "LEAF_LABEL",
+    "OBLIQUE_SPLIT",
+    "OBLIQUE_SPLIT_REG",
+    "ObliqueProblem",
+    "cart_lc",
+    "oc1",
+    "householder",
+    "lda",
+    "linear",
+    "logistic",
+    "random_projection",
     "PRUNING",
     "information_gain",
     "gain_ratio",

@@ -344,3 +344,15 @@ def test_regressor_describe():
 
     text = describe(WhiBoTreeRegressor(pruning="cost_complexity"))
     assert "squared_error" in text and "cost_complexity" in text
+
+
+def test_cv_cost_complexity_keeps_a_dominant_root_split():
+    # Regression test: the root-only tree must be scored as such. Fold trees whose root
+    # collapses at a slightly larger alpha than the full tree's used to make "prune to the
+    # root" look as good as the root split, so the 1-SE rule chose a single leaf.
+    from sklearn.model_selection import StratifiedKFold
+
+    train, test = next(iter(StratifiedKFold(3).split(X_BC, Y_BC)))
+    clf = WhiBoTreeClassifier.from_preset("oc1", random_state=0).fit(X_BC[train], Y_BC[train])
+    assert clf.get_n_leaves() >= 2
+    assert clf.score(X_BC[test], Y_BC[test]) > 0.9

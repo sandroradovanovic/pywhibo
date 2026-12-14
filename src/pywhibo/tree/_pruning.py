@@ -217,7 +217,9 @@ def cv_cost_complexity_pruning(root, grow=None, holdout_node_errors=None, index=
         if tree is not None:
             tree.ccp_alpha_ = 0.0
         return
-    betas = np.array([np.sqrt(a * b) for a, b in zip(alphas[:-1], alphas[1:])] + [alphas[-1]])
+    # The last step is the root-only tree: evaluate it at infinity, or folds whose root
+    # collapses at a slightly larger alpha than the full tree's would score a split tree.
+    betas = np.array([np.sqrt(a * b) for a, b in zip(alphas[:-1], alphas[1:])] + [np.inf])
     n_folds = int(min(pruning_folds, len(index)))
     splitter = KFold(n_folds, shuffle=True, random_state=random_state)
     split_on = np.zeros(len(index))
@@ -239,9 +241,10 @@ def cv_cost_complexity_pruning(root, grow=None, holdout_node_errors=None, index=
     se = errors.std(axis=1, ddof=1) / np.sqrt(n_folds) if n_folds > 1 else np.zeros(len(betas))
     best = int(np.argmin(mean))
     chosen = max(b for b in range(len(betas)) if mean[b] <= mean[best] + se[best])
+    alpha = float(alphas[-1] if chosen == len(betas) - 1 else betas[chosen])
     if tree is not None:
-        tree.ccp_alpha_ = float(betas[chosen])
-    cost_complexity_pruning(root, ccp_alpha=betas[chosen])
+        tree.ccp_alpha_ = alpha
+    cost_complexity_pruning(root, ccp_alpha=alpha)
 
 
 def minimum_error_pruning(root, **_):

@@ -46,6 +46,7 @@ Runnable examples are in [examples/](examples/); the Sphinx documentation is in
 | Remove insignificant attributes | `remove_insignificant` | `None`, `"chi2_anova"`, `SignificanceFilter(...)` |
 | Select attribute | `attribute_selection` | `None` (joint search), `"significance"` (QUEST/GUIDE), `"ctree"` (conditional inference), `"random"` (Random Forest, `max_features`) |
 | Create split (numerical) | `numerical_split` | `"binary"`, `"quantile"`, `"random"` (Extra-Trees), `"multiway_mdl"` (Fayyad-Irani), `"chaid"`, a list |
+| Create split (oblique) | `oblique_split` | `None` (axis-parallel), `"oc1"` (OC1), `"cart_lc"` (CART-LC), `"householder"` (HHCART), `"lda"`, `"logistic"`, `"random_projection"` (Forest-RC/SPORF); `max_oblique_features`, `oblique_trials` |
 | Create split (categorical) | `categorical_split` | `"binary"` (CART), `"multiway"` (ID3/C4.5), `"significant"` (CHAID), `"all"`, a list |
 | Evaluate split | `split_evaluation` | `"information_gain"`, `"gain_ratio"`, `"gini"`, `"chi_square"`, `"distance"` (Mantaras), `"hellinger"` (HDDT), `"ccp"`, `"ccp_gini"` (CCPDT), `"twoing"`, `"dkm"`, `"g_statistic"`, `"kolmogorov_smirnov"`, `"misclassification"` |
 | Handle missing values | `missing_values` | `"error"`, `"impute"`, `"majority"`, `"c45"` (fractional cases), `"surrogate"` (CART) |
@@ -56,7 +57,16 @@ Runnable examples are in [examples/](examples/); the Sphinx documentation is in
 Both trees accept `sample_weight`; the classifier also takes `class_weight`. The
 regressor uses `criterion` (`"squared_error"`, `"friedman_mse"`, `"poisson"`,
 `"anova_f"`) and `leaf_prediction` (`"mean"`, `"median"`), with the same split, missing
-value, stop and pruning components where they make sense.
+value, stop and pruning components where they make sense (oblique splits: `"cart_lc"`,
+`"oc1"`, `"linear"`, `"random_projection"`).
+
+Oblique splits test a linear combination of numerical attributes, `w . x <= t`, and are
+used where they beat the best axis-parallel split; they combine with every other component:
+
+```python
+clf = WhiBoTreeClassifier(oblique_split="oc1", max_oblique_features=2, random_state=0).fit(X, y)
+print(clf.export_text())   # e.g. |--- 0.112*mean texture + 0.007*mean area <= 7.386
+```
 
 ```python
 from pywhibo import WhiBoTreeClassifier, describe
@@ -73,7 +83,8 @@ print(clf.export_text())
 print(describe(clf))
 
 WhiBoTreeClassifier.from_preset("c45")   # id3, c45, cart, chaid, c45_missing, cart_cv, ctree,
-                                         # quest, hddt, ccpdt, extra_tree, random_tree, nbtree
+                                         # quest, hddt, ccpdt, extra_tree, random_tree, nbtree,
+                                         # and the oblique cart_lc, oc1, hhcart
 WhiBoTreeClassifier.from_code("C-S-D-!") # the paper's RIA-CSC-ES-PT notation
 ```
 
@@ -281,7 +292,7 @@ WhiBoTreeClassifier(split_evaluation=purity_gain)
 If you use pywhibo in your research, please cite it as:
 
 > Radovanović, S. (2026). *pywhibo: component-based (white-box) machine learning
-> algorithms for Python* (Version 0.2.1) [Computer software].
+> algorithms for Python* (Version 0.3.0) [Computer software].
 > https://github.com/sandroradovanovic/pywhibo
 
 ```bibtex
@@ -289,7 +300,7 @@ If you use pywhibo in your research, please cite it as:
   author  = {Radovanović, Sandro},
   title   = {pywhibo: component-based (white-box) machine learning algorithms for Python},
   year    = {2026},
-  version = {0.2.1},
+  version = {0.3.0},
   license = {GPL-3.0-or-later},
   url     = {https://github.com/sandroradovanovic/pywhibo}
 }

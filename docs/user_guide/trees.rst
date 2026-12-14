@@ -39,7 +39,8 @@ every node the estimator runs the same sequence of sub-problems:
    random subset of attributes is drawn (Random Forest).
 4. **Create split.** For each remaining attribute, candidate splits are built
    by ``numerical_split`` (numerical attributes) or ``categorical_split``
-   (categorical attributes).
+   (categorical attributes). With ``oblique_split``, a hyperplane over the
+   numerical attributes is also proposed (:ref:`tree-oblique-splits`).
 5. **Evaluate split** (``split_evaluation``; ``criterion`` for the regressor).
    Every candidate is scored, and the highest score wins. Ties (equal up to a
    relative tolerance of :math:`10^{-9}`) go to the attribute with the lowest
@@ -449,6 +450,202 @@ four times.
      - Significant groups
      - Pairwise tests
      - Many categories, interpretable groups
+
+.. _tree-oblique-splits:
+
+Oblique splits
+~~~~~~~~~~~~~~
+
+Every split above tests *one* attribute, so the decision regions are boxes
+with sides parallel to the axes. When the classes are separated by a
+diagonal, such a tree needs a staircase of many splits to follow it. An
+*oblique* (multivariate, linear-combination) split tests a hyperplane
+
+.. math::
+
+   w_1 x_1 + w_2 x_2 + \dots + w_d x_d \le t,
+
+so one split can follow the diagonal. Finding :math:`w` and :math:`t` is
+the sub-problem *Create split (oblique)*, selected by ``oblique_split``. With
+the default ``None`` the tree is purely axis-parallel, exactly as before.
+With a component name, each node also looks for the best hyperplane over its
+**complete numerical attributes**, and the oblique split is used only where it
+scores *higher* than the best axis-parallel split (ties go to the simpler
+split). Everything else (split evaluation, stop criteria, missing values,
+leaf labels, pruning) stays the same, so an oblique split is scored by
+``split_evaluation`` just like any other candidate.
+
+How it works at a node:
+
+1. The numerical attributes without missing values at the node are
+   standardised (centred and scaled by their weighted mean and standard
+   deviation), so the hyperplane does not depend on the units of the
+   attributes. Constant attributes are left out.
+2. The component proposes hyperplanes in the standardised space.
+3. For each proposed direction the threshold is chosen by an exact search:
+   every case is projected onto the direction and all distinct cut points are
+   scored with ``split_evaluation`` (as for a binary numerical split).
+4. With ``max_oblique_features=k``, a hyperplane that uses more than ``k``
+   attributes keeps the ``k`` with the largest standardised weights, and its
+   coefficients and threshold are re-optimised.
+5. The best hyperplane is converted back to the original units and stored in
+   the node; it competes with the axis-parallel candidates.
+
+The components fall into two groups. *Search* components move the
+hyperplane through coefficient space and score every move with the split
+evaluation; *direction* components derive directions from the geometry of
+the data and leave only the threshold to the split evaluation.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 12 70
+
+   * - ``oblique_split``
+     - Kind
+     - What it does
+   * - ``"cart_lc"``
+     - search
+     - Starts from the best axis-parallel split and improves one coefficient
+       (or the threshold) at a time, taking the best value of each, until no
+       change helps. Each coefficient is optimised exactly: every case
+       changes sides at one value of the coefficient, so all distinct
+       partitions are scored (the coefficient perturbation of OC1; Breiman et
+       al. 1984 used a three-point step search). Deterministic, and can stop
+       in a local optimum.
+   * - ``"oc1"``
+     - search
+     - OC1 (Murthy, Kasif & Salzberg, 1994): ``cart_lc``'s coordinate search,
+       plus up to five random jumps out of each local optimum (a random
+       direction with an exact line search) and ``oblique_trials - 1``
+       further restarts from random hyperplanes. The best result wins. Uses
+       ``random_state``.
+   * - ``"householder"``
+     - direction
+     - HHCART (Wickramarachchi et al., 2016): for each class, a Householder
+       reflection turns the dominant eigenvector of the class's covariance
+       into a coordinate axis; the reflected axes (:math:`d` per class) are
+       the candidate directions. Classification only.
+   * - ``"lda"``
+     - direction
+     - Fisher's linear discriminant directions of the node's classes (up to
+       :math:`k - 1` for :math:`k` classes), as in FACT/QUEST's linear
+       splits. Fast and effective when the classes are roughly Gaussian with
+       a common covariance. Classification only.
+   * - ``"logistic"``
+     - direction
+     - The coefficients of a logistic regression fitted at the node (one
+       direction per class, one-vs-rest; one for two classes). The threshold
+       is then chosen by the split evaluation, not taken from the model's
+       intercept. Classification only.
+   * - ``"linear"``
+     - direction
+     - The direction of a weighted least-squares fit of the target. Regression
+       only (it replaces ``"lda"``, ``"householder"`` and ``"logistic"`` in
+       :class:`~pywhibo.WhiBoTreeRegressor`; ``"lda"`` is accepted as an
+       alias).
+   * - ``"random_projection"``
+     - direction
+     - ``oblique_trials * d`` sparse random directions, each combining
+       between 1 and ``max_oblique_features`` (default all) attributes with
+       weights :math:`\pm 1`, as in Breiman's Forest-RC and SPORF (Tomita et
+       al., 2020). Cheap, and diverse across trees: the natural choice
+       inside an ensemble. Uses ``random_state``.
+
+.. figure:: ../_static/figures/trees/oblique_boundaries.png
+   :alt: Decision regions of axis-parallel and oblique trees on data whose
+         class region is a wedge bounded by two oblique lines.
+   :width: 95%
+
+   The positive class is a wedge bounded by two oblique lines (400 cases, 5%
+   label noise); every tree uses ``min_samples_leaf=5`` and
+   ``cv_cost_complexity`` pruning. The axis-parallel tree approximates the
+   diagonals with steps; the oblique trees follow them with fewer leaves and
+   similar or better cross-validated accuracy. The last panel combines OC1
+   with ``gain_ratio``: the search optimises whatever ``split_evaluation``
+   is set.
+
+.. code-block:: python
+
+   from sklearn.datasets import load_breast_cancer
+   from sklearn.model_selection import cross_val_score
+   from pywhibo import WhiBoTreeClassifier
+
+   X, y = load_breast_cancer(return_X_y=True)
+   for component in [None, "lda", "oc1"]:
+       clf = WhiBoTreeClassifier(oblique_split=component, random_state=0)
+       print(component, cross_val_score(clf, X, y, cv=5).mean())
+   # None 0.914, lda 0.961, oc1 0.938
+
+   # readable oblique splits: at most two attributes per split
+   clf = WhiBoTreeClassifier(oblique_split="oc1", max_oblique_features=2,
+                             max_depth=3, random_state=0).fit(X, y)
+   print(clf.export_text(decimals=3))
+
+``export_text`` prints an oblique split as its linear combination in the
+original units, for example on the iris data::
+
+   |--- -0.298*sepal length - 0.503*sepal width + 1.025*petal length + 1.123*petal width <= 3.599
+
+The fitted node stores the split in ``node.oblique = (features, coef,
+shares)`` and ``node.threshold``: ``X[:, features] @ coef <= threshold``
+goes to the first child. ``shares`` is each attribute's share of the
+standardised weights. It is used to divide the split's contribution to
+``feature_importances_`` among its attributes, and ``node.feature`` is the
+attribute with the largest share.
+
+Things to know:
+
+* **When it helps.** Oblique splits pay off when the class boundary (or the
+  regression surface) depends on *combinations* of correlated numerical
+  attributes: measurements on a common scale, sensor data, ratios. On data
+  where single attributes already separate the classes, or that are mostly
+  categorical, an oblique split rarely beats the axis-parallel one and the tree
+  stays the same.
+* **Interpretability.** A split over many attributes is hard to read. Use
+  ``max_oblique_features`` (2 or 3 keeps splits readable), shallow trees or
+  pruning. Coefficients are in the original units, so their size also
+  reflects the attributes' scales. Compare attributes by ``shares``, not by
+  the coefficients.
+* **Categorical attributes** are never combined. One-hot encode them (and
+  declare them numerical) to include them. Categorical attributes still get
+  ordinary splits and compete with the oblique split.
+* **Missing values.** Only attributes complete at the node are combined.
+  When a case to be routed (at prediction time, or deeper in the tree)
+  misses one of the split's attributes, the ``missing_values`` component
+  decides: the largest branch (``majority``), fractional routing (``c45``)
+  or surrogate splits on single attributes (``surrogate``).
+* **Attribute selection** runs first. ``attribute_selection="random"``
+  restricts the combination to the drawn attributes (a random-subspace
+  oblique tree), and components that pick a single attribute
+  (``"significance"``, ``"ctree"``) leave nothing to combine.
+* **Cost.** ``lda``, ``logistic`` and ``linear`` add one small model fit per
+  node. ``householder`` scores :math:`d` directions per class.
+  ``random_projection`` scores ``oblique_trials * d`` directions. ``cart_lc``
+  and ``oc1`` run an exact line search (a sort of the node's cases) per
+  coefficient and pass, so ``oc1`` with many attributes on large data is the
+  slowest; lower ``oblique_trials`` or set ``max_oblique_features``. The
+  numba engine accelerates only the axis-parallel search.
+* **Ensembles.** :class:`~pywhibo.WhiBoEnsembleClassifier` with
+  ``base_estimator=WhiBoTreeClassifier(oblique_split="random_projection")``
+  and bootstrap samples gives an oblique random forest in the spirit of
+  Forest-RC.
+* **Custom components** receive an :class:`~pywhibo.tree.ObliqueProblem`
+  (the standardised data, the node statistics, exact
+  :meth:`~pywhibo.tree.ObliqueProblem.line_search` and
+  :meth:`~pywhibo.tree.ObliqueProblem.coordinate_search`) and the random
+  generator. They return a list of hyperplanes ``h = (w_1, ..., w_d, t)``
+  in the standardised space:
+
+  .. code-block:: python
+
+     import numpy as np
+
+     def pca_direction(problem, rng, init=None, **options):
+         # first principal component of the node's cases
+         _, _, vt = np.linalg.svd(problem.Z, full_matrices=False)
+         return [np.append(vt[0], 0.0)]
+
+     WhiBoTreeClassifier(oblique_split=pca_direction)
 
 
 Evaluate split
@@ -1085,6 +1282,8 @@ Regression trees
 :class:`~pywhibo.WhiBoTreeRegressor` is the same generic tree with node
 statistics :math:`(w, wy, wy^2)`. Its components:
 
+* ``oblique_split``: ``"cart_lc"``, ``"oc1"``, ``"linear"`` (least-squares
+  direction) or ``"random_projection"``; see :ref:`tree-oblique-splits`.
 * ``criterion`` (*evaluate split*):
 
   * ``"squared_error"`` (default; CART): decrease of the weighted sum of
@@ -1247,6 +1446,17 @@ keyword arguments override single components.
    * - ``nbtree``
      - ``gain_ratio``, ``naive_bayes`` leaves, ``min_samples_leaf=10``
      - NB models in the leaves of a normally grown tree.
+   * - ``cart_lc``
+     - ``oblique_split="cart_lc"``, ``gini``, ``cv_cost_complexity``
+     - CART with linear-combination splits; coefficient search as described
+       in :ref:`tree-oblique-splits`.
+   * - ``oc1``
+     - ``oblique_split="oc1"``, ``twoing``, ``cv_cost_complexity``
+     - OC1's search and its default twoing rule; OC1 itself prunes with a
+       hold-out set.
+   * - ``hhcart``
+     - ``oblique_split="householder"``, ``gini``, ``cv_cost_complexity``
+     - HHCART with the dominant eigenvector of each class.
 
 .. figure:: ../_static/figures/trees/preset_boundaries.png
    :alt: Decision regions of eight presets on the two-moons data, with the
@@ -1345,6 +1555,8 @@ Speed
   ``max_exhaustive_categories``; lower it for attributes with many categories.
 * ``cv_cost_complexity`` grows ``pruning_folds`` extra trees, ``surrogate``
   searches surrogates at every node, model leaves fit one model per leaf.
+* Oblique splits add a search per node; ``lda`` is cheap and ``oc1`` is the
+  most expensive (see :ref:`tree-oblique-splits`).
 
 Inspection
 ~~~~~~~~~~
@@ -1405,6 +1617,18 @@ References
 * Breiman, L., Friedman, J. H., Olshen, R. A., Stone, C. J. (1984).
   *Classification and Regression Trees*. Wadsworth.
 * Breiman, L. (2001). Random forests. *Machine Learning* 45:5-32.
+* Loh, W.-Y., Vanichsetakul, N. (1988). Tree-structured classification via
+  generalized discriminant analysis. *Journal of the American Statistical
+  Association* 83(403):715-725.
+* Murthy, S. K., Kasif, S., Salzberg, S. (1994). A system for induction of
+  oblique decision trees. *Journal of Artificial Intelligence Research*
+  2:1-32.
+* Tomita, T. M., Browne, J., Shen, C., et al. (2020). Sparse projection
+  oblique randomer forests. *Journal of Machine Learning Research*
+  21(104):1-39.
+* Wickramarachchi, D. C., Robertson, B. L., Reale, M., Price, C. J., Brown,
+  J. (2016). HHCART: an oblique decision tree. *Computational Statistics &
+  Data Analysis* 96:12-23.
 * Cestnik, B. (1990). Estimating probabilities: a crucial task in machine
   learning. *ECAI*, pp. 147-149.
 * Cieslak, D. A., Chawla, N. V. (2008). Learning decision trees for

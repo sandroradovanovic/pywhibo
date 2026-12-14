@@ -409,6 +409,43 @@ def leaf_labels():
     save(fig, "leaf_labels.png")
 
 
+# ---------------------------------------------------------------------------
+# Oblique splits
+# ---------------------------------------------------------------------------
+
+
+def oblique_boundaries():
+    rng = np.random.default_rng(0)
+    X = rng.uniform(-1, 1, (400, 2))
+    y = ((X[:, 1] > 0.5 * X[:, 0] - 0.3) & (X[:, 1] < -1.4 * X[:, 0] + 0.6)).astype(int)
+    flip = rng.random(len(y)) < 0.05
+    y[flip] = 1 - y[flip]
+    common = dict(min_samples_leaf=5, pruning="cv_cost_complexity", random_state=0)
+    configs = [("axis-parallel (None)", None), ("cart_lc", "cart_lc"), ("oc1", "oc1"),
+               ("householder", "householder"), ("lda", "lda"), ("logistic", "logistic"),
+               ("random_projection", "random_projection"),
+               ("oc1 + split_evaluation=\n'gain_ratio'", "oc1")]
+    xx, yy = np.meshgrid(np.linspace(-1.05, 1.05, 240), np.linspace(-1.05, 1.05, 240))
+    grid = np.c_[xx.ravel(), yy.ravel()]
+    fig, axes = plt.subplots(2, 4, figsize=(8, 4.8), sharex=True, sharey=True)
+    for i, (ax, (title, component)) in enumerate(zip(axes.ravel(), configs)):
+        extra = dict(split_evaluation="gain_ratio") if i == len(configs) - 1 else {}
+        clf = WhiBoTreeClassifier(oblique_split=component, **common, **extra)
+        acc = cross_val_score(clf, X, y, cv=StratifiedKFold(5, shuffle=True, random_state=0))
+        clf.fit(X, y)
+        z = clf.predict(grid).reshape(xx.shape)
+        ax.contourf(xx, yy, z, levels=[-0.5, 0.5, 1.5], cmap=REGIONS)
+        ax.scatter(X[:, 0], X[:, 1], c=y, cmap=POINTS, s=6, edgecolor="none")
+        ax.set_title(f"{title}\n{clf.get_n_leaves()} leaves, CV acc. {acc.mean():.2f}",
+                     fontsize=8.5)
+        ax.grid(False)
+        ax.set_xticks([])
+        ax.set_yticks([])
+    fig.suptitle("oblique_split on a wedge bounded by two oblique lines (5% label noise; cv_cost_complexity pruning)",
+                 fontsize=9.5)
+    save(fig, "oblique_boundaries.png")
+
+
 if __name__ == "__main__":
     flow_chart()
     impurity_curves()
@@ -418,3 +455,4 @@ if __name__ == "__main__":
     missing_values()
     imbalance()
     leaf_labels()
+    oblique_boundaries()

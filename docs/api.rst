@@ -66,3 +66,15 @@ Component grids
    ensemble_component_grid
    neighbors_component_grid
    bayes_component_grid
+
+Tree building blocks
+--------------------
+
+.. currentmodule:: pywhibo.tree
+
+.. autosummary::
+   :toctree: generated/api
+   :nosignatures:
+
+   TreeNode
+   ObliqueProblem
