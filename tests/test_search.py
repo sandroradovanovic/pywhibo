@@ -179,3 +179,175 @@ def test_catalogue_search_end_to_end():
                                random_state=0).fit(X, y)
     assert search.best_score_ > 0.8
     assert len(search.evaluations_) == search.n_evaluations_
+
+
+# ---------------------------------------------------------------------------
+# Surrogate fitness (sample size, folds, hold-out, schedule, final evaluation)
+# ---------------------------------------------------------------------------
+
+from pywhibo import FitnessEvaluator, FitnessSurrogate  # noqa: E402
+
+
+def test_fitness_surrogate_validation():
+    assert FitnessSurrogate.coerce({"sample_size": 0.5, "cv": 3}) == FitnessSurrogate(0.5, 3)
+    assert FitnessSurrogate.coerce(None) is None
+    for bad in (dict(sample_size=0.0), dict(sample_size=1.5), dict(sample_size=1),
+                dict(cv=1), dict(test_size=1.0), dict(sample_size=True)):
+        with pytest.raises(ValueError):
+            FitnessSurrogate(**bad)
+    with pytest.raises(TypeError):
+        FitnessSurrogate.coerce(0.3)
+
+
+def test_evaluator_data_respects_surrogate(data):
+    X, y = data
+    surrogates = {"small": FitnessSurrogate(sample_size=0.25, cv=3),
+                  "count": FitnessSurrogate(sample_size=60),
+                  "holdout": FitnessSurrogate(test_size=0.2)}
+    ev = FitnessEvaluator(WhiBoTreeClassifier(), scoring=None, cv=10, classifier=True,
+                          clusterer=False, surrogates=surrogates, seed=0)
+    Xg, yg, splits, key = ev.data(X, y, 0, "small")
+    assert len(Xg) == 60 and len(splits) == 3 and key == ("small", 0)
+    assert np.bincount(yg).min() >= 25  # stratified sample
+    Xg, _, splits, _ = ev.data(X, y, 0, "count")
+    assert len(Xg) == 60 and len(splits) == 10  # the search's cv
+    Xg, _, splits, _ = ev.data(X, y, 0, "holdout")
+    assert len(Xg) == len(X) and len(splits) == 1 and len(splits[0][1]) == 48
+    Xg, _, splits, _ = ev.data(X, y, 0)
+    assert len(Xg) == len(X) and len(splits) == 10
+    # new folds and a new sample in every step
+    a = ev.data(X, y, 0, "small")[2][0][1]
+    b = ev.data(X, y, 1, "small")[2][0][1]
+    assert not np.array_equal(a, b)
+    with pytest.raises(ValueError):
+        FitnessEvaluator(WhiBoTreeClassifier(), scoring=None, cv=3, classifier=True,
+                         clusterer=False, surrogates={"full": FitnessSurrogate()})
+
+
+def test_evaluator_is_reusable_without_the_ga(data):
+    X, y = data
+    ev = FitnessEvaluator(WhiBoTreeClassifier(), scoring=None, cv=3, classifier=True,
+                          clusterer=False, surrogates={"s": FitnessSurrogate(0.5, cv=2)},
+                          seed=1)
+    cands = ["gini", "gain_ratio", "gini"]
+    decode = lambda c: {"split_evaluation": c}  # noqa: E731
+    f = ev.evaluate(cands, decode, X, y, 0, "s", note="x")
+    assert f[0] == f[2] and ev.n_evaluations == 2 and ev.n_cache_hits == 1
+    ev.evaluate(["gini"], decode, X, y, 0, "s")
+    assert ev.n_evaluations == 2  # cached in the same step
+    ev.evaluate(["gini"], decode, X, y, 1, "s")
+    assert ev.n_scores("gini", "s") == 2  # re-drawn data in a new step
+    ev.evaluate(cands, decode, X, y, 2)
+    assert set(ev.levels()) == {"s", "full"}
+    assert ev.best()[0] in {"gini", "gain_ratio"}
+    assert ev.ranking("s")[0] in {"gini", "gain_ratio"}
+    entry = ev.log[0]
+    assert entry["level"] == "s" and entry["surrogate"] and entry["note"] == "x"
+    assert entry["n_samples"] == 120 and entry["n_folds"] == 2 and entry["time"] >= 0
+    assert set(ev.time_by_level()) == {"s", "full"}
+
+
+def test_surrogate_with_fewer_folds(data):
+    X, y = data
+    search = ComponentSearchCV(
+        WhiBoTreeClassifier(), search_space=SPACE, cv=5, population_size=5, n_generations=4,
+        surrogate=FitnessSurrogate(sample_size=0.5, cv=2), surrogate_generations=0.5,
+        refit=False, random_state=0).fit(X, y)
+    assert [h["phase"] for h in search.history_] == ["surrogate"] * 2 + ["full"] * 2
+    sur = [e for e in search.evaluations_ if e["surrogate"]]
+    full = [e for e in search.evaluations_ if not e["surrogate"]]
+    assert all(e["n_folds"] == 2 and e["n_samples"] == 120 for e in sur)
+    assert all(e["n_folds"] == 5 and e["n_samples"] == 240 for e in full)
+    assert search.n_full_evaluations_ == len(full)
+    assert set(search.evaluation_time_) == {"surrogate", "full"}
+    assert list(search.surrogates_) == ["surrogate"]
+
+
+def test_surrogate_schedule(data):
+    X, y = data
+    schedule = [FitnessSurrogate(sample_size=0.3, test_size=0.3),
+                {"sample_size": 0.6, "cv": 3}]
+    search = ComponentSearchCV(
+        WhiBoTreeClassifier(), search_space=SPACE, cv=5, population_size=4, n_generations=6,
+        surrogate=schedule, surrogate_generations=[1 / 3, 1 / 3], refit=False,
+        random_state=0).fit(X, y)
+    assert [h["phase"] for h in search.history_] == (
+        ["surrogate1"] * 2 + ["surrogate2"] * 2 + ["full"] * 2)
+    folds = {e["level"]: e["n_folds"] for e in search.evaluations_}
+    assert folds == {"surrogate1": 1, "surrogate2": 3, "full": 5}
+    named = ComponentSearchCV(
+        WhiBoTreeClassifier(), search_space=SPACE, cv=3, population_size=4, n_generations=2,
+        surrogate=[FitnessSurrogate(0.5, name="half")], surrogate_generations=[0.5],
+        refit=False, random_state=0).fit(X, y)
+    assert [h["phase"] for h in named.history_] == ["half", "full"]
+
+
+def test_final_evaluation_checks_surrogate_winners(data):
+    X, y = data
+    common = dict(search_space=TUNED_SPACE, cv=3, population_size=6, n_generations=3,
+                  surrogate=FitnessSurrogate(0.4, cv=2), surrogate_generations=1.0,
+                  refit=False, random_state=0)
+    auto = ComponentSearchCV(WhiBoTreeClassifier(), **common).fit(X, y)
+    final = [e for e in auto.evaluations_ if e["final"]]
+    assert len(final) == 3  # max(3, 6 // 3)
+    assert all(e["level"] == "full" and e["generation"] == 3 for e in final)
+    assert auto.n_full_evaluations_ == 3
+    chosen = {tuple(sorted(e.items())) for e in final}
+    best = {k: v for k, v in auto.best_params_.items()}
+    assert any(all(dict(c)[k] == v for k, v in best.items()) for c in chosen)
+    assert auto.best_score_ == max(e["score"] for e in final)
+    five = ComponentSearchCV(WhiBoTreeClassifier(), final_evaluation=5, **common).fit(X, y)
+    assert sum(e["final"] for e in five.evaluations_) == 5
+    none = ComponentSearchCV(WhiBoTreeClassifier(), final_evaluation=0, **common).fit(X, y)
+    assert none.n_full_evaluations_ == 0  # chosen on the surrogate, as before
+    # after full generations "auto" adds nothing, an int adds a re-check
+    full = dict(common, surrogate_generations=0.5)
+    assert not any(e["final"] for e in
+                   ComponentSearchCV(WhiBoTreeClassifier(), **full).fit(X, y).evaluations_)
+    extra = ComponentSearchCV(WhiBoTreeClassifier(), final_evaluation=2, **full).fit(X, y)
+    assert sum(e["final"] for e in extra.evaluations_) == 2
+
+
+def test_exhaustive_screening_with_surrogate(data):
+    X, y = data
+    search = ComponentSearchCV(WhiBoTreeClassifier(), search_space=SPACE, cv=5,
+                               strategy="exhaustive", surrogate=FitnessSurrogate(0.5, cv=2),
+                               final_evaluation=4, refit=False, random_state=0).fit(X, y)
+    assert search.history_[0]["phase"] == "surrogate"
+    assert search.n_evaluations_ == 15 + 4
+    assert search.n_full_evaluations_ == 4
+
+
+def test_surrogate_reproducible_and_backward_compatible(data):
+    X, y = data
+    kw = dict(search_space=SPACE, cv=3, population_size=5, n_generations=4, refit=False,
+              random_state=3)
+    old = ComponentSearchCV(WhiBoTreeClassifier(), surrogate_generations=0.5,
+                            surrogate_size=0.3, **kw).fit(X, y)
+    new = ComponentSearchCV(WhiBoTreeClassifier(), surrogate=FitnessSurrogate(0.3),
+                            surrogate_generations=0.5, **kw).fit(X, y)
+    assert [h["fitness"] for h in old.history_] == [h["fitness"] for h in new.history_]
+    assert old.best_params_ == new.best_params_
+    again = clone(new).fit(X, y)
+    assert [h["fitness"] for h in again.history_] == [h["fitness"] for h in new.history_]
+
+
+@pytest.mark.parametrize("bad", [
+    dict(surrogate=FitnessSurrogate(0.5)),  # no generations
+    dict(surrogate=[FitnessSurrogate(0.5), FitnessSurrogate(0.8)],
+         surrogate_generations=0.5),  # one fraction for two stages
+    dict(surrogate=[FitnessSurrogate(0.5), FitnessSurrogate(0.8)],
+         surrogate_generations=[0.6, 0.6]),  # sum > 1
+    dict(surrogate_generations=[0.5]),  # list without surrogates
+    dict(surrogate=[FitnessSurrogate(0.5, name="a"), FitnessSurrogate(0.8, name="a")],
+         surrogate_generations=[0.2, 0.2]),
+    dict(surrogate=FitnessSurrogate(0.5, name="full"), surrogate_generations=0.5),
+    dict(surrogate=0.5, surrogate_generations=0.5),
+    dict(final_evaluation=-1),
+    dict(final_evaluation="all"),
+])
+def test_surrogate_errors(data, bad):
+    X, y = data
+    with pytest.raises((ValueError, TypeError)):
+        ComponentSearchCV(WhiBoTreeClassifier(), search_space=SPACE, cv=3, population_size=4,
+                          n_generations=2, **bad).fit(X, y)

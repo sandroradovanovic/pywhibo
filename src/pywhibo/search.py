@@ -12,9 +12,14 @@ of Jovanović et al. (2014) and Jovanović (2016):
   either replaces the component or re-draws one of its parameters;
   fitness-proportionate (roulette wheel) selection with elitism.
 * **Fitness** (thesis 4.2.1). Cross-validated score of the algorithm. A
-  fitness cache avoids re-running algorithms; a cheaper *surrogate* fitness
-  on a random sample can be used in the first generations; the
-  cross-validation folds can be re-drawn in every generation (thesis 4.2.4).
+  fitness cache avoids re-running algorithms; cheaper *surrogate* fitness
+  functions (:class:`~pywhibo.search.FitnessSurrogate`: a sample of the
+  data, fewer folds or a single hold-out split) can be used in the first
+  generations, also as a schedule of growing fidelity, with the best
+  candidates re-checked on the full fitness; the cross-validation folds can
+  be re-drawn in every generation (thesis 4.2.4). Fitness evaluation is
+  done by :class:`~pywhibo.search.FitnessEvaluator`, which other
+  meta-heuristics can reuse.
 
 References
 ----------
@@ -36,16 +41,17 @@ import time
 from dataclasses import dataclass, field
 
 import numpy as np
-from joblib import Parallel, delayed
 from sklearn.base import BaseEstimator, MetaEstimatorMixin, clone
-from sklearn.metrics import adjusted_rand_score, check_scoring, get_scorer, silhouette_score
-from sklearn.model_selection import KFold, StratifiedKFold, check_cv, cross_val_score
+from sklearn.metrics import check_scoring
 from sklearn.utils import check_random_state, get_tags
-from sklearn.utils._indexing import _safe_indexing
 from sklearn.utils.metaestimators import available_if
 from sklearn.utils.validation import check_is_fitted
 
-__all__ = ["ComponentSearchCV", "Gene", "search_space_from_catalogue"]
+from ._fitness import FULL, FitnessEvaluator, FitnessSurrogate
+from ._fitness import _default_cluster_score, _evaluate  # noqa: F401  (backward compatibility)
+
+__all__ = ["ComponentSearchCV", "FitnessEvaluator", "FitnessSurrogate", "Gene",
+           "search_space_from_catalogue"]
 
 
 # ---------------------------------------------------------------------------
@@ -223,35 +229,6 @@ def _is_clusterer(estimator):
     return get_tags(estimator).estimator_type == "clusterer"
 
 
-def _default_cluster_score(estimator, X, y):
-    labels = estimator.labels_ if hasattr(estimator, "labels_") else estimator.predict(X)
-    if y is not None:
-        return adjusted_rand_score(y, labels)
-    n_labels = len(np.unique(labels))
-    if not 2 <= n_labels <= len(labels) - 1:
-        return -1.0
-    return silhouette_score(X, labels)
-
-
-def _evaluate(estimator, params, X, y, splits, scoring, clusterer, error_score):
-    """Fitness of one algorithm: mean CV score, or a clustering score of the fit."""
-    try:
-        est = clone(estimator).set_params(**params)
-        if clusterer:
-            est.fit(X)
-            if scoring is None:
-                return float(_default_cluster_score(est, X, y))
-            if isinstance(scoring, str):
-                return float(get_scorer(scoring)(est, X, y))
-            return float(scoring(est, X, y))
-        scores = cross_val_score(est, X, y, cv=splits, scoring=scoring, error_score="raise")
-        return float(np.mean(scores))
-    except Exception:
-        if isinstance(error_score, str) and error_score == "raise":
-            raise
-        return float(error_score)
-
-
 def _estimator_has(attr):
     def check(self):
         if hasattr(self, "best_estimator_"):
@@ -316,11 +293,29 @@ class ComponentSearchCV(MetaEstimatorMixin, BaseEstimator):
         tuned parameters are not discarded by component changes.
     elitism : int, default=1
         Number of best individuals copied unchanged to the next generation.
-    surrogate_generations : float in [0, 1], default=0.0
-        Fraction of the first generations evaluated with the surrogate
-        fitness (the score on a random sample of the data).
+    surrogate_generations : float or list of float, default=0.0
+        Fraction of the first generations evaluated with a surrogate (a
+        cheaper approximation of the full fitness). A list gives one fraction
+        per stage of ``surrogate`` (their sum must not exceed 1); the
+        remaining generations use the full fitness.
     surrogate_size : float in (0, 1], default=0.3
-        Size of the surrogate sample as a fraction of the data.
+        Size of the surrogate sample as a fraction of the data, when
+        ``surrogate`` is None.
+    surrogate : FitnessSurrogate, dict, list of them, or None, default=None
+        The surrogate fitness. ``None`` is a random sample of
+        ``surrogate_size`` with the folds of ``cv``. A
+        :class:`FitnessSurrogate` (or a dict of its parameters) can also
+        reduce the folds (``cv``) or use one hold-out split
+        (``test_size``). A list is a schedule of stages, normally of growing
+        fidelity, used one after another; ``surrogate_generations`` must
+        then be a list of the same length. With ``strategy="exhaustive"``
+        every combination is screened with the (first) surrogate.
+    final_evaluation : int or "auto", default="auto"
+        Number of best distinct algorithms of the last generation (ranked by
+        the fitness used there) that are evaluated once more with the full
+        fitness at the end; the best algorithm is chosen among full
+        evaluations. ``"auto"`` is ``max(3, population_size // 3)`` when the
+        last generation was evaluated with a surrogate and 0 otherwise.
     resample_cv : bool, default=True
         Draw new cross-validation folds (and a new surrogate sample) in each
         generation, so an algorithm that was lucky on one split is not kept
@@ -346,17 +341,28 @@ class ComponentSearchCV(MetaEstimatorMixin, BaseEstimator):
         The best algorithm refitted on all data (if ``refit``).
     search_space_ : list of Gene
     history_ : list of dict
-        Per generation: ``generation``, ``phase`` ("surrogate" / "full"),
+        Per generation: ``generation``, ``phase`` ("full" or the surrogate label),
         ``parameters_only``, ``population`` (parameter dicts), ``fitness``,
         ``best`` and ``mean``.
     evaluations_ : list of dict
         Every run of the fitness function: the algorithm's parameters plus
-        ``score``, ``generation`` and ``surrogate``. ``pandas.DataFrame(
-        search.evaluations_)`` gives a log as in the thesis.
+        ``score``, ``generation``, ``level`` ("full" or the surrogate label),
+        ``surrogate`` (True for surrogate evaluations), ``final`` (True for the final
+        evaluation), ``n_samples``, ``n_folds`` and ``time`` (seconds).
+        ``pandas.DataFrame(search.evaluations_)`` gives a log as in the thesis.
     n_evaluations_ : int
         Number of fitness function runs.
+    n_full_evaluations_ : int
+        Number of runs of the full (non-surrogate) fitness.
     n_cache_hits_ : int
         Number of fitness values served from the cache.
+    surrogates_ : dict of str -> FitnessSurrogate
+        The surrogate stages used, by label ("surrogate", or "surrogate1",
+        "surrogate2", ... for a schedule).
+    evaluation_time_ : dict of str -> float
+        Total time of fitness evaluations per level, in seconds.
+    search_time_ : float
+        Wall-clock time of the search, in seconds.
 
     Notes
     -----
@@ -373,9 +379,17 @@ class ComponentSearchCV(MetaEstimatorMixin, BaseEstimator):
     estimate regresses towards the true score. Clusterers are evaluated
     without folds, so their full-data fitness is cached across generations.
 
-    The best algorithm is the one with the highest mean full-data fitness
-    over the whole search (surrogate fitness only decides selection in the
-    surrogate phase).
+    The best algorithm is the one with the highest mean full fitness over
+    the whole search (surrogate fitness only decides selection in the
+    surrogate phases). When the last generations use a surrogate,
+    ``final_evaluation`` makes sure the choice is still made on the full
+    fitness.
+
+    **Surrogates.** A surrogate trades the precision of the fitness for its
+    cost: with ``sample_size=0.3`` and ``cv=3`` an evaluation fits 3 models
+    on 20 % of the data instead of 10 models on 90 %. A surrogate is useful
+    when it ranks algorithms (nearly) as the full fitness does; check it
+    with the ``level`` and ``score`` columns of ``evaluations_``.
 
     Examples
     --------
@@ -410,6 +424,8 @@ class ComponentSearchCV(MetaEstimatorMixin, BaseEstimator):
         elitism=1,
         surrogate_generations=0.0,
         surrogate_size=0.3,
+        surrogate=None,
+        final_evaluation="auto",
         resample_cv=True,
         cache=True,
         refit=True,
@@ -434,6 +450,8 @@ class ComponentSearchCV(MetaEstimatorMixin, BaseEstimator):
         self.elitism = elitism
         self.surrogate_generations = surrogate_generations
         self.surrogate_size = surrogate_size
+        self.surrogate = surrogate
+        self.final_evaluation = final_evaluation
         self.resample_cv = resample_cv
         self.cache = cache
         self.refit = refit
@@ -464,9 +482,60 @@ class ComponentSearchCV(MetaEstimatorMixin, BaseEstimator):
         if self.elitism >= self.population_size:
             raise ValueError("elitism must be smaller than population_size.")
         for name in ("crossover_rate", "mutation_rate", "component_mutation_rate",
-                     "parameter_phase", "surrogate_generations"):
+                     "parameter_phase"):
             fraction(name, getattr(self, name))
         fraction("surrogate_size", self.surrogate_size, low_open=True)
+        fe = self.final_evaluation
+        if not (isinstance(fe, str) and fe == "auto") and (
+            not isinstance(fe, numbers.Integral) or isinstance(fe, bool) or fe < 0
+        ):
+            raise ValueError("final_evaluation must be 'auto' or an integer >= 0.")
+
+    def _stages(self):
+        """Surrogate stages as a list of (label, surrogate, fraction of generations)."""
+        gens = self.surrogate_generations
+        many = isinstance(gens, (list, tuple))
+        fractions = [gens] if not many else list(gens)
+        for f in fractions:
+            if isinstance(f, bool) or not isinstance(f, numbers.Real) or not 0.0 <= f <= 1.0:
+                raise ValueError("surrogate_generations must be in [0, 1] (or a list of such).")
+        if sum(fractions) > 1.0 + 1e-9:
+            raise ValueError("The surrogate_generations fractions must sum to at most 1.")
+        if self.surrogate is None:
+            if many:
+                raise ValueError("A list of surrogate_generations needs a list of surrogates.")
+            if gens > 0:
+                return [("surrogate", FitnessSurrogate(sample_size=float(self.surrogate_size)),
+                         float(gens))]
+            return []
+        listed = isinstance(self.surrogate, (list, tuple))
+        surrogates = [FitnessSurrogate.coerce(p)
+                      for p in (self.surrogate if listed else [self.surrogate])]
+        if not surrogates or any(p is None for p in surrogates):
+            raise ValueError("surrogate must be a FitnessSurrogate, a dict or a non-empty "
+                             "list of them.")
+        if len(fractions) != len(surrogates):
+            raise ValueError("Give one surrogate_generations fraction per surrogate stage.")
+        if self.strategy == "evolutionary" and sum(fractions) == 0:
+            raise ValueError("surrogate is set but surrogate_generations is 0.")
+        labels = []
+        for i, p in enumerate(surrogates):
+            label = p.name or ("surrogate" if len(surrogates) == 1 else f"surrogate{i + 1}")
+            if label == FULL or label in labels:
+                raise ValueError(f"Duplicate or reserved surrogate name {label!r}.")
+            labels.append(label)
+        return [(lab, p, float(f)) for lab, p, f in zip(labels, surrogates, fractions)]
+
+    def _levels(self, n_gen, stages):
+        """Fitness level of each generation."""
+        levels = [FULL] * n_gen
+        edge, start = 0.0, 0
+        for label, _, f in stages:
+            edge += f
+            stop = min(n_gen, int(round(edge * n_gen)))
+            levels[start:stop] = [label] * (stop - start)
+            start = max(start, stop)
+        return levels
 
     def _build_space(self):
         if self.search_space is None:
@@ -544,78 +613,21 @@ class ComponentSearchCV(MetaEstimatorMixin, BaseEstimator):
     # Data of a generation
     # ------------------------------------------------------------------
 
-    def _generation_data(self, X, y, generation, surrogate, seed):
-        """(X, y, splits, data key) used for fitness in a generation."""
-        rs = np.random.RandomState((seed + 7919 * generation) % (2**31 - 1)
-                                   if self.resample_cv else seed)
-        Xg, yg = X, y
-        if surrogate:
-            n = X.shape[0] if hasattr(X, "shape") else len(X)
-            size = max(2, int(round(self.surrogate_size * n)))
-            idx = None
-            if y is not None and not self._clusterer and self._classifier:
-                from sklearn.model_selection import train_test_split
+    def _fitness(self, population, X, y, generation, level, **info):
+        return self._evaluator.evaluate(population, self._decode, X, y, generation, level,
+                                        generation=generation, final=False, **info)
 
-                try:
-                    idx, _ = train_test_split(np.arange(n), train_size=size, random_state=rs,
-                                              stratify=y)
-                except ValueError:
-                    idx = None
-            if idx is None:
-                idx = rs.choice(n, size=min(size, n), replace=False)
-            idx = np.sort(idx)
-            Xg = _safe_indexing(X, idx)
-            yg = None if y is None else _safe_indexing(y, idx)
-        splits = None
-        if not self._clusterer:
-            if isinstance(self.cv, numbers.Integral):
-                splitter_cls = StratifiedKFold if self._classifier else KFold
-                splitter = splitter_cls(self.cv, shuffle=True, random_state=rs)
-            else:
-                splitter = check_cv(self.cv, yg, classifier=self._classifier)
-                if self.resample_cv and getattr(splitter, "shuffle", False) and hasattr(
-                    splitter, "random_state"
-                ):
-                    splitter = copy.deepcopy(splitter)
-                    splitter.random_state = rs
-            splits = list(splitter.split(Xg, yg))
-        phase = "surrogate" if surrogate else "full"
-        resampled = self.resample_cv and (surrogate or not self._clusterer)
-        key = (phase, generation) if resampled else (phase,)
-        return Xg, yg, splits, key
-
-    def _fitness(self, population, X, y, generation, surrogate, seed):
-        Xg, yg, splits, key = self._generation_data(X, y, generation, surrogate, seed)
-        phase = key[0]
-        todo = []
-        for chrom in dict.fromkeys(population):
-            if self.cache and (chrom, key) in self._evaluated:
-                self.n_cache_hits_ += 1
-            else:
-                todo.append(chrom)
-        # Duplicates inside the population are always served from one evaluation.
-        self.n_cache_hits_ += len(population) - len(set(population))
-        params = [self._decode(c) for c in todo]
-        scores = Parallel(n_jobs=self.n_jobs)(
-            delayed(_evaluate)(self.estimator, p, Xg, yg, splits, self.scoring,
-                               self._clusterer, self.error_score)
-            for p in params
-        )
-        for chrom, p, s in zip(todo, params, scores):
-            self.n_evaluations_ += 1
-            self._evaluated[(chrom, key)] = s
-            self._scores.setdefault((chrom, phase), []).append(s)
-            self.evaluations_.append({**p, "score": s, "generation": generation,
-                                      "surrogate": surrogate})
-        return np.array([self._mean_score(c, phase) for c in population])
-
-    def _mean_score(self, chrom, phase):
-        values = np.array(self._scores[(chrom, phase)], dtype=float)
-        finite = values[np.isfinite(values)]
-        if len(finite) < len(values):
-            return float(values[~np.isfinite(values)][0]) if len(finite) == 0 else float(
-                np.mean(values))
-        return float(finite.mean())
+    def _final_evaluation(self, X, y, last_level, n_steps):
+        """Re-evaluate the best algorithms of the last level with the full fitness."""
+        k = self.final_evaluation
+        if isinstance(k, str):
+            k = 0 if last_level == FULL else max(3, self.population_size // 3)
+        if k == 0:
+            return []
+        top = self._evaluator.ranking(last_level)[:k]
+        self._evaluator.evaluate(top, self._decode, X, y, n_steps, FULL,
+                                 generation=n_steps, final=True)
+        return top
 
     def _select(self, population, fitness, rng):
         n_rest = self.population_size - self.elitism
@@ -645,31 +657,36 @@ class ComponentSearchCV(MetaEstimatorMixin, BaseEstimator):
             raise ValueError("y is required for supervised estimators.")
         if not self._clusterer and self.scoring is not None:
             check_scoring(self.estimator, self.scoring)
+        stages = self._stages()
         self.search_space_ = self._build_space()
         seed = int(check_random_state(self.random_state).randint(np.iinfo(np.int32).max))
         rng = np.random.default_rng(seed)
 
-        self.history_, self.evaluations_ = [], []
+        self.history_ = []
+        self.surrogates_ = {label: surrogate for label, surrogate, _ in stages}
+        self._evaluator = FitnessEvaluator(
+            self.estimator, scoring=self.scoring, cv=self.cv, classifier=self._classifier,
+            clusterer=self._clusterer, surrogates=self.surrogates_, resample_cv=self.resample_cv,
+            cache=self.cache, error_score=self.error_score, n_jobs=self.n_jobs, seed=seed)
+        self.evaluations_ = self._evaluator.log
         self.n_evaluations_ = self.n_cache_hits_ = 0
-        self._evaluated, self._scores = {}, {}
         start = time.time()
 
         if self.strategy == "exhaustive":
-            self._fit_exhaustive(X, y, seed)
+            self._fit_exhaustive(X, y, stages)
         else:
-            self._fit_evolutionary(X, y, rng, seed)
+            self._fit_evolutionary(X, y, rng, stages)
 
-        phase = "full" if any(k[1] == "full" for k in self._scores) else "surrogate"
-        candidates = [c for (c, ph) in self._scores if ph == phase]
-        means = np.array([self._mean_score(c, phase) for c in candidates])
-        counts = np.array([len(self._scores[(c, phase)]) for c in candidates])
-        safe = np.nan_to_num(means, nan=-np.inf)
-        best = max(range(len(candidates)), key=lambda i: (safe[i], counts[i], -i))
-        self.best_params_ = self._decode(candidates[best])
-        self.best_score_ = float(means[best])
+        evaluator = self._evaluator
+        level = FULL if evaluator.candidates(FULL) else self.history_[-1]["phase"]
+        best, self.best_score_ = evaluator.best(level)
+        self.best_params_ = self._decode(best)
+        self.n_evaluations_ = evaluator.n_evaluations
+        self.n_cache_hits_ = evaluator.n_cache_hits
+        self.n_full_evaluations_ = sum(e["level"] == FULL for e in evaluator.log)
+        self.evaluation_time_ = evaluator.time_by_level()
         self.search_time_ = time.time() - start
-        for attr in ("_evaluated", "_scores"):
-            delattr(self, attr)
+        del self._evaluator
 
         if self.refit:
             self.best_estimator_ = clone(self.estimator).set_params(**self.best_params_)
@@ -698,20 +715,20 @@ class ComponentSearchCV(MetaEstimatorMixin, BaseEstimator):
         if self.verbose:
             print(f"[ComponentSearchCV] generation {generation:3d} ({phase}): "
                   f"best={entry['best']:.4f} mean={entry['mean']:.4f} "
-                  f"evaluations={self.n_evaluations_} cache hits={self.n_cache_hits_}")
+                  f"evaluations={self._evaluator.n_evaluations} "
+                  f"cache hits={self._evaluator.n_cache_hits}")
 
-    def _fit_evolutionary(self, X, y, rng, seed):
+    def _fit_evolutionary(self, X, y, rng, stages):
         n_gen = self.n_generations
-        n_surrogate = int(round(self.surrogate_generations * n_gen))
+        levels = self._levels(n_gen, stages)
         n_param_only = int(round(self.parameter_phase * n_gen))
         population = [self._random_chromosome(rng) for _ in range(self.population_size)]
         for g in range(n_gen):
-            surrogate = g < n_surrogate
             parameters_only = g >= n_gen - n_param_only
-            fitness = self._fitness(population, X, y, g, surrogate, seed)
-            self._record(g, "surrogate" if surrogate else "full", parameters_only,
-                         population, fitness)
+            fitness = self._fitness(population, X, y, g, levels[g])
+            self._record(g, levels[g], parameters_only, population, fitness)
             if g == n_gen - 1:
+                self._final_evaluation(X, y, levels[g], n_gen)
                 break
             elites, rest = self._select(population, fitness, rng)
             order = rng.permutation(len(rest))
@@ -723,7 +740,7 @@ class ComponentSearchCV(MetaEstimatorMixin, BaseEstimator):
             rest = [self._mutate(c, rng, next_parameters_only) for c in rest]
             population = elites + rest
 
-    def _fit_exhaustive(self, X, y, seed):
+    def _fit_exhaustive(self, X, y, stages):
         component_genes = [i for i, g in enumerate(self.search_space_) if g.kind == "component"]
         base = self.estimator.get_params(deep=False)
         population = []
@@ -740,8 +757,12 @@ class ComponentSearchCV(MetaEstimatorMixin, BaseEstimator):
                     a = next((i for i, v in enumerate(gene.alleles) if v == value), 0)
                     chrom.append((a, ()))
             population.append(tuple(chrom))
-        fitness = self._fitness(population, X, y, 0, False, seed)
-        self._record(0, "full", False, population, fitness)
+        # With a surrogate, every combination is screened with the (first) one
+        # and the best ``final_evaluation`` ones are checked on the full fitness.
+        level = stages[0][0] if stages and self.surrogate is not None else FULL
+        fitness = self._fitness(population, X, y, 0, level)
+        self._record(0, level, False, population, fitness)
+        self._final_evaluation(X, y, level, 1)
 
     # ------------------------------------------------------------------
     # Delegation to the best estimator
