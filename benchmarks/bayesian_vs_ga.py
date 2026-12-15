@@ -56,6 +56,8 @@ CONFIGS = {
     "ga_10x10": (ComponentSearchCV, dict(population_size=10, n_generations=10)),
     "bo_rf_90": (BayesianComponentSearchCV, dict(n_iter=90, n_initial_points=10)),
     "bo_rf_45": (BayesianComponentSearchCV, dict(n_iter=45, n_initial_points=10)),
+    "bo_eips_90": (BayesianComponentSearchCV, dict(n_iter=90, n_initial_points=10,
+                                                   acquisition="ei_per_second")),
     "bo_gp_90": (BayesianComponentSearchCV, dict(n_iter=90, n_initial_points=10,
                                                  model="gaussian_process")),
     "bo_rf_90_cv3": (BayesianComponentSearchCV, dict(
