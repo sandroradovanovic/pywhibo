@@ -230,11 +230,28 @@ registered; any callable ``f(u, v) -> float`` works too (computed through
    with a transparent per-feature weight and a fast weighted L1 / squared L2
    computation. The I2-distance also handles negative correlations, which
    the original I-distance turns into *larger* weights (:math:`1 - r > 1`).
-   *Drawbacks*: the result depends on the column order, so the most
-   important feature must come first; the first feature always counts fully.
-   On iris, the default order (sepal features first) gives 5-NN accuracy
-   0.83 (I) and 0.90 (I2) against 0.93 and 0.94 with the petal features
-   first.
+   *Drawbacks*: the distance depends on the order in which the features
+   enter, and the first feature always counts fully.
+
+   **Order of the features.** The I-distance depends on the order in which the
+   features enter. Jeremić and co-authors fix it from the data: compute every
+   object's distance to a referent object (the minimum of every feature), correlate
+   each feature with these distances, reorder the features by decreasing absolute
+   correlation and compute the I-distance again. This is the default,
+   ``ivanovic_order="correlation"``. pywhibo starts from the standardized distance
+   without the correlation factors, which does not depend on any order, and
+   repeats the reordering until the order is stable, so the result does not
+   depend on the column order of the data. Because the feature that enters first
+   dominates the distance, and so correlates most with it, the reordering can
+   alternate between orders; it then stops at the first order that repeats.
+   ``ivanovic_order="given"`` keeps the column order, and an array of feature
+   indices (most important first) sets the order from domain knowledge. The order
+   used is stored in ``ivanovic_order_``. The correlation order is unsupervised:
+   it finds the features that drive the distance, not those that predict a
+   target.
+   5-fold cross-validated accuracy of 5-NN with the default order (Euclidean
+   on z-scores in brackets): iris 0.81 (I) and 0.91 (I2) (0.96), wine 0.93
+   and 0.95 (0.95), breast cancer 0.95 and 0.95 (0.97).
 
 ``canberra`` (Lance & Williams, 1966)
    .. math:: d(u, v) = \sum_j \frac{|u_j - v_j|}{|u_j| + |v_j|}
@@ -277,7 +294,7 @@ registered; any callable ``f(u, v) -> float`` works too (computed through
      - correlated features, few features relative to rows
    * - ``ivanovic`` / ``ivanovic_squared``
      - slower
-     - correlated features in a known order of importance
+     - correlated features (indicators); order set by ``ivanovic_order``
    * - ``cosine`` / ``correlation``
      - slower
      - profiles: text, expression data, spectra

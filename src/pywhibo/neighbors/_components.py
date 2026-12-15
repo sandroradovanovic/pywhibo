@@ -130,7 +130,11 @@ for _name, _metric, _aliases, _desc, _src, _ref, _search in _DISTANCES:
                  search=_search)
 
 from ..cluster._components import DISTANCE as _CLUSTER_DISTANCE  # noqa: E402
-from ..cluster._components import IVANOVIC_DISTANCES, ivanovic_coefficients  # noqa: E402,F401
+from ..cluster._components import (  # noqa: E402,F401
+    IVANOVIC_DISTANCES,
+    ivanovic_coefficients,
+    resolve_ivanovic_order,
+)
 
 for _name in IVANOVIC_DISTANCES:
     _info = _CLUSTER_DISTANCE.info(_name)

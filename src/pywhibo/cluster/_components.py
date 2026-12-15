@@ -254,7 +254,7 @@ DISTANCE.add(
 )
 
 
-def ivanovic_coefficients(X, squared=False, tol=1e-10):
+def ivanovic_coefficients(X, squared=False, tol=1e-10, order=None):
     """Per-feature coefficients of the Ivanovic I-distance (or the I2-distance).
 
     The I-distance between objects ``r`` and ``s`` (Ivanovic, 1973) is
@@ -278,9 +278,18 @@ def ivanovic_coefficients(X, squared=False, tol=1e-10):
     (or ``prod / sigma**2``). Constant features get weight 0. A partial
     correlation that is undefined because a feature is (almost) a linear
     combination of the earlier ones is taken as 0.
+
+    ``order`` (a permutation of the feature indices, most important first)
+    sets the order in which the features enter; the default is the column
+    order. The weights are returned in column order either way.
     """
     X = np.asarray(X, dtype=np.float64)
     k = X.shape[1]
+    if order is not None:
+        order = np.asarray(order, dtype=np.intp)
+        weights = np.empty(k)
+        weights[order] = ivanovic_coefficients(X[:, order], squared=squared, tol=tol)
+        return weights
     if len(X) < 2:
         return np.ones(k)
     S = np.atleast_2d(np.cov(X, rowvar=False))
@@ -303,6 +312,77 @@ def ivanovic_coefficients(X, squared=False, tol=1e-10):
     return np.where(constant, 0.0, factor / scale)
 
 
+def ivanovic_order(X, squared=False, max_iter=20):
+    """Order the features by their correlation with the I-distance (Jeremic).
+
+    The I-distance depends on the order in which the features enter. Following
+    Jeremic and co-authors, every object's distance to a referent object (the
+    minimum of every feature, the "worst" object of a ranking) is computed, each
+    feature is correlated with these distances, the features are reordered by
+    decreasing absolute Pearson correlation, and the I-distance is computed
+    again in the new order. The step is repeated until the order no longer
+    changes.
+
+    The first pass uses the standardized distance without the correlation
+    factors, which does not depend on any order, so the result does not depend
+    on the column order of ``X``. The iteration can cycle between orders (the
+    feature that enters first dominates the distance and so correlates most
+    with it); it then stops at the first order that repeats. Returns the
+    order, most important feature first.
+    """
+    X = np.asarray(X, dtype=np.float64)
+    k = X.shape[1]
+    if len(X) < 3 or k < 2:
+        return np.arange(k)
+    diff = X - X.min(axis=0)
+    if squared:
+        diff = diff**2
+    centred = X - X.mean(axis=0)
+    norms = np.sqrt((centred**2).sum(axis=0))
+
+    def by_correlation(D, previous):
+        Dc = D - D.mean()
+        denom = norms * np.sqrt(Dc @ Dc)
+        corr = np.zeros(k)
+        np.divide(centred.T @ Dc, denom, out=corr, where=denom > 0)
+        rank = np.empty(k, dtype=np.intp)
+        rank[previous] = np.arange(k)  # ties keep the previous order
+        return np.lexsort((rank, -np.round(np.abs(corr), 12)))
+
+    var = X.var(axis=0, ddof=1)
+    scale = np.where(var > 0, var if squared else np.sqrt(np.where(var > 0, var, 1.0)), np.inf)
+    order = by_correlation(diff @ (1.0 / scale), np.arange(k))
+    seen = {tuple(order)}
+    for _ in range(max_iter):
+        w = ivanovic_coefficients(X, squared=squared, order=order)
+        new = by_correlation(diff @ w, order)
+        if np.array_equal(new, order):
+            break
+        order = new
+        if tuple(order) in seen:
+            break
+        seen.add(tuple(order))
+    return order
+
+
+def resolve_ivanovic_order(X, squared, ivanovic_order_param):
+    """Feature order of an I-distance from the ``ivanovic_order`` parameter."""
+    k = X.shape[1]
+    if isinstance(ivanovic_order_param, str):
+        if ivanovic_order_param == "correlation":
+            return ivanovic_order(X, squared=squared)
+        if ivanovic_order_param == "given":
+            return np.arange(k)
+        raise ValueError("ivanovic_order must be 'correlation', 'given' or a permutation of "
+                         "the feature indices.")
+    order = np.asarray(ivanovic_order_param)
+    if order.ndim != 1 or order.dtype.kind not in "iu" or not np.array_equal(
+            np.sort(order), np.arange(k)):
+        raise ValueError(f"ivanovic_order must be a permutation of range({k}) (the feature "
+                         "indices, most important first), 'correlation' or 'given'.")
+    return order.astype(np.intp)
+
+
 class IvanovicMetric(ScipyMetric):
     """Ivanovic I-distance or Jeremic's I2-distance, fitted on the training data.
 
@@ -311,14 +391,18 @@ class IvanovicMetric(ScipyMetric):
     ``sum_i w_i (x_i - c_i)**2``.
     """
 
-    def __init__(self, coefficients, squared=False):
+    def __init__(self, coefficients, squared=False, order=None):
         self.coefficients = np.asarray(coefficients, dtype=np.float64)
         self.squared = bool(squared)
+        self.order = None if order is None else np.asarray(order, dtype=np.intp)
         super().__init__("sqeuclidean" if squared else "cityblock", w=self.coefficients)
 
     @classmethod
-    def fit(cls, X, squared=False):
-        return cls(ivanovic_coefficients(X, squared=squared), squared=squared)
+    def fit(cls, X, squared=False, order="correlation"):
+        """Fit on ``X``; ``order`` as the ``ivanovic_order`` estimator parameter."""
+        order = resolve_ivanovic_order(X, squared, order)
+        return cls(ivanovic_coefficients(X, squared=squared, order=order), squared=squared,
+                   order=order)
 
     def __repr__(self):
         return f"IvanovicMetric(squared={self.squared})"
@@ -334,7 +418,8 @@ DISTANCE.add(
     description="Ivanovic I-distance: standardized absolute differences, each feature weighted "
                 "by prod (1 - r) of its partial correlations with the features before it, so "
                 "information already carried by earlier features is not counted twice. "
-                "Features enter in column order (most important first).",
+                "Features enter in the order of ivanovic_order (by default ordered by their "
+                "correlation with the I-distance, as in Jeremic et al.).",
     source="Ivanovic (1973)", reference=_IVANOVIC,
 )
 DISTANCE.add(

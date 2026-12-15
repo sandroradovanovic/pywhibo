@@ -7,7 +7,12 @@ from sklearn.datasets import load_iris, make_blobs
 from sklearn.metrics import adjusted_rand_score
 
 from pywhibo import WhiBoClustering, WhiBoKNNClassifier, WhiBoKNNRegressor
-from pywhibo.cluster._components import DISTANCE, IvanovicMetric, ivanovic_coefficients
+from pywhibo.cluster._components import (
+    DISTANCE,
+    IvanovicMetric,
+    ivanovic_coefficients,
+    ivanovic_order,
+)
 from pywhibo.neighbors._components import DISTANCE as KNN_DISTANCE
 
 
@@ -45,7 +50,7 @@ def correlated():
 
 @pytest.mark.parametrize("squared", [False, True])
 def test_matches_textbook_formula(correlated, squared):
-    metric = IvanovicMetric.fit(correlated, squared=squared)
+    metric = IvanovicMetric.fit(correlated, squared=squared, order="given")
     for r, s in [(0, 1), (5, 17), (42, 199)]:
         expected = _textbook_distance(correlated, r, s, squared)
         got = metric.pairwise(correlated[[r]], correlated[[s]])[0, 0]
@@ -122,7 +127,8 @@ def test_clustering(distance):
 def test_clustering_i2_equals_kmeans_on_rescaled_data():
     X, _ = make_blobs(n_samples=200, centers=3, n_features=3, random_state=1)
     w = ivanovic_coefficients(X, squared=True)
-    a = WhiBoClustering(n_clusters=3, distance="ivanovic_squared", random_state=0).fit(X)
+    a = WhiBoClustering(n_clusters=3, distance="ivanovic_squared", ivanovic_order="given",
+                        random_state=0).fit(X)
     b = WhiBoClustering(n_clusters=3, distance="squared_euclidean", random_state=0).fit(
         X * np.sqrt(w))
     np.testing.assert_array_equal(a.labels_, b.labels_)
@@ -139,7 +145,7 @@ def test_clustering_with_ward_merge_and_division():
 def test_knn_classifier(distance):
     X, y = load_iris(return_X_y=True)
     X = X[:, ::-1]  # most informative (petal) features first: the order matters
-    model = WhiBoKNNClassifier(n_neighbors=5, distance=distance).fit(X, y)
+    model = WhiBoKNNClassifier(n_neighbors=5, distance=distance, ivanovic_order="given").fit(X, y)
     assert model.score(X, y) > 0.9
     # the neighbours are the nearest under the weighted distance
     w = ivanovic_coefficients(X, squared=distance == "ivanovic_squared")
@@ -164,3 +170,73 @@ def test_registered_in_both_families():
         assert registry.canonical("i2_distance") == "ivanovic_squared"
         info = registry.info("ivanovic_squared")
         assert "Jeremic" in info.reference and "Ivanovic" in info.reference
+
+
+# ---------------------------------------------------------------------------
+# Order of the features (Jeremic: by correlation with the I-distance)
+# ---------------------------------------------------------------------------
+
+
+def test_explicit_order_equals_permuted_columns(correlated):
+    order = [2, 0, 3, 1]
+    for squared in (False, True):
+        w = ivanovic_coefficients(correlated, squared=squared, order=order)
+        w_perm = ivanovic_coefficients(correlated[:, order], squared=squared)
+        np.testing.assert_allclose(w[order], w_perm)
+
+
+@pytest.mark.parametrize("squared", [False, True])
+def test_correlation_order_is_stable_or_a_cycle(correlated, squared):
+    order = ivanovic_order(correlated, squared=squared)
+    assert sorted(order) == list(range(4))
+    diff = correlated - correlated.min(axis=0)
+    if squared:
+        diff = diff**2
+
+    def step(o):
+        D = diff @ ivanovic_coefficients(correlated, squared=squared, order=o)
+        corr = np.abs([np.corrcoef(correlated[:, j], D)[0, 1] for j in range(4)])
+        return tuple(np.argsort(-corr, kind="stable"))
+
+    # Reordering again either keeps the order or returns to it within a cycle.
+    seen, current = [], tuple(order)
+    for _ in range(25):
+        current = step(np.asarray(current))
+        if current == tuple(order):
+            break
+        assert current not in seen
+        seen.append(current)
+    assert current == tuple(order)
+
+
+@pytest.mark.parametrize("squared", [False, True])
+def test_correlation_order_does_not_depend_on_column_order(correlated, squared):
+    perm = [3, 1, 0, 2]
+    a = IvanovicMetric.fit(correlated, squared=squared)
+    b = IvanovicMetric.fit(correlated[:, perm], squared=squared)
+    np.testing.assert_allclose(a.coefficients[perm], b.coefficients)
+    np.testing.assert_array_equal(np.asarray(perm)[b.order], a.order)
+
+
+@pytest.mark.parametrize("distance", ["ivanovic", "ivanovic_squared"])
+def test_iris_correlation_order_ignores_column_order(distance):
+    X, y = load_iris(return_X_y=True)
+    model = WhiBoKNNClassifier(n_neighbors=5, distance=distance).fit(X, y)
+    flipped = WhiBoKNNClassifier(n_neighbors=5, distance=distance).fit(X[:, ::-1], y)
+    np.testing.assert_array_equal(3 - flipped.ivanovic_order_, model.ivanovic_order_)
+    np.testing.assert_array_equal(flipped.predict(X[:, ::-1]), model.predict(X))
+
+
+def test_ivanovic_order_parameter():
+    X, _ = make_blobs(n_samples=100, centers=2, n_features=3, random_state=0)
+    model = WhiBoClustering(n_clusters=2, distance="ivanovic", ivanovic_order=[2, 0, 1],
+                            random_state=0).fit(X)
+    np.testing.assert_array_equal(model.ivanovic_order_, [2, 0, 1])
+    model = WhiBoClustering(n_clusters=2, distance="ivanovic", ivanovic_order="given",
+                            random_state=0).fit(X)
+    np.testing.assert_array_equal(model.ivanovic_order_, [0, 1, 2])
+    for bad in ([0, 0, 1], [0, 1], "importance", [0.0, 1.0, 2.0]):
+        with pytest.raises(ValueError, match="ivanovic_order"):
+            WhiBoClustering(n_clusters=2, distance="ivanovic", ivanovic_order=bad).fit(X)
+        with pytest.raises(ValueError, match="ivanovic_order"):
+            WhiBoKNNRegressor(distance="ivanovic", ivanovic_order=bad).fit(X, X[:, 0])

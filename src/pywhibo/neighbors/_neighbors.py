@@ -22,6 +22,7 @@ from ._components import (
     Space,
     ivanovic_coefficients,
     needs_bandwidth,
+    resolve_ivanovic_order,
 )
 
 NEIGHBORS_PRESETS = {
@@ -91,7 +92,9 @@ class _BaseWhiBoKNN(BaseEstimator):
             cov = np.cov(Z, rowvar=False) if len(Z) > 1 else np.eye(Z.shape[1])
             VI = np.linalg.pinv(np.atleast_2d(cov))
         elif isinstance(metric, str) and metric in IVANOVIC_DISTANCES:
-            w = ivanovic_coefficients(Z, squared=IVANOVIC_DISTANCES[metric])
+            squared = IVANOVIC_DISTANCES[metric]
+            self.ivanovic_order_ = resolve_ivanovic_order(Z, squared, self.ivanovic_order)
+            w = ivanovic_coefficients(Z, squared=squared, order=self.ivanovic_order_)
         self._space = Space(metric, p=float(self.p), VI=VI, w=w)
         return Z, rng
 
@@ -219,9 +222,16 @@ class WhiBoKNNClassifier(ClassifierMixin, _BaseWhiBoKNN):
         I-distance), ``"ivanovic_squared"`` (Jeremic's I2-distance) or a
         callable. The I-distances weight the features by standard deviations
         and partial correlations of the (normalized, feature-weighted)
-        training data, in column order: put the most important feature first.
+        training data, in the order set by ``ivanovic_order``.
     p : float, default=2
         Order of the ``"minkowski"`` distance.
+    ivanovic_order : {"correlation", "given"} or array-like, default="correlation"
+        Order in which the features enter the ``"ivanovic"`` and
+        ``"ivanovic_squared"`` distances. ``"correlation"`` orders them by
+        decreasing absolute correlation with the I-distance, repeated until
+        the order is stable (Jeremic et al.); ``"given"`` keeps the column
+        order; an array gives the feature indices, most important first. The
+        order used is stored in ``ivanovic_order_``.
     vote_weighting : str or callable, default="uniform"
         Sub-problem *Weight votes*: ``"uniform"``, ``"inverse_distance"``,
         ``"inverse_squared"``, kernels (``"gaussian"``, ``"epanechnikov"``,
@@ -270,6 +280,7 @@ class WhiBoKNNClassifier(ClassifierMixin, _BaseWhiBoKNN):
         normalization="none",
         distance="euclidean",
         p=2,
+        ivanovic_order="correlation",
         vote_weighting="uniform",
         prototype_selection=None,
         editing_neighbors=3,
@@ -284,6 +295,7 @@ class WhiBoKNNClassifier(ClassifierMixin, _BaseWhiBoKNN):
         self.normalization = normalization
         self.distance = distance
         self.p = p
+        self.ivanovic_order = ivanovic_order
         self.vote_weighting = vote_weighting
         self.prototype_selection = prototype_selection
         self.editing_neighbors = editing_neighbors
@@ -378,6 +390,7 @@ class WhiBoKNNRegressor(RegressorMixin, _BaseWhiBoKNN):
         normalization="none",
         distance="euclidean",
         p=2,
+        ivanovic_order="correlation",
         vote_weighting="uniform",
         feature_weighting=None,
         random_state=None,
@@ -388,6 +401,7 @@ class WhiBoKNNRegressor(RegressorMixin, _BaseWhiBoKNN):
         self.normalization = normalization
         self.distance = distance
         self.p = p
+        self.ivanovic_order = ivanovic_order
         self.vote_weighting = vote_weighting
         self.feature_weighting = feature_weighting
         self.random_state = random_state

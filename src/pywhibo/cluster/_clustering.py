@@ -159,8 +159,8 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         I2-distance), or a callable ``f(u, v)``. The two Bregman divergences
         are not symmetric: they are computed from the object to the
         representative. The I-distances weight the features by standard
-        deviations and partial correlations of the training data, in column
-        order: put the most important feature first.
+        deviations and partial correlations of the training data, in the
+        order set by ``ivanovic_order``.
     update : str or callable, default="mean"
         Sub-problem *Update representatives*: ``"mean"``, ``"median"``,
         ``"medoid"``, ``"trimmed_mean"``, ``"geometric_mean"``,
@@ -243,6 +243,13 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         Batch size of the ``"minibatch"`` update.
     minkowski_p : float, default=2.0
         Order ``p`` of the ``"minkowski"`` distance.
+    ivanovic_order : {"correlation", "given"} or array-like, default="correlation"
+        Order in which the features enter the ``"ivanovic"`` and
+        ``"ivanovic_squared"`` distances. ``"correlation"`` orders them by
+        decreasing absolute correlation with the I-distance, repeated until
+        the order is stable (Jeremic et al.); ``"given"`` keeps the column
+        order; an array gives the feature indices, most important first. The
+        order used is stored in ``ivanovic_order_``.
     gmeans_alpha : float, default=1e-4
         Significance level of the ``"gmeans"`` split decision.
     split_alpha : float, default=None
@@ -359,6 +366,7 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         trim_fraction=0.05,
         batch_size=1024,
         minkowski_p=2.0,
+        ivanovic_order="correlation",
         gmeans_alpha=1e-4,
         split_alpha=None,
         temperature=None,
@@ -392,6 +400,7 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         self.trim_fraction = trim_fraction
         self.batch_size = batch_size
         self.minkowski_p = minkowski_p
+        self.ivanovic_order = ivanovic_order
         self.gmeans_alpha = gmeans_alpha
         self.split_alpha = split_alpha
         self.temperature = temperature
@@ -633,7 +642,10 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
                 VI = np.eye(Xnum.shape[1])
             metric = ScipyMetric("mahalanobis", VI=VI)
         elif isinstance(metric, str) and metric in IVANOVIC_DISTANCES:
-            metric = IvanovicMetric.fit(Xnum, squared=IVANOVIC_DISTANCES[metric])
+            metric = IvanovicMetric.fit(Xnum, squared=IVANOVIC_DISTANCES[metric],
+                                        order=self.ivanovic_order)
+            numeric = np.flatnonzero(~cat)
+            self.ivanovic_order_ = numeric[metric.order]
         elif isinstance(metric, str) and metric == "jensenshannon" and np.any(Xnum < 0):
             raise ValueError(
                 "The 'jensen_shannon' distance needs non-negative data; use a normalization "

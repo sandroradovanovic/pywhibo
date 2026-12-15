@@ -277,8 +277,8 @@ initialization (k-means++, KKZ, DIANA), medoids and several evaluations.
      - Ivanović I-distance:
        :math:`\sum_i \frac{\lvert u_i - v_i\rvert}{\sigma_i}
        \prod_{j<i} (1 - r_{ji \cdot 12 \ldots j-1})`
-     - Correlated indicators in a known order of importance (composite
-       indices, rankings); with the median update
+     - Correlated indicators (composite indices, rankings); with the
+       median update
    * - ``"ivanovic_squared"``
      - Jeremić's I2-distance:
        :math:`\sum_i \frac{(u_i - v_i)^2}{\sigma_i^2}
@@ -309,7 +309,7 @@ standardized difference in feature :math:`i` is multiplied by
 :math:`r_{ji \cdot 12 \ldots j-1}` is the partial correlation of features
 :math:`j` and :math:`i` given features :math:`1, \ldots, j-1`. A feature that
 the earlier ones already explain adds little, and the first feature always
-counts fully, so **put the most important feature first**. With a negative
+counts fully (see the order below). With a negative
 partial correlation the factor :math:`1 - r` exceeds one and the feature is
 *inflated*; the I2-distance (Jeremić, Bulajić, Martić & Radojičić, 2011)
 squares both the differences and the correlations,
@@ -323,6 +323,23 @@ Both are invariant to rescaling single features, so linear normalizations do
 not change them. Constant features get weight zero, and a feature that is an
 exact linear combination of earlier features gets weight zero under the
 I2-distance.
+
+**Order of the features.** The I-distance depends on the order in which the
+features enter. Jeremić and co-authors fix it from the data: compute every
+object's distance to a referent object (the minimum of every feature), correlate
+each feature with these distances, reorder the features by decreasing absolute
+correlation and compute the I-distance again. This is the default,
+``ivanovic_order="correlation"``. pywhibo starts from the standardized distance
+without the correlation factors, which does not depend on any order, and
+repeats the reordering until the order is stable, so the result does not
+depend on the column order of the data. Because the feature that enters first
+dominates the distance, and so correlates most with it, the reordering can
+alternate between orders; it then stops at the first order that repeats.
+``ivanovic_order="given"`` keeps the column order, and an array of feature
+indices (most important first) sets the order from domain knowledge. The order
+used is stored in ``ivanovic_order_``. The correlation order is unsupervised:
+it finds the features that drive the distance, not those that predict a
+target.
 
 .. figure:: ../_static/figures/clustering/distances.png
    :alt: Regions of three fixed representatives under five distances; the
