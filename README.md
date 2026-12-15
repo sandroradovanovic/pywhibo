@@ -1,10 +1,16 @@
 # pywhibo
 
+[![PyPI](https://img.shields.io/pypi/v/pywhibo.svg)](https://pypi.org/project/pywhibo/)
+[![Python](https://img.shields.io/pypi/pyversions/pywhibo.svg)](https://pypi.org/project/pywhibo/)
+[![Tests](https://github.com/sandroradovanovic/pywhibo/actions/workflows/tests.yml/badge.svg)](https://github.com/sandroradovanovic/pywhibo/actions/workflows/tests.yml)
+[![Documentation](https://readthedocs.org/projects/pywhibo/badge/?version=latest)](https://pywhibo.readthedocs.io)
+[![License: GPL v3+](https://img.shields.io/badge/license-GPLv3%2B-blue.svg)](https://github.com/sandroradovanovic/pywhibo/blob/main/LICENSE)
+
 White-box, component-based machine learning for scikit-learn: a Python port and
 extension of the [WhiBo](https://whibo.fon.bg.ac.rs) framework (Faculty of
 Organizational Sciences, University of Belgrade).
 
-Author: Sandro Radovanović · [Documentation](https://pywhibo.readthedocs.io) · [Source](https://github.com/sandroradovanovic/pywhibo)
+Author: Sandro Radovanović · [Documentation](https://pywhibo.readthedocs.io) · [Source](https://github.com/sandroradovanovic/pywhibo) · [Changelog](https://github.com/sandroradovanovic/pywhibo/blob/main/CHANGELOG.md) · [Contributing](https://github.com/sandroradovanovic/pywhibo/blob/main/CONTRIBUTING.md)
 
 In WhiBo an algorithm is not a black box but an assembly of *reusable components*, one
 per sub-problem. Classic algorithms (ID3, C4.5, CART, CHAID, k-means, X-means, CN2,
@@ -30,10 +36,15 @@ On top of the families:
   5x2cv F test, win/draw/loss points and rules that explain which components work.
 
 ```bash
-pip install -e .            # from this folder
-pip install -e ".[fast]"    # optional: numba-compiled, multi-threaded tree and clustering kernels
-pip install -e ".[test]"    # with pytest and pandas for the tests
-pip install -e ".[docs]"    # Sphinx documentation (docs/, examples/)
+pip install pywhibo             # from PyPI
+pip install "pywhibo[fast]"     # optional: numba-compiled, multi-threaded tree and clustering kernels
+```
+
+For development, clone the repository and install it in editable mode with the test and
+documentation dependencies (see [CONTRIBUTING.md](https://github.com/sandroradovanovic/pywhibo/blob/main/CONTRIBUTING.md)):
+
+```bash
+pip install -e ".[test,docs]"
 ```
 
 Runnable examples are in [examples/](examples/); the Sphinx documentation is in

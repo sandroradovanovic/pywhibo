@@ -1,7 +1,8 @@
 # Publish pywhibo to PyPI with trusted publishing (no API token stored anywhere).
 #
 # Release procedure:
-#   1. Bump `version` in pyproject.toml (and __version__ in src/pywhibo/__init__.py), commit, push.
+#   1. Move the [Unreleased] entries of CHANGELOG.md under the new version, bump `version` in
+#      pyproject.toml (and __version__ in src/pywhibo/__init__.py, CITATION.cff), commit, push.
 #   2. On GitHub: Releases -> Draft a new release -> tag `v<version>` (e.g. v0.2.0) -> Publish.
 #   3. This workflow tests, builds and uploads the release to PyPI.
 #

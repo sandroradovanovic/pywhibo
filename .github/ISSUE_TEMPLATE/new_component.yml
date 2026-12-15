@@ -1,0 +1,36 @@
+name: New component or feature
+description: Propose a component for a sub-problem, or another feature.
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: family
+    attributes:
+      label: Family
+      options:
+        - Decision trees
+        - Clustering
+        - Rule induction
+        - Ensembles
+        - Nearest neighbours
+        - Bayesian network classifiers
+        - Component search / experiments
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: subproblem
+    attributes:
+      label: Sub-problem
+      description: e.g. split evaluation, pruning, distance, initialization, vote weighting.
+  - type: textarea
+    id: description
+    attributes:
+      label: What should it do?
+      description: The idea, and when it helps compared with the existing components.
+    validations:
+      required: true
+  - type: textarea
+    id: reference
+    attributes:
+      label: Reference
+      description: The paper, book or algorithm it comes from (with DOI or link if possible).

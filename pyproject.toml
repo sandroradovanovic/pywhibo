@@ -36,6 +36,7 @@ Homepage = "https://github.com/sandroradovanovic/pywhibo"
 Documentation = "https://pywhibo.readthedocs.io"
 Source = "https://github.com/sandroradovanovic/pywhibo"
 Issues = "https://github.com/sandroradovanovic/pywhibo/issues"
+Changelog = "https://github.com/sandroradovanovic/pywhibo/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 fast = ["numba>=0.58"]
