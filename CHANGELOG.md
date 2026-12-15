@@ -11,6 +11,8 @@ listed under **Changed**.
 
 ### Added
 
+- Miloš Jovanović as an author (package metadata, `CITATION.cff`, README and documentation).
+
 - `CHANGELOG.md`, contributing guidelines, issue and pull request templates, and a test
   workflow that runs on every push and pull request.
 
