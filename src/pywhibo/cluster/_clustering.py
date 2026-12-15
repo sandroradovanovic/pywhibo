@@ -35,7 +35,9 @@ from ._components import (
     SOFT_ASSIGNMENTS,
     SPLIT_DECISION,
     UPDATE,
+    IVANOVIC_DISTANCES,
     BregmanMetric,
+    IvanovicMetric,
     MixedMetric,
     MixedUpdate,
     ScipyMetric,
@@ -152,9 +154,13 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         ``"minkowski"`` (with ``minkowski_p``), ``"mahalanobis"`` (inverse
         covariance of the training data), ``"jensen_shannon"`` (non-negative
         data), ``"kl_divergence"`` (generalized I-divergence, non-negative
-        data), ``"itakura_saito"`` (strictly positive data), or a callable
-        ``f(u, v)``. The two Bregman divergences are not symmetric: they are
-        computed from the object to the representative.
+        data), ``"itakura_saito"`` (strictly positive data), ``"ivanovic"``
+        (Ivanovic I-distance), ``"ivanovic_squared"`` (Jeremic's
+        I2-distance), or a callable ``f(u, v)``. The two Bregman divergences
+        are not symmetric: they are computed from the object to the
+        representative. The I-distances weight the features by standard
+        deviations and partial correlations of the training data, in column
+        order: put the most important feature first.
     update : str or callable, default="mean"
         Sub-problem *Update representatives*: ``"mean"``, ``"median"``,
         ``"medoid"``, ``"trimmed_mean"``, ``"geometric_mean"``,
@@ -626,6 +632,8 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
             else:
                 VI = np.eye(Xnum.shape[1])
             metric = ScipyMetric("mahalanobis", VI=VI)
+        elif isinstance(metric, str) and metric in IVANOVIC_DISTANCES:
+            metric = IvanovicMetric.fit(Xnum, squared=IVANOVIC_DISTANCES[metric])
         elif isinstance(metric, str) and metric == "jensenshannon" and np.any(Xnum < 0):
             raise ValueError(
                 "The 'jensen_shannon' distance needs non-negative data; use a normalization "
@@ -864,7 +872,9 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
             if kind == "ward":  # increase of the within-cluster sum of squares
                 sizes = np.bincount(labels[labels >= 0], minlength=len(centers)).astype(float)
                 pair = np.add.outer(sizes, sizes)
-                squared = C if isinstance(metric, str) and metric == "sqeuclidean" else C**2
+                already = (isinstance(metric, str) and metric == "sqeuclidean") or getattr(
+                    metric, "squared", False)
+                squared = C if already else C**2
                 C = np.outer(sizes, sizes) / np.where(pair > 0, pair, 1.0) * squared
             np.fill_diagonal(C, np.inf)
             a, b = sorted(np.unravel_index(int(np.argmin(C)), C.shape))

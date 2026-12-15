@@ -223,6 +223,8 @@ def test_catalogued():
     WhiBoKNNClassifier(prototype_generation="cluster_centres", random_state=0),
     WhiBoKNNRegressor(),
     WhiBoKNNRegressor(neighbourhood="adaptive", vote_weighting="dudani"),
+    WhiBoKNNClassifier(distance="ivanovic", vote_weighting="inverse_distance"),
+    WhiBoKNNRegressor(distance="ivanovic_squared", normalization="z"),
 ])
 def test_sklearn_compatible(estimator, check):
     check(estimator)

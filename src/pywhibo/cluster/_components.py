@@ -254,6 +254,102 @@ DISTANCE.add(
 )
 
 
+def ivanovic_coefficients(X, squared=False, tol=1e-10):
+    """Per-feature coefficients of the Ivanovic I-distance (or the I2-distance).
+
+    The I-distance between objects ``r`` and ``s`` (Ivanovic, 1973) is
+
+    ``D(r, s) = sum_i |d_i| / sigma_i * prod_{j<i} (1 - r_{ji.12...j-1})``
+
+    and the I2-distance (Jeremic et al., 2011) is
+
+    ``D2(r, s) = sum_i d_i**2 / sigma_i**2 * prod_{j<i} (1 - r_{ji.12...j-1}**2)``
+
+    with ``d_i = x_ir - x_is``, ``sigma_i`` the standard deviation of feature
+    ``i`` and ``r_{ji.12...j-1}`` the partial correlation of features ``j`` and
+    ``i`` given the features ``1, ..., j-1``. Features enter in column order:
+    the first feature counts fully, every later one only with the share of its
+    information that the earlier features do not already carry. Put the most
+    important feature first.
+
+    Since the weights depend only on the training data, the I-distance is a
+    weighted city-block distance and the I2-distance a weighted squared
+    Euclidean distance; this function returns the weights, ``prod / sigma``
+    (or ``prod / sigma**2``). Constant features get weight 0. A partial
+    correlation that is undefined because a feature is (almost) a linear
+    combination of the earlier ones is taken as 0.
+    """
+    X = np.asarray(X, dtype=np.float64)
+    k = X.shape[1]
+    if len(X) < 2:
+        return np.ones(k)
+    S = np.atleast_2d(np.cov(X, rowvar=False))
+    var = np.diag(S).copy()
+    constant = ~(var > 0)
+    factor = np.ones(k)
+    for j in range(k - 1):
+        if constant[j] or S[j, j] <= tol * var[j]:
+            continue  # no information left in feature j: no partial correlations
+        rest = np.arange(j + 1, k)
+        rii = np.diag(S)[rest]
+        ok = (rii > tol * var[rest]) & ~constant[rest]
+        r = np.zeros(rest.size)
+        r[ok] = S[j, rest[ok]] / np.sqrt(S[j, j] * rii[ok])
+        r = np.clip(r, -1.0, 1.0)
+        factor[rest] *= (1.0 - r**2) if squared else (1.0 - r)
+        # Condition on feature j: Schur complement of the residual covariance.
+        S = S - np.outer(S[:, j], S[j, :]) / S[j, j]
+    scale = np.where(constant, 1.0, var if squared else np.sqrt(np.where(constant, 1.0, var)))
+    return np.where(constant, 0.0, factor / scale)
+
+
+class IvanovicMetric(ScipyMetric):
+    """Ivanovic I-distance or Jeremic's I2-distance, fitted on the training data.
+
+    ``coefficients`` are the per-feature weights of :func:`ivanovic_coefficients`;
+    the I-distance is ``sum_i w_i |x_i - c_i|`` and the I2-distance
+    ``sum_i w_i (x_i - c_i)**2``.
+    """
+
+    def __init__(self, coefficients, squared=False):
+        self.coefficients = np.asarray(coefficients, dtype=np.float64)
+        self.squared = bool(squared)
+        super().__init__("sqeuclidean" if squared else "cityblock", w=self.coefficients)
+
+    @classmethod
+    def fit(cls, X, squared=False):
+        return cls(ivanovic_coefficients(X, squared=squared), squared=squared)
+
+    def __repr__(self):
+        return f"IvanovicMetric(squared={self.squared})"
+
+
+_IVANOVIC = ("Ivanovic (1973), A method of establishing a list of development indicators, "
+             "UNESCO, Paris; Ivanovic (1977), Classification theory, Institute for Industrial "
+             "Economics, Belgrade.")
+_JEREMIC = ("Jeremic, Bulajic, Martic & Radojicic (2011), A fresh approach to evaluating the "
+            "academic ranking of world universities, Scientometrics 87(3):587-596.")
+DISTANCE.add(
+    "ivanovic", "ivanovic", ("i_distance", "idistance"),
+    description="Ivanovic I-distance: standardized absolute differences, each feature weighted "
+                "by prod (1 - r) of its partial correlations with the features before it, so "
+                "information already carried by earlier features is not counted twice. "
+                "Features enter in column order (most important first).",
+    source="Ivanovic (1973)", reference=_IVANOVIC,
+)
+DISTANCE.add(
+    "ivanovic_squared", "ivanovic_squared", ("i2_distance", "i2distance", "squared_i_distance"),
+    description="Jeremic's I2-distance: squared standardized differences weighted by "
+                "prod (1 - r**2) of the partial correlations, which also handles negative "
+                "correlations (they reduce the weight instead of increasing it). A weighted "
+                "squared Euclidean distance, so the mean update stays optimal.",
+    source="Jeremic et al. (2011)", reference=_JEREMIC + " " + _IVANOVIC,
+)
+
+#: Distances whose parameters are estimated from the training data.
+IVANOVIC_DISTANCES = {"ivanovic": False, "ivanovic_squared": True}
+
+
 def resolve_metric(distance):
     """SciPy metric name (or the callable) for a distance component."""
     if callable(distance):

@@ -42,6 +42,8 @@ ESTIMATORS = [
                     assignment="entropy", evaluation="simplified_silhouette", n_init=2),
     WhiBoClustering(n_clusters=2, max_clusters=5, initialization="var_part",
                     split_decision="duda_hart", merge="ward", evaluation="cop"),
+    WhiBoClustering(distance="ivanovic"),
+    WhiBoClustering(distance="ivanovic_squared", normalization="z"),
 ]
 
 if _numba.AVAILABLE:

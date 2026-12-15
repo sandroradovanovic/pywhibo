@@ -273,6 +273,18 @@ initialization (k-means++, KKZ, DIANA), medoids and several evaluations.
      - :math:`\sum_j x_j/c_j - \log(x_j/c_j) - 1`
      - Power spectra and other positive data where relative (scale-free)
        errors matter; strictly positive data
+   * - ``"ivanovic"``
+     - Ivanović I-distance:
+       :math:`\sum_i \frac{\lvert u_i - v_i\rvert}{\sigma_i}
+       \prod_{j<i} (1 - r_{ji \cdot 12 \ldots j-1})`
+     - Correlated indicators in a known order of importance (composite
+       indices, rankings); with the median update
+   * - ``"ivanovic_squared"``
+     - Jeremić's I2-distance:
+       :math:`\sum_i \frac{(u_i - v_i)^2}{\sigma_i^2}
+       \prod_{j<i} (1 - r^2_{ji \cdot 12 \ldots j-1})`
+     - As the I-distance, also with negative correlations; with the mean
+       update
 
 A callable ``f(u, v) -> float`` can be passed as well (it is slower, since it
 is evaluated pair by pair).
@@ -288,6 +300,29 @@ Banerjee et al. Zeros are allowed for the I-divergence (both arguments are
 shifted by :math:`10^{-10}`); the Itakura-Saito divergence needs strictly
 positive values. Data outside the domain raises ``ValueError`` in ``fit``
 and ``predict``; ``normalization="softmax"`` maps any data into (0, 1).
+
+**Ivanović distances.** The I-distance (Ivanović, 1973) was built to rank
+countries on many correlated development indicators without counting the same
+information twice. Features enter one at a time, in column order; the
+standardized difference in feature :math:`i` is multiplied by
+:math:`\prod_{j<i} (1 - r_{ji \cdot 12 \ldots j-1})`, where
+:math:`r_{ji \cdot 12 \ldots j-1}` is the partial correlation of features
+:math:`j` and :math:`i` given features :math:`1, \ldots, j-1`. A feature that
+the earlier ones already explain adds little, and the first feature always
+counts fully, so **put the most important feature first**. With a negative
+partial correlation the factor :math:`1 - r` exceeds one and the feature is
+*inflated*; the I2-distance (Jeremić, Bulajić, Martić & Radojičić, 2011)
+squares both the differences and the correlations,
+:math:`\sum_i d_i^2/\sigma_i^2 \prod_{j<i}(1 - r^2_{ji \cdot 12 \ldots j-1})`,
+so any correlation, positive or negative, reduces the weight. Standard
+deviations and partial correlations are estimated from the (normalized)
+training data and then fixed, so the I-distance is a weighted city-block and
+the I2-distance a weighted squared Euclidean distance: pair the I-distance
+with the ``"median"`` update and the I2-distance with the ``"mean"`` update.
+Both are invariant to rescaling single features, so linear normalizations do
+not change them. Constant features get weight zero, and a feature that is an
+exact linear combination of earlier features gets weight zero under the
+I2-distance.
 
 .. figure:: ../_static/figures/clustering/distances.png
    :alt: Regions of three fixed representatives under five distances; the
@@ -309,7 +344,9 @@ sum of distances: the mean minimises squared Euclidean distances, the
 coordinate-wise median the Manhattan distances, the geometric median the
 Euclidean distances, ``lp_center`` the Minkowski distance with the same
 :math:`p`, the mean also every Bregman divergence (``kl_divergence``,
-``itakura_saito``), and the medoid any distance among the members. Pairing a
+``itakura_saito``) and the I2-distance (``ivanovic_squared``), the median
+also the I-distance (``ivanovic``), and the medoid any distance among the
+members. Pairing a
 distance with a mismatched update (for example cosine with the mean) still
 works, but the refinement no longer decreases one well-defined objective, so
 it may need more iterations or oscillate until ``max_iter``.
@@ -1512,6 +1549,13 @@ References
 * Hubert, L. J., Levin, J. R. (1976). A general statistical framework for
   assessing categorical clustering in free recall. *Psychological Bulletin*
   83(6):1072-1080.
+* Ivanović, B. (1973). *A method of establishing a list of development
+  indicators*. UNESCO, Paris.
+* Ivanović, B. (1977). *Classification theory*. Institute for Industrial
+  Economics, Belgrade.
+* Jeremić, V., Bulajić, M., Martić, M., Radojičić, Z. (2011). A fresh approach
+  to evaluating the academic ranking of world universities. *Scientometrics*
+  87(3):587-596.
 * Katsavounidis, I., Kuo, C.-C. J., Zhang, Z. (1994). A new initialization
   technique for generalized Lloyd iteration. *IEEE Signal Processing Letters*
   1(10).

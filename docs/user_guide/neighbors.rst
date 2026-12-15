@@ -215,6 +215,27 @@ registered; any callable ``f(u, v) -> float`` works too (computed through
    covariance is poorly estimated with few rows or many features; one global
    metric for all classes.
 
+``ivanovic`` (Ivanović, 1973), ``ivanovic_squared`` (Jeremić et al., 2011)
+   .. math:: d_I(u, v) = \sum_i \frac{|u_i - v_i|}{\sigma_i}
+             \prod_{j<i} (1 - r_{ji \cdot 12 \ldots j-1}), \qquad
+             d_{I^2}(u, v) = \sum_i \frac{(u_i - v_i)^2}{\sigma_i^2}
+             \prod_{j<i} (1 - r^2_{ji \cdot 12 \ldots j-1})
+
+   with :math:`\sigma_i` the standard deviation of feature :math:`i` and
+   :math:`r_{ji \cdot 12 \ldots j-1}` the partial correlation of features
+   :math:`j` and :math:`i` given features :math:`1, \ldots, j-1`, all estimated
+   on the training data. Each feature counts only with the part of its
+   information that the features *before it* do not already carry.
+   *Gains*: correlated features are not counted twice, like Mahalanobis, but
+   with a transparent per-feature weight and a fast weighted L1 / squared L2
+   computation. The I2-distance also handles negative correlations, which
+   the original I-distance turns into *larger* weights (:math:`1 - r > 1`).
+   *Drawbacks*: the result depends on the column order, so the most
+   important feature must come first; the first feature always counts fully.
+   On iris, the default order (sepal features first) gives 5-NN accuracy
+   0.83 (I) and 0.90 (I2) against 0.93 and 0.94 with the petal features
+   first.
+
 ``canberra`` (Lance & Williams, 1966)
    .. math:: d(u, v) = \sum_j \frac{|u_j - v_j|}{|u_j| + |v_j|}
 
@@ -254,6 +275,9 @@ registered; any callable ``f(u, v) -> float`` works too (computed through
    * - ``mahalanobis``
      - slower
      - correlated features, few features relative to rows
+   * - ``ivanovic`` / ``ivanovic_squared``
+     - slower
+     - correlated features in a known order of importance
    * - ``cosine`` / ``correlation``
      - slower
      - profiles: text, expression data, spectra
@@ -475,7 +499,9 @@ Interactions between components
   normalization.
 * **Mahalanobis absorbs linear scaling.** Linear normalizations and feature
   weights have no effect with ``distance="mahalanobis"``; non-linear ones
-  (``sigmoid``, ``softmax``, ...) still do.
+  (``sigmoid``, ``softmax``, ...) still do. The same holds for
+  ``distance="ivanovic"`` and ``"ivanovic_squared"``, which standardize each
+  feature by its own standard deviation.
 * **Selection, then generation.** Both can be combined: generation runs on the
   rows kept by selection (for example ``enn`` then ``lvq1``).
 * **Generated prototypes need small k.** With ``n_prototypes`` per class, use
@@ -723,8 +749,13 @@ References
   Learning*, 2nd ed., Springer, section 13.2.
 * Hechenbichler, K., Schliep, K. (2004). Weighted k-nearest-neighbor techniques
   and ordinal classification. LMU, SFB 386 Discussion Paper 399.
+* Ivanović, B. (1973). *A method of establishing a list of development
+  indicators*. UNESCO, Paris.
 * Jain, A., Nandakumar, K., Ross, A. (2005). Score normalization in multimodal
   biometric systems. *Pattern Recognition* 38:2270-2285.
+* Jeremić, V., Bulajić, M., Martić, M., Radojičić, Z. (2011). A fresh approach
+  to evaluating the academic ranking of world universities. *Scientometrics*
+  87(3):587-596.
 * Kohonen, T. (1990). The self-organizing map. *Proceedings of the IEEE*
   78:1464-1480.
 * Kononenko, I. (1994). Estimating attributes: analysis and extensions of

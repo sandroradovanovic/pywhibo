@@ -5,7 +5,8 @@ Sub-problems of the generic k-NN:
 * Normalize data           - the clustering normalizations (``none``, ``z``, ``minmax``, ...)
 * Weight features          - ``mutual_information``, ``relief``
 * Measure distance         - ``euclidean``, ``manhattan``, ``chebyshev``, ``minkowski``,
-                             ``mahalanobis``, ``cosine``, ...
+                             ``mahalanobis``, ``cosine``, ``ivanovic``,
+                             ``ivanovic_squared``, ...
 * Select prototypes        - ``enn``, ``renn``, ``allknn`` (editing), ``cnn`` (condensing)
 * Generate prototypes      - ``cluster_centres``, ``lvq1``
 * Define neighbourhood     - ``k``, ``radius``, ``adaptive``
@@ -128,6 +129,14 @@ for _name, _metric, _aliases, _desc, _src, _ref, _search in _DISTANCES:
     DISTANCE.add(_name, _metric, _aliases, description=_desc, source=_src, reference=_ref,
                  search=_search)
 
+from ..cluster._components import DISTANCE as _CLUSTER_DISTANCE  # noqa: E402
+from ..cluster._components import IVANOVIC_DISTANCES, ivanovic_coefficients  # noqa: E402,F401
+
+for _name in IVANOVIC_DISTANCES:
+    _info = _CLUSTER_DISTANCE.info(_name)
+    DISTANCE.add(_name, _name, _info.aliases, description=_info.description,
+                 source=_info.source, reference=_info.reference)
+
 #: Metrics that scikit-learn's tree-based NearestNeighbors handles natively.
 _SKLEARN_METRICS = {"euclidean", "cityblock", "chebyshev", "minkowski"}
 
@@ -138,10 +147,14 @@ _BLOCK = 2_000_000
 class Space:
     """Distance computations of a fitted metric (scipy name or callable)."""
 
-    def __init__(self, metric, p=2.0, VI=None):
+    def __init__(self, metric, p=2.0, VI=None, w=None):
         self.metric = metric
         self.kwargs = {}
-        if metric == "minkowski":
+        if isinstance(metric, str) and metric in IVANOVIC_DISTANCES:
+            # weighted city-block (I-distance) or squared Euclidean (I2-distance)
+            self.metric = "sqeuclidean" if IVANOVIC_DISTANCES[metric] else "cityblock"
+            self.kwargs["w"] = np.asarray(w, dtype=float)
+        elif metric == "minkowski":
             self.kwargs["p"] = p
         elif metric == "mahalanobis":
             self.kwargs["VI"] = VI
@@ -152,7 +165,7 @@ class Space:
         return D
 
     def _sklearn_name(self):
-        if isinstance(self.metric, str):
+        if isinstance(self.metric, str) and "w" not in self.kwargs:
             if self.metric in _SKLEARN_METRICS:
                 return self.metric
             if self.metric == "sqeuclidean":

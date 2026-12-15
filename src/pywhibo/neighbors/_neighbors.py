@@ -18,7 +18,9 @@ from ._components import (
     PROTOTYPE_GENERATION,
     PROTOTYPE_SELECTION,
     VOTE_WEIGHTING,
+    IVANOVIC_DISTANCES,
     Space,
+    ivanovic_coefficients,
     needs_bandwidth,
 )
 
@@ -84,11 +86,13 @@ class _BaseWhiBoKNN(BaseEstimator):
             self.feature_weights_ = np.asarray(fn(Z, y, self._is_classifier, rng), dtype=float)
         Z = Z * self.feature_weights_
         metric = self.distance if callable(self.distance) else DISTANCE.get(self.distance)
-        VI = None
+        VI = w = None
         if metric == "mahalanobis":
             cov = np.cov(Z, rowvar=False) if len(Z) > 1 else np.eye(Z.shape[1])
             VI = np.linalg.pinv(np.atleast_2d(cov))
-        self._space = Space(metric, p=float(self.p), VI=VI)
+        elif isinstance(metric, str) and metric in IVANOVIC_DISTANCES:
+            w = ivanovic_coefficients(Z, squared=IVANOVIC_DISTANCES[metric])
+        self._space = Space(metric, p=float(self.p), VI=VI, w=w)
         return Z, rng
 
     def _transform(self, X):
@@ -208,7 +212,14 @@ class WhiBoKNNClassifier(ClassifierMixin, _BaseWhiBoKNN):
     normalization : str or None, default="none"
         Sub-problem *Normalize data* (the clustering normalizations).
     distance : str or callable, default="euclidean"
-        Sub-problem *Measure distance*.
+        Sub-problem *Measure distance*: ``"euclidean"``,
+        ``"squared_euclidean"``, ``"manhattan"``, ``"chebyshev"``,
+        ``"minkowski"``, ``"mahalanobis"``, ``"canberra"``, ``"cosine"``,
+        ``"correlation"``, ``"sorensen"``, ``"ivanovic"`` (Ivanovic
+        I-distance), ``"ivanovic_squared"`` (Jeremic's I2-distance) or a
+        callable. The I-distances weight the features by standard deviations
+        and partial correlations of the (normalized, feature-weighted)
+        training data, in column order: put the most important feature first.
     p : float, default=2
         Order of the ``"minkowski"`` distance.
     vote_weighting : str or callable, default="uniform"

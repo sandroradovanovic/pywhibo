@@ -102,7 +102,7 @@ guided by a cluster evaluation measure, followed by optional merging.
 |---|---|---|
 | Normalize data | `normalization` | `"z"`, `"minmax"`, `"l1"`, `"l2"`, `"linf"`, `"mean"`, `"decimal_scaling"`, `"sigmoid"`, `"softmax"`, `"non_monotonic"`, `"comprehensive"`, `"robust"`, `"yeo_johnson"`, any sklearn transformer |
 | Initialize representatives | `initialization` | `"random"`, `"forgy"`, `"kmeans++"`, `"kkz"`, `"quantile"`, `"ccia"`, `"pca"`, `"xmeans"`, `"gmeans"`, `"agnes"`, `"ward"`, `"diana"`, `"greedy_kmeans++"`, `"var_part"`, `"kaufman"`, `"anomalous_pattern"` (iK-means) |
-| Measure distance | `distance` | `"euclidean"`, `"squared_euclidean"`, `"manhattan"`, `"chebyshev"`, `"minkowski"` (`minkowski_p`), `"mahalanobis"`, `"canberra"`, `"cosine"`, `"correlation"`, `"sorensen"`, `"jensen_shannon"`, `"kl_divergence"`, `"itakura_saito"`, any SciPy metric |
+| Measure distance | `distance` | `"euclidean"`, `"squared_euclidean"`, `"manhattan"`, `"chebyshev"`, `"minkowski"` (`minkowski_p`), `"mahalanobis"`, `"canberra"`, `"cosine"`, `"correlation"`, `"sorensen"`, `"jensen_shannon"`, `"kl_divergence"`, `"itakura_saito"`, `"ivanovic"` (I-distance), `"ivanovic_squared"` (Jeremić's I²-distance), any SciPy metric |
 | Categorical / mixed data | `categorical_features`, `categorical_distance` | `"kprototypes"` (`categorical_gamma`), `"matching"`, `"gower"` |
 | Assign to clusters | `assignment` | `"hard"`, `"fuzzy"` (`fuzzifier`), `"trimmed"` (`trim_fraction`), `"balanced"`, `"entropy"` (`temperature`), `"noise_cluster"` (`noise_distance`, `noise_factor`) |
 | Update representatives | `update` | `"mean"`, `"median"`, `"medoid"`, `"trimmed_mean"`, `"geometric_mean"`, `"harmonic_mean"`, `"quadratic_mean"`, `"trimean"`, `"midhinge"`, `"midrange"`, `"online"`, `"spherical"`, `"geometric_median"`, `"minibatch"`, `"lp_center"` (`minkowski_p`) |
@@ -168,7 +168,7 @@ Members default to `WhiBoTreeClassifier`; any scikit-learn classifier works. Pre
 |---|---|---|
 | Normalize data | `normalization` | the clustering normalizations |
 | Weight features | `feature_weighting` | `"mutual_information"`, `"relief"` (ReliefF) |
-| Measure distance | `distance` | `"euclidean"`, `"manhattan"`, `"chebyshev"`, `"minkowski"`, `"mahalanobis"`, `"cosine"`, ... |
+| Measure distance | `distance` | `"euclidean"`, `"manhattan"`, `"chebyshev"`, `"minkowski"`, `"mahalanobis"`, `"cosine"`, `"ivanovic"`, `"ivanovic_squared"`, ... |
 | Select prototypes | `prototype_selection` | `"enn"`, `"renn"`, `"allknn"`, `"cnn"` |
 | Generate prototypes | `prototype_generation` | `"cluster_centres"`, `"lvq1"` |
 | Define neighbourhood | `neighbourhood` | `"k"`, `"radius"`, `"adaptive"` |
@@ -293,7 +293,7 @@ WhiBoTreeClassifier(split_evaluation=purity_gain)
 If you use pywhibo in your research, please cite it as:
 
 > Radovanović, S. (2026). *pywhibo: component-based (white-box) machine learning
-> algorithms for Python* (Version 0.4.0) [Computer software].
+> algorithms for Python* (Version 0.5.0) [Computer software].
 > https://github.com/sandroradovanovic/pywhibo
 
 ```bibtex
@@ -301,7 +301,7 @@ If you use pywhibo in your research, please cite it as:
   author  = {Radovanović, Sandro},
   title   = {pywhibo: component-based (white-box) machine learning algorithms for Python},
   year    = {2026},
-  version = {0.4.0},
+  version = {0.5.0},
   license = {GPL-3.0-or-later},
   url     = {https://github.com/sandroradovanovic/pywhibo}
 }
