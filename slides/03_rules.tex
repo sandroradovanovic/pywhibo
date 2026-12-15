@@ -1,0 +1,1470 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+\usepackage{whibo-slides}
+
+\title{Component-Based Rule Induction}
+\subtitle{Separate-and-conquer learning: sub-problems, components and the algorithms they form}
+\author{Sandro Radovanović \and Miloš Jovanović}
+\institute{Faculty of Organizational Sciences, University of Belgrade}
+\date{}
+
+% coverage-space point styles used in the worked example
+\tikzset{
+  ptA/.style={circle, fill=wbBlue, inner sep=1.6pt},
+  ptB/.style={circle, fill=wbOrange, inner sep=1.6pt},
+  ptC/.style={circle, fill=wbGreen, inner sep=1.6pt},
+}
+\newcolumntype{R}[1]{>{\RaggedRight\arraybackslash}p{#1}}
+
+\begin{document}
+
+\maketitle
+
+\begin{frame}{Outline}
+  \setbeamertemplate{section in toc}[sections numbered]
+  \small
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \tableofcontents[sections={1-6}]
+    \column{0.48\textwidth}
+    \tableofcontents[sections={7-12}]
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{The idea}
+% =====================================================================
+
+\begin{frame}{Why decompose rule learners?}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \begin{itemize}\small
+      \item CN2, RIPPER, IREP, FOIL, PRISM, \dots\ all learn rules the same way:
+            find one good rule, remove what it covers, repeat
+            (\alert{separate-and-conquer}, or \alert{covering}).
+      \item They differ in a handful of \alert{design decisions}: how a rule is
+            refined and searched, how it is scored, when it is good enough, how it
+            is simplified, and how the rules are combined into a model.
+      \item Comparing them as black boxes cannot tell \emph{which} decision
+            made the difference.
+    \end{itemize}
+    \column{0.44\textwidth}
+    \begin{idea}[White-box view]
+      Cut covering rule induction into \textbf{nine sub-problems}. Solve each by an
+      interchangeable \textbf{reusable component}. An algorithm is an assignment of
+      components to sub-problems.
+    \end{idea}
+    \begin{intuition}
+      Fuernkranz's survey already reads the family as a set of choices; the component
+      view makes every combination of those choices a runnable learner.
+    \end{intuition}
+  \end{columns}
+  \vfill
+  \src{Fuernkranz (1999), Separate-and-conquer rule learning, \emph{Artificial Intelligence Review} 13:3--54.}
+\end{frame}
+
+\begin{frame}{Rules, rule sets and decision lists}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small A \textbf{rule} is a conjunction of conditions and a class:
+    \begin{formula}
+      \centering\small
+      \textsf{IF} $\;c_1 \wedge c_2 \wedge \dots \wedge c_L\;$ \textsf{THEN} class $=k$
+    \end{formula}
+    A rule \emph{covers} an example when all its conditions hold. Two ways to
+    combine rules:
+    \begin{itemize}\footnotesize
+      \item \textbf{decision list}: rules tried in order, the first that fires decides,
+            \textsf{ELSE} the default rule;
+      \item \textbf{rule set}: unordered; all firing rules vote, conflicts resolved
+            by their counts.
+    \end{itemize}
+    \column{0.47\textwidth}
+    \footnotesize\textbf{A learned rule set} (four rules, two classes; counts are the
+    \emph{play} / \emph{stay} examples covered):\\[3pt]
+    \begin{tabular}{@{}r@{\ }l@{\ }r@{}}
+      \toprule
+      1 & IF outlook $=$ overcast THEN play & $[64, 0]$ \\
+      2 & IF outlook $=$ rain $\wedge$ windy $=$ no THEN play & $[38, 0]$ \\
+      3 & IF outlook $=$ sunny THEN stay & $[0, 74]$ \\
+      4 & IF windy $=$ yes $\wedge$ outlook $=$ rain THEN stay & $[0, 24]$ \\
+        & DEFAULT play & $[102, 98]$ \\
+      \bottomrule
+    \end{tabular}
+    \vspace{2mm}
+    \begin{intuition}
+      Each rule describes one region of one class; the readability of the model is
+      the readability of its rules.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The generic covering algorithm}
+  \centering
+  \begin{tikzpicture}[node distance=3.5mm and 2.6mm]
+    \node[obox] (model) {model type:\\which class};
+    \node[gbox, right=of model] (rem) {remaining\\examples};
+    \node[box, right=of rem] (gp) {grow / prune\\split};
+    \node[box, right=of gp] (init) {initial\\rule};
+    \node[box, right=of init] (ref) {generate\\refinements};
+    \node[box, right=of ref] (score) {score\\(heuristic)};
+    \node[box, right=of score] (valid) {rule\\stopping};
+    \node[box, right=of valid] (keep) {keep best\\(strategy)};
+    \node[box, below=6mm of keep] (prune) {prune\\rule};
+    \node[box, left=of prune] (theory) {theory\\stopping};
+    \node[gbox, left=8mm of theory] (add) {add rule,\\remove covered};
+    \node[obox, below=6mm of theory] (post) {post-process\\class rules};
+    \node[obox, right=9mm of post] (def) {default\\rule};
+    \draw[arr] (model) -- (rem);
+    \draw[arr] (rem) -- (gp);
+    \draw[arr] (gp) -- (init);
+    \draw[arr] (init) -- (ref);
+    \draw[arr] (ref) -- (score);
+    \draw[arr] (score) -- (valid);
+    \draw[arr] (valid) -- (keep);
+    \draw[arr] (keep.north) -- ++(0,3mm) -| node[pos=0.25, above, font=\tiny] {refine again} (ref.north);
+    \draw[arr] (keep) -- node[right, font=\tiny] {done} (prune);
+    \draw[arr] (prune) -- (theory);
+    \draw[arr] (theory) -- node[above, font=\tiny] {go on} (add);
+    \draw[arr] (add.west) -| node[pos=0.75, left, font=\tiny] {next rule} (rem.south);
+    \draw[arr] (theory) -- node[right, font=\tiny] {stop} (post);
+    \draw[arr] (post.west) -| node[pos=0.25, below, font=\tiny] {next class} (model.south);
+    \draw[arr] (post) -- node[above, font=\tiny] {all done} (def);
+  \end{tikzpicture}
+  \vspace{1mm}
+  \begin{itemize}\small
+    \item \textcolor{wbBlue}{Blue}: run for every rule (the inner \emph{conquer} search and the
+          rule's simplification). \textcolor{wbOrange}{Orange}: run per class or once per model.
+    \item Components see only \alert{weighted counts} of covered examples per class,
+          so one skeleton serves every heuristic, stopping test and sample weights.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{The covering loop at work}
+  \centering
+  \includegraphics[width=0.86\linewidth]{rules/covering_loop.png}
+  \raggedright
+  \figcaption{Two classes; each panel learns one rule for class~1 (orange box) and removes
+  the examples it covers (grey) before the next rule. Beam search with the Laplace heuristic,
+  frequency-ordered model: class~0 is the largest class and is predicted by the default rule.}
+  \vspace{1mm}
+  \begin{idea}[Separate and conquer]
+    \emph{Conquer}: find one rule covering many examples of a class and few of the others.
+    \emph{Separate}: remove them and learn the next rule on the rest. Every rule is an
+    axis-parallel box; later rules see only what earlier rules left uncovered.
+  \end{idea}
+\end{frame}
+
+\begin{frame}{Sub-problems and their components}
+  \scriptsize
+  \begin{tabularx}{\textwidth}{@{}p{2.6cm}p{2.7cm}L@{}}
+    \toprule
+    Sub-problem & Parameter & Components \\
+    \midrule
+    Refinement operator & \param{refinement} & top-down (specialise the empty rule), bottom-up (generalise a seed example) \\
+    Search strategy & \param{search\_strategy} & hill climbing, beam, exhaustive \\
+    Search heuristic & \param{search\_heuristic} & precision, Laplace, $m$-estimate, CCP, WRAcc, correlation, accuracy, relative cost, entropy, FOIL gain \\
+    Rule stopping & \param{rule\_stopping} & none, minimum coverage, likelihood ratio, MDL, purity \\
+    Rule pruning & \param{rule\_pruning} & none, REP, IREP, RIPPER \\
+    Theory stopping & \param{theory\_stopping} & none, maximum number of rules, accuracy on prune set (IREP), MDL (RIPPER) \\
+    Post-processing & \param{post\_processing} & none, RIPPER optimisation \\
+    Model type & \param{model\_type} & frequency-ordered list, ordered list, unordered set (coverage or Laplace conflict resolution) \\
+    Default rule & \param{default\_rule} & uncovered examples, majority of the training set \\
+    \bottomrule
+  \end{tabularx}
+  \vfill
+  \normalsize
+  \begin{intuition}
+    $2 \times 3 \times 10 \times 5 \times 4 \times 4 \times 2 \times 4 \times 2$: tens of thousands of
+    combinations before any numerical parameter is set; each line is an independent choice.
+  \end{intuition}
+\end{frame}
+
+\begin{frame}{Conditions: the building blocks}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small Rules are conjunctions of conditions over single features.
+    \begin{itemize}\footnotesize
+      \item \textbf{Numerical}: $x_j \le t$ and $x_j > t$; thresholds $t$ are midpoints
+            between neighbouring distinct values, at most 32 of them by default
+            (an evenly spread subset).
+      \item \textbf{Categorical}: $x_j = v$ for every category $v$; optionally also
+            $x_j \ne v$ (features with more than two categories).
+      \item \textbf{Missing} values and unseen categories never satisfy a condition:
+            such an example falls to a rule that does not test the feature, or to the default.
+    \end{itemize}
+    \column{0.45\textwidth}
+    \begin{idea}[One table of conditions]
+      All conditions are evaluated once into a boolean table, examples $\times$ conditions.
+      The coverage of every refinement of a rule is then a single product over the
+      examples the rule covers.
+    \end{idea}
+    \begin{pitfall}
+      The cost grows with the number of conditions: roughly two per threshold per
+      numerical feature plus one or two per category. Fewer thresholds (8--16)
+      rarely cost accuracy on large data.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Notation used throughout: coverage counts}
+  \begin{columns}[c]
+    \column{0.55\textwidth}
+    \small The rule's target class is \emph{positive}, all others \emph{negative}.
+    On the \alert{current} training set (what the loop has not removed yet):
+    \begin{itemize}\small
+      \item $P$, $N$: positives and negatives available,
+      \item $p$, $n$: positives and negatives the rule covers,
+      \item $p_0$, $n_0$: the same for the rule being refined,
+      \item $\pi_k$: share of class $k$ among the covered examples.
+    \end{itemize}
+    All counts are \emph{weighted} by sample weights.
+    \begin{formula}
+      \[ \text{precision } \tfrac{p}{p+n}, \qquad \text{TP rate } \tfrac{p}{P},
+         \qquad \text{FP rate } \tfrac{n}{N} \]
+    \end{formula}
+    \column{0.40\textwidth}
+    \centering
+    \begin{tikzpicture}[scale=0.9]
+      \draw[wbGrey, fill=wbLight] (0,0) rectangle (4,3);
+      \draw[wbOrange, dashed] (0,0) -- (4,3);
+      \node[font=\tiny, wbOrange, rotate=36.87] at (2.3,1.45) {random rules};
+      \fill[wbGreen] (0,3) circle (2.5pt) node[above, font=\tiny, black] {perfect $(0,P)$};
+      \fill[wbDark] (4,3) circle (2.5pt) node[above, font=\tiny, black] {empty $(N,P)$};
+      \fill[wbDark] (0,0) circle (2.5pt) node[below left, font=\tiny, black] {$(0,0)$};
+      \fill[wbBlue] (1.0,2.2) circle (2.5pt) node[right, font=\tiny, black] {rule $(n,p)$};
+      \node[below, font=\scriptsize] at (2,-0.15) {negatives covered $n$};
+      \node[rotate=90, font=\scriptsize] at (-0.35,1.5) {positives covered $p$};
+    \end{tikzpicture}
+    \figcaption{Coverage space \src{(Fuernkranz \& Flach 2005)}: every rule is a point;
+    specialising a rule moves it towards the origin.}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Known algorithms as component assignments}
+  \scriptsize\setlength{\tabcolsep}{3pt}
+  \begin{tabularx}{\textwidth}{@{}R{1.75cm}R{1.45cm}R{1.15cm}R{3.1cm}R{1.15cm}LR{2.3cm}@{}}
+    \toprule
+    Algorithm & Search & Heuristic & Rule stopping & Pruning & Theory stopping / post-proc. & Model type \\
+    \midrule
+    CN2 ordered & beam, 5 & entropy & likelihood ratio, $\alpha{=}0.01$ & --- & --- & ordered \\
+    CN2 unordered & beam, 5 & Laplace & likelihood ratio, $\alpha{=}0.01$ & --- & --- & unordered, coverage \\
+    RIPPER & hill climbing & FOIL gain & --- & RIPPER, $\tfrac13$ & MDL (slack 64) / optimisation (2 rounds) & frequency-ordered \\
+    IREP & hill climbing & FOIL gain & --- & IREP, $\tfrac13$ & accuracy on prune set & frequency-ordered \\
+    FOIL & hill climbing & FOIL gain & MDL & --- & --- & unordered, coverage \\
+    PRISM & hill climbing & precision & --- & --- & --- & unordered, Laplace \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{1mm}
+
+  \src{CN2: Clark \& Niblett (1989); CN2 unordered: Clark \& Boswell (1991); RIPPER: Cohen (1995);
+  IREP: Fuernkranz \& Widmer (1994); FOIL: Quinlan (1990); PRISM: Cendrowska (1987).}\\[2pt]
+  \footnotesize All rows use top-down refinement and the ``uncovered'' default rule, except PRISM (majority
+  default). AQ-style seeding \src{(Michalski 1969)} enters as a component, the bottom-up refinement
+  operator, not as a preset.
+  \vspace{1mm}
+  \begin{idea}
+    Each row is a point of one design space; changing one cell is a new learner that
+    differs in exactly one decision.
+  \end{idea}
+\end{frame}
+
+% =====================================================================
+\section{Refinement operator}
+% =====================================================================
+
+\begin{frame}{Top-down refinement: specialise the empty rule}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small Start from \textsf{IF TRUE} (covers everything) and add one condition at a time.
+    Each step makes the rule \alert{more specific}: it moves towards the origin of
+    coverage space. The operator of CN2, RIPPER, FOIL and PRISM.\par
+    \vspace{3mm}
+    \centering
+    \begin{tikzpicture}[node distance=4mm and 2mm, every node/.style={font=\tiny}]
+      \node[gbox] (r0) {TRUE};
+      \node[box, below left=5mm and 4mm of r0] (r1) {$x_1 > 2$};
+      \node[box, below=5mm of r0] (r2) {$x_2 \le 0.6$};
+      \node[box, below right=5mm and 4mm of r0] (r3) {$x_3 = a$};
+      \node[box, below=5mm of r1, xshift=-4mm] (r11) {$x_1>2 \wedge x_2\le 0.6$};
+      \node[box, below=5mm of r1, xshift=22mm] (r12) {$x_1>2 \wedge x_3=a$};
+      \draw[arr] (r0) -- (r1); \draw[arr] (r0) -- (r2); \draw[arr] (r0) -- (r3);
+      \draw[arr] (r1) -- (r11); \draw[arr] (r1) -- (r12);
+    \end{tikzpicture}
+    \column{0.45\textwidth}
+    \gain cheap: one matrix product scores all refinements;
+    predictable; works with every strategy and every pruning method.\\[2pt]
+    \gain short rules when stopping criteria are sensible.
+    \begin{pitfall}[Greedy specialisation]
+      Conditions that only help \emph{in combination} (XOR-like interactions) are
+      missed: no single first condition looks good, so it is never chosen.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Bottom-up refinement: generalise a seed (AQ-style)}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small
+    \begin{enumerate}
+      \item Pick a random \textbf{seed} example of the target class.
+      \item Build the \emph{most specific} rule covering it: one equality per categorical
+            value and the tightest $\le$ / $>$ thresholds around every numerical value.
+      \item Drop one condition at a time; each step makes the rule \alert{more general}.
+    \end{enumerate}
+    \src{Michalski (1969): AQ-style seeding.}
+    \begin{intuition}
+      The start is guaranteed to cover a real example, so small, specific pockets of
+      a class are found that top-down search walks past.
+    \end{intuition}
+    \column{0.45\textwidth}
+    \begin{pitfall}[Cost]
+      The initial rule has up to two conditions per feature, and every step
+      evaluates the removal of each on all remaining examples: much slower and
+      more memory than top-down on wide data.
+    \end{pitfall}
+    \footnotesize
+    \loss result depends on the seed (fix the random state).\\
+    \loss with hill climbing, generalisation stops as soon as the score would decrease.\\
+    \loss RIPPER optimisation cannot \emph{revise} bottom-up rules (only replace them).
+    \begin{usewhen}
+      Small data, few features, and top-down rules miss small pockets of a class.
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Search strategy}
+% =====================================================================
+
+\begin{frame}{Hill climbing: one rule, the last one on the path}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small Keep one rule; at each step move to the best refinement that rule stopping
+    allows, until
+    \begin{itemize}\small
+      \item the rule is \emph{complete} (covers no negatives, or reaches the purity threshold),
+      \item no valid refinement is left, or
+      \item the maximum number of conditions is reached.
+    \end{itemize}
+    The \alert{last} rule of the path is returned.
+    \vspace{1mm}
+
+    \gain fastest strategy: one refinement step per condition.\\
+    \gain with rule pruning (RIPPER, IREP) the standard design: \emph{grow greedily, then cut back}.
+    \column{0.45\textwidth}
+    \centering
+    \begin{tikzpicture}[scale=0.75]
+      \draw[wbGrey, fill=wbLight] (0,0) rectangle (4,3);
+      \draw[wbOrange, dashed] (0,0) -- (4,3);
+      \coordinate (a) at (4,3); \coordinate (b) at (2.2,2.6); \coordinate (c) at (1.0,2.2);
+      \coordinate (d) at (0.3,1.5); \coordinate (e) at (0,0.6);
+      \draw[arr, wbBlue] (a) -- (b); \draw[arr, wbBlue] (b) -- (c);
+      \draw[arr, wbBlue] (c) -- (d); \draw[arr, wbBlue] (d) -- (e);
+      \foreach \q in {a,b,c,d} \fill[wbBlue] (\q) circle (2pt);
+      \fill[wbRed] (e) circle (2.5pt) node[right, font=\tiny] {returned: pure, tiny};
+      \node[below, font=\tiny] at (2,0) {$n$}; \node[left, font=\tiny] at (0,1.5) {$p$};
+    \end{tikzpicture}
+    \begin{pitfall}[Needs a brake]
+      Without rule stopping or rule pruning, the last rule is the \emph{pure} one:
+      rules grow until they cover no negatives and overfit noisy data.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Beam search: the best rule seen}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small Keep the \param{beam\_width} best rules at each step (default 5, sensible
+    3--10), refine all of them, and return the \alert{best valid rule seen} at any
+    length. This is CN2's search \src{(Clark \& Niblett 1989)}.
+    \vspace{2mm}
+
+    \gain less myopic than hill climbing.\\
+    \gain a longer rule is kept only if it \emph{scores better} than its shorter
+    ancestors: a natural brake for Laplace or the $m$-estimate.\\
+    \loss cost grows linearly with the beam width.
+    \column{0.45\textwidth}
+    \centering
+    \begin{tikzpicture}[node distance=2mm and 2mm, every node/.style={font=\tiny}]
+      \node[gbox] (t) {TRUE};
+      \foreach \i/\x in {1/-1.6,2/0,3/1.6} \node[box, minimum width=9mm] (b\i) at (\x,-0.9) {beam \i};
+      \foreach \i/\x in {1/-2.0,2/-1.2,3/-0.4,4/0.4,5/1.2,6/2.0} \node[box, fill=white, minimum width=6mm] (c\i) at (\x,-1.9) {};
+      \foreach \i in {1,2,3} \draw[arr] (t) -- (b\i);
+      \draw[arr] (b1) -- (c1); \draw[arr] (b1) -- (c2); \draw[arr] (b2) -- (c3);
+      \draw[arr] (b2) -- (c4); \draw[arr] (b3) -- (c5); \draw[arr] (b3) -- (c6);
+      \node[font=\tiny, wbGrey] at (0,-2.5) {score all, keep the best 3, repeat};
+    \end{tikzpicture}
+    \begin{pitfall}[Precision-like heuristics]
+      Any rule with $p=1$, $n=0$ scores the maximum, so the beam fills with tiny pure
+      rules unless rule stopping prevents it.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Exhaustive search}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small Enumerate every conjunction of up to $L_{\max}$ conditions (2 when unset)
+    and return the best valid one, in the spirit of OPUS \src{(Webb 1995)}.
+    \vspace{2mm}
+
+    \gain the \alert{optimal} rule for the heuristic within the length limit.\\
+    \gain separates the effect of a heuristic from the effect of the search:
+    ideal for studying heuristics.
+    \begin{formula}
+      \[ \#\text{candidates} \approx C^{\,L_{\max}}, \qquad C = \#\text{conditions} \]
+    \end{formula}
+    \column{0.45\textwidth}
+    \begin{pitfall}[Combinatorial]
+      30 numerical features $\times$ 32 thresholds $\times$ 2 directions $\approx 2{,}000$
+      conditions $\Rightarrow$ about \textbf{two million pairs per rule}.
+    \end{pitfall}
+    \begin{usewhen}
+      $L_{\max} \in \{1, 2\}$, small data, and a study of heuristics; never inside a
+      cross-validated grid search.
+    \end{usewhen}
+    \small A cap on the rule length applies to every strategy: 2--5 conditions give
+    short, readable rules.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Search strategies compared}
+  \small
+  \begin{tabularx}{\textwidth}{@{}l l l L@{}}
+    \toprule
+    Strategy & Rule returned & Cost per rule & Typical use \\
+    \midrule
+    hill climbing & last on the path & lowest & RIPPER, IREP, FOIL, PRISM; with pruning \\
+    beam & best seen & beam width times more & CN2; heuristics that trade coverage against precision \\
+    exhaustive & best of all up to $L_{\max}$ & combinatorial & small studies of heuristics \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{4mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \begin{idea}[Last versus best]
+      The strategies differ less in \emph{how far} they look than in \emph{which} rule they
+      return. ``Last'' needs an external brake; ``best seen'' gets its brake from the heuristic.
+    \end{idea}
+    \column{0.48\textwidth}
+    \begin{usewhen}[Choosing]
+      Hill climbing + rule pruning for few, short rules quickly; beam + a corrected
+      heuristic (Laplace, $m$-estimate) + a significance test for a robust rule set
+      without a pruning set.
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Search heuristics}
+% =====================================================================
+
+\begin{frame}{Heuristics as isometrics in coverage space}
+  \begin{columns}[c]
+    \column{0.40\textwidth}
+    \small A heuristic $h(p, n, P, N)$ scores a candidate rule; larger is better.
+    It is characterised by its \alert{isometrics}: the lines of equal score in
+    coverage space \src{(Fuernkranz \& Flach 2005)}.
+    \begin{itemize}\footnotesize
+      \item \textbf{Rotating} around the origin: only precision matters, coverage is ignored.
+      \item \textbf{Parallel} to the diagonal: coverage is rewarded.
+      \item The diagonal $p/n = P/N$: rules no better than random.
+    \end{itemize}
+    \column{0.58\textwidth}
+    \includegraphics[width=\linewidth]{rules/heuristic_isometrics.png}
+    \figcaption{Isometrics for $P=40$, $N=60$; brighter is better, dashed lines below the
+    diagonal (orange) mark worse-than-random scores. Top row rotates around the origin;
+    WRAcc and correlation reward coverage; FOIL gain (empty parent) rewards many positives.}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Precision and the Laplace estimate}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \textbf{Precision} \src{(PRISM; Cendrowska 1987)}
+    \begin{formula}
+      \[ h = \frac{p}{p+n} \]
+    \end{formula}
+    \small The share of positives among the covered examples.\\
+    \gain simple; yields pure rules.\\
+    \loss ignores coverage: a rule covering \emph{one} positive scores $1.0$.
+    \column{0.48\textwidth}
+    \textbf{Laplace} \src{(CN2 unordered; Clark \& Boswell 1991)}
+    \begin{formula}
+      \[ h = \frac{p+1}{p+n+k} \]
+    \end{formula}
+    \small $k$ = number of classes (2 with a fixed target class).\\
+    $p=1$: $\tfrac{2}{3}$; \quad $p=20$: $\tfrac{21}{22}$ (both with $n=0$).\\
+    \gain cheap correction for small coverage; the CN2 default.\\
+    \loss the pull towards $1/k$ is fixed and weak on large data.
+  \end{columns}
+  \vspace{3mm}
+  \begin{intuition}
+    A pure rule on one example is weak evidence. Laplace adds one imaginary example of
+    each class, so a rule must cover more examples to look as convincing.
+  \end{intuition}
+\end{frame}
+
+\begin{frame}{The $m$-estimate: a tunable shrinkage}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \src{Cestnik (1990); Dzeroski, Cestnik \& Petrovski (1993)}
+    \begin{formula}
+      \[ h = \frac{p + m\,\frac{P}{P+N}}{p + n + m} \]
+    \end{formula}
+    \small Precision shrunk towards the \alert{class prior} $P/(P+N)$ with weight $m$
+    (default 2; searched over 1, 2, 5, 10, 22.466).
+    \begin{itemize}\footnotesize
+      \item $m = 0$: precision;
+      \item large $m$: approaches weighted relative accuracy (ranks like coverage $\times$ gain over the prior).
+    \end{itemize}
+    \column{0.46\textwidth}
+    \begin{idea}[One knob]
+      $m$ moves the heuristic continuously from ``purity at any coverage'' to
+      ``coverage with some gain'', so it can be tuned to the noise level.
+    \end{idea}
+    \gain often among the best heuristics in empirical comparisons.\\
+    \loss one more parameter to tune.
+    \begin{intuition}
+      $m$ imaginary examples distributed like the prior: the noisier the data, the
+      more evidence a rule must collect to move away from the prior.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Class confidence proportion (CCP)}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \src{Liu, Chawla, Cieslak \& Chawla (2010)}
+    \begin{formula}
+      \[ h = \frac{p/P}{p/P + n/N} \]
+    \end{formula}
+    \small Precision computed on true- and false-positive \alert{rates} instead of counts.
+    \vspace{1mm}
+
+    \gain insensitive to the class distribution: rules for a minority class are not
+    penalised by the many majority examples.\\
+    \loss like precision, it ignores coverage.
+    \column{0.46\textwidth}
+    \begin{intuition}[Same rule under two priors]
+      A rule covering 10\% of the positives and 1\% of the negatives has
+      CCP $= 0.1/0.11 \approx 0.91$ whether there are 100 or 10{,}000 negatives;
+      its precision falls from $0.91$ to $0.09$ for 100 positives.
+    \end{intuition}
+    \begin{usewhen}
+      Imbalanced classes; combine with minimum coverage or a significance test.
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Weighted relative accuracy (WRAcc)}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \src{CN2-SD; Lavrac, Flach \& Zupan (1999); Lavrac, Kavsek, Flach \& Todorovski (2004)}
+    \begin{formula}
+      \[ h = \underbrace{\frac{p+n}{P+N}}_{\text{coverage}}
+             \Big( \underbrace{\frac{p}{p+n} - \frac{P}{P+N}}_{\text{gain in precision}} \Big) \]
+    \end{formula}
+    \small Coverage times the gain in precision over the prior. Equivalently
+    $\propto \frac{p}{P} - \frac{n}{N}$ up to a constant factor: isometrics
+    \alert{parallel to the diagonal}.
+    \column{0.45\textwidth}
+    \gain strongly prefers general rules: few, large rules.\\
+    \gain the standard heuristic for \emph{subgroup discovery}.\\
+    \loss rules are often impure, so accuracy can be lower than with precision-like
+    heuristics on clean data.
+    \begin{usewhen}
+      You want a handful of descriptive rules (``which large groups have an unusual
+      class distribution?'') rather than the most accurate classifier.
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Correlation and accuracy}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \textbf{Correlation} \src{(Fossil; Fuernkranz 1994)}
+    \begin{formula}
+      \[ h = \frac{pN - Pn}{\sqrt{PN(p+n)(P+N-p-n)}} \]
+    \end{formula}
+    \small The $\phi$ coefficient between ``covered'' and ``positive''.\\
+    \gain balances precision and coverage without a parameter; symmetric in the classes.\\
+    \loss on very imbalanced data it behaves like coverage.
+    \column{0.46\textwidth}
+    \textbf{Accuracy} \src{(Fuernkranz 1999)}
+    \begin{formula}
+      \[ h = \frac{p + N - n}{P + N} \;\simeq\; p - n \]
+    \end{formula}
+    \small The accuracy of the rule if it were the whole theory (covered $\Rightarrow$
+    positive, otherwise negative).\\
+    \gain simple; prefers large rules.\\
+    \loss one more positive and one more negative score the same: rules are often impure.
+  \end{columns}
+  \vspace{3mm}
+  \begin{intuition}
+    Accuracy has isometrics of slope 1 ($p - n$ constant); WRAcc has slope $P/N$.
+    They coincide only when the classes are balanced.
+  \end{intuition}
+\end{frame}
+
+\begin{frame}{Relative cost: choosing the slope}
+  \begin{columns}[c]
+    \column{0.5\textwidth}
+    \src{Fuernkranz \& Flach (2005)}
+    \begin{formula}
+      \[ h = c\,\frac{p}{P} - (1-c)\,\frac{n}{N} \]
+    \end{formula}
+    \small A weighted difference of true- and false-positive rates with cost $c$
+    (default 0.5; searched over 0.3, 0.5, 0.7).
+    \begin{itemize}\footnotesize
+      \item larger $c$: steeper reward for positives, i.e.\ for \emph{coverage};
+      \item smaller $c$: negatives cost more, i.e.\ \emph{purity};
+      \item $c = 0.5$: insensitive to class imbalance.
+    \end{itemize}
+    \loss needs tuning.
+    \column{0.45\textwidth}
+    \centering
+    \begin{tikzpicture}[scale=0.85]
+      \draw[wbGrey, fill=wbLight] (0,0) rectangle (4,3);
+      \begin{scope}
+        \clip (0,0) rectangle (4,3);
+        \foreach \b in {0.5,1.5,2.5} \draw[wbBlue, thick] (0,\b) -- ++(4,4*0.35);
+        \foreach \b in {0.3,1.3,2.3} \draw[wbOrange, thick] (0,\b) -- ++(4,4*1.6);
+      \end{scope}
+      \node[below, font=\tiny] at (2,0) {$n$}; \node[left, font=\tiny] at (0,1.5) {$p$};
+      \node[font=\tiny, wbBlue, anchor=west] at (4.05,2.8) {large $c$};
+      \node[font=\tiny, wbOrange, anchor=west] at (4.05,2.4) {small $c$};
+    \end{tikzpicture}
+    \figcaption{Sketch: isometrics are straight lines whose slope is
+    $\frac{1-c}{c}\cdot\frac{P}{N}$. Flat lines (large $c$) accept negatives for coverage;
+    steep lines (small $c$) do not.}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Entropy and FOIL gain}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \textbf{Entropy} \src{(CN2; Clark \& Niblett 1989)}
+    \begin{formula}
+      \[ h = \sum_k \pi_k \log_2 \pi_k \]
+    \end{formula}
+    \small Negative entropy of the \emph{whole} covered class distribution $\pi$:
+    no target class is singled out, so the class of the rule can be chosen afterwards
+    --- natural for ordered decision lists.\\
+    \gain prefers rules dominated by any one class.\\
+    \loss ignores coverage; use it with the likelihood-ratio test, as CN2 does.
+    \column{0.49\textwidth}
+    \textbf{FOIL gain} \src{(FOIL, RIPPER; Quinlan 1990)}
+    \begin{formula}
+      \[ h = p\Big(\log_2 \frac{p}{p+n} - \log_2 \frac{p_0}{p_0+n_0}\Big) \]
+    \end{formula}
+    \small Bits of information gained over the parent rule $(p_0, n_0)$, weighted by
+    the positives kept.\\
+    \gain keeps many positives while removing negatives: suits greedy growth.\\
+    \loss \emph{relative} to the parent, so scores of rules of different lengths are
+    not comparable.
+  \end{columns}
+  \vspace{2mm}
+  \begin{pitfall}[FOIL gain belongs to hill climbing]
+    With beam or exhaustive search, ``the best rule seen'' compares gains measured
+    against different parents.
+  \end{pitfall}
+\end{frame}
+
+\begin{frame}{Heuristics for ordered lists}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small In an \emph{ordered} decision list a rule has no fixed target class.
+    \begin{itemize}\small
+      \item Every candidate is scored \alert{for every class} as the positive one.
+      \item It takes the class with the best score; ties go to the class it covers most.
+      \item Class-neutral entropy is the natural heuristic; class-specific heuristics such
+            as Laplace work as well.
+    \end{itemize}
+    \column{0.44\textwidth}
+    \begin{idea}
+      The heuristic, not the user, decides which class is easiest to describe next ---
+      each rule picks its own class.
+    \end{idea}
+    \begin{pitfall}
+      Entropy cannot tell $p=1, n=0$ from $p=100, n=0$: both score 0. The
+      significance test must supply the preference for coverage.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Search heuristics at a glance}
+  \small\renewcommand{\arraystretch}{0.92}
+  \begin{tabularx}{\textwidth}{@{}l l l L@{}}
+    \toprule
+    Heuristic & Rewards coverage & Parameter & Use it for \\
+    \midrule
+    precision & no & --- & PRISM; pure rules on clean data \\
+    Laplace & weakly & --- & CN2 unordered; robust default \\
+    $m$-estimate & tunable & $m$ & best accuracy after tuning $m$ \\
+    CCP & no & --- & imbalanced classes \\
+    WRAcc & strongly & --- & subgroup discovery, few general rules \\
+    correlation & yes & --- & parameter-free trade-off \\
+    accuracy & yes & --- & large, impure rules \\
+    relative cost & tunable & $c$ & controlling the purity / coverage trade-off \\
+    entropy & no & --- & ordered decision lists (CN2) \\
+    FOIL gain & yes & --- & hill climbing with pruning (FOIL, RIPPER, IREP) \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{1mm}
+  \begin{usewhen}[Rules of thumb]
+    Start with Laplace (beam) or FOIL gain (hill climbing with pruning). Tune the $m$-estimate
+    when accuracy matters most. CCP or relative cost for imbalance; WRAcc for a few descriptive rules.
+  \end{usewhen}
+\end{frame}
+
+% =====================================================================
+\section{Worked example}
+% =====================================================================
+
+\begin{frame}{Worked example: three candidate rules}
+  \begin{columns}[c]
+    \column{0.55\textwidth}
+    \small Current training set: $P = 40$ positives, $N = 60$ negatives (prior $0.4$).
+    Three refinements of the empty rule compete:
+    \vspace{2mm}
+
+    \begin{tabular}{@{}lccl@{}}
+      \toprule
+      Rule & $p$ & $n$ & character \\
+      \midrule
+      \textcolor{wbBlue}{$A$} & 30 & 10 & general, impure (precision $0.75$) \\
+      \textcolor{wbOrange}{$B$} & 12 & 0 & medium, pure \\
+      \textcolor{wbGreen}{$C$} & 1 & 0 & a single positive \\
+      \bottomrule
+    \end{tabular}
+    \vspace{2mm}
+
+    For FOIL gain the parent is the empty rule: $p_0 = 40$, $n_0 = 60$.
+    \begin{intuition}
+      $A$ trades purity for coverage, $C$ is pure only by luck. Which one a learner
+      picks is decided almost entirely by the heuristic.
+    \end{intuition}
+    \column{0.42\textwidth}
+    \centering
+    \begin{tikzpicture}[xscale=0.075, yscale=0.075]
+      \draw[wbGrey, fill=wbLight] (0,0) rectangle (60,40);
+      \draw[wbOrange, dashed] (0,0) -- (60,40);
+      \node[ptA] (A) at (10,30) {}; \node[right, font=\scriptsize] at (A) {\ $A\,(10,30)$};
+      \node[ptB] (B) at (0,12) {}; \node[right, font=\scriptsize] at (B) {\ $B\,(0,12)$};
+      \node[ptC] (C) at (0,1) {}; \node[right, font=\scriptsize] at (C) {\ $C\,(0,1)$};
+      \fill[wbDark] (60,40) circle (1.2pt) node[above, font=\tiny] {empty rule};
+      \node[below, font=\scriptsize] at (30,-1) {$n$ (of $N = 60$)};
+      \node[rotate=90, font=\scriptsize] at (-5,20) {$p$ (of $P = 40$)};
+    \end{tikzpicture}
+    \figcaption{The three candidates in coverage space.}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example: the scores}
+  \footnotesize\renewcommand{\arraystretch}{0.9}
+  \begin{tabular}{@{}l l c c c l@{}}
+    \toprule
+    Heuristic & formula & $A\,(30,10)$ & $B\,(12,0)$ & $C\,(1,0)$ & winner \\
+    \midrule
+    precision & $p/(p+n)$ & 0.750 & \textbf{1.000} & \textbf{1.000} & $B = C$ \\
+    Laplace ($k=2$) & $(p+1)/(p+n+2)$ & 0.738 & \textbf{0.929} & 0.667 & $B$ \\
+    $m$-estimate ($m=10$) & $(p+4)/(p+n+10)$ & 0.680 & \textbf{0.727} & 0.455 & $B$ \\
+    CCP & $\frac{p/P}{p/P+n/N}$ & 0.818 & \textbf{1.000} & \textbf{1.000} & $B = C$ \\
+    entropy & $\sum_k \pi_k\log_2\pi_k$ & $-0.811$ & \textbf{0} & \textbf{0} & $B = C$ \\
+    \midrule
+    WRAcc & & \textbf{0.140} & 0.072 & 0.006 & $A$ \\
+    correlation & & \textbf{0.583} & 0.452 & 0.123 & $A$ \\
+    accuracy & $(p+N-n)/(P+N)$ & \textbf{0.800} & 0.720 & 0.610 & $A$ \\
+    relative cost ($c = 0.5$) & & \textbf{0.292} & 0.150 & 0.013 & $A$ \\
+    FOIL gain (empty parent) & bits & \textbf{27.21} & 15.86 & 1.32 & $A$ \\
+    \bottomrule
+  \end{tabular}
+  \vspace{1mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \begin{intuition}
+      Rotating heuristics (top) prefer pure $B$ and cannot rule out $C$;
+      coverage-aware ones (bottom) prefer $A$.
+    \end{intuition}
+    \column{0.48\textwidth}
+    \footnotesize e.g.\ WRAcc$(A) = 0.4\,(0.75 - 0.4) = 0.14$;
+    correlation$(A) = \frac{30\cdot 60 - 40\cdot 10}{\sqrt{40\cdot60\cdot40\cdot60}} = \frac{1400}{2400}$;
+    FOIL$(A) = 30\,(\log_2 0.75 - \log_2 0.4) = 30 \cdot 0.907$.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example: where the $m$-estimate changes its mind}
+  \begin{columns}[c]
+    \column{0.52\textwidth}
+    \centering
+    \begin{tikzpicture}
+      \begin{axis}[width=\linewidth, height=5.4cm, xmin=0, xmax=60, ymin=0.4, ymax=1.02,
+          xlabel={$m$}, ylabel={$m$-estimate}, tick label style={font=\scriptsize},
+          label style={font=\scriptsize}, legend style={font=\scriptsize, at={(0.97,0.97)}, anchor=north east},
+          grid=major, grid style={wbGrey!20}]
+        \addplot[wbBlue, thick, domain=0:60, samples=100] {(30+0.4*x)/(40+x)};
+        \addplot[wbOrange, thick, domain=0:60, samples=100] {(12+0.4*x)/(12+x)};
+        \addplot[wbGrey, dashed, domain=0:60] {0.4};
+        \draw[wbDark] (axis cs:17.65,0.4) -- (axis cs:17.65,0.643);
+        \node[font=\tiny, anchor=south west] at (axis cs:18,0.65) {$m^\ast \approx 17.6$};
+        \legend{{$A\,(30,10)$}, {$B\,(12,0)$}, {prior $0.4$}}
+      \end{axis}
+    \end{tikzpicture}
+    \column{0.45\textwidth}
+    \small Solve $\frac{30 + 0.4m}{40 + m} = \frac{12 + 0.4m}{12 + m}$:
+    \begin{formula}
+      \[ 6.8\,m = 120 \;\Rightarrow\; m^\ast = 17.65 \]
+    \end{formula}
+    \begin{itemize}\footnotesize
+      \item $m < 17.65$: pure $B$ wins ($m=10$: $0.727$ vs.\ $0.680$);
+      \item $m > 17.65$: general $A$ wins ($m=50$: $0.556$ vs.\ $0.516$).
+    \end{itemize}
+    \begin{idea}
+      Tuning $m$ literally chooses between a precision learner and a coverage learner,
+      which is why the search grid spans 1 to 22.466.
+    \end{idea}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example: which candidates may be emitted?}
+  \small Rule stopping filters the candidates before the strategy picks one
+  (one condition each; $C$ = 100 candidate conditions for MDL):
+  \vspace{2mm}
+
+  \footnotesize
+  \begin{tabular}{@{}l c c c l@{}}
+    \toprule
+    Criterion & $A\,(30,10)$ & $B\,(12,0)$ & $C\,(1,0)$ & \\
+    \midrule
+    minimum coverage ($p \ge 2$) & valid & valid & \textcolor{wbRed}{invalid} & \\
+    likelihood ratio: LRS & 20.21 & 21.99 & 1.83 & $\chi^2_1$ \\
+    \quad $p$-value ($\alpha = 0.05$) & $6.9\cdot10^{-6}$ & $2.7\cdot10^{-6}$ & \textcolor{wbRed}{0.176} & \\
+    MDL: bits saved $(p+n)[H(0.4) - H(\tfrac{p}{p+n})]$ & \textcolor{wbRed}{6.39} & 11.65 & \textcolor{wbRed}{0.97} & cost $\log_2 100 = 6.64$ \\
+    \bottomrule
+  \end{tabular}
+  \vspace{2mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \begin{intuition}
+      Both statistical filters remove the lucky rule $C$. Precision-like heuristics now
+      prefer $B$ for real, not by a tie.
+    \end{intuition}
+    \column{0.48\textwidth}
+    \begin{pitfall}[MDL and impurity]
+      $A$ saves only 6.39 bits: its 10 negatives still cost bits, so with one
+      condition out of 100 it is \emph{not} worth encoding.
+    \end{pitfall}
+  \end{columns}
+  \vspace{1mm}
+  \footnotesize $H(0.4) = 0.971$ bits, $H(0.75) = 0.811$ bits;
+  LRS$(A) = 2\,[30\ln\frac{30}{16} + 10\ln\frac{10}{24}]$.
+\end{frame}
+
+% =====================================================================
+\section{Rule stopping}
+% =====================================================================
+
+\begin{frame}{Rule stopping: which rules may be emitted}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small Rule stopping (pre-pruning) marks candidates \alert{invalid}: hill climbing
+    never moves to them, beam search never returns them. With none, every rule covering
+    at least one positive is valid.
+    \vspace{2mm}
+
+    \textbf{Minimum coverage}: at least $p_{\min}$ weighted positives (default 2;
+    searched over 1, 2, 5). Specialisation only shrinks coverage, so beam search also
+    drops such candidates from the beam.\\
+    \gain simplest, cheapest guard against tiny rules.\\
+    \loss a fixed count ignores data size and noise: scale it (e.g.\ 1--2\% of the training set).
+    \column{0.45\textwidth}
+    \textbf{Purity}: every candidate is valid, but refinement \emph{stops} once
+    precision reaches a threshold (default 0.9; searched over 0.8, 0.9, 0.95).\\
+    \gain shorter rules than growing to full purity; transparent meaning
+    (``90\% of the covered cases are of this class'').\\
+    \loss does not prevent small rules; on noisy data the threshold may never be reached.
+    \begin{intuition}
+      Rule stopping is the brake that hill climbing lacks and the filter that keeps
+      precision-like heuristics from returning one-example rules.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The likelihood-ratio test (CN2)}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \src{Clark \& Niblett (1989)}\\[2pt]
+    \small Covered class counts $f_k$ against the counts $e_k$ expected under the class
+    distribution of the current training set:
+    \begin{formula}
+      \[ \mathrm{LRS} = 2 \sum_k f_k \ln \frac{f_k}{e_k}, \qquad
+         e_k = (p + n)\,\frac{N_k}{P + N} \]
+    \end{formula}
+    with $N_k$ the class-$k$ count of the current training set.
+    The rule is valid when the $\chi^2$ $p$-value ($K-1$ degrees of freedom) is below
+    $\alpha$ (default 0.05; searched over 0.01, 0.05, 0.1).
+    \column{0.45\textwidth}
+    \begin{intuition}[Adapts to sample size]
+      Rules for small groups must be very pure; rules for large groups may be less so.
+      In the example, $C$ ($p=1$) is rejected although it is pure.
+    \end{intuition}
+    \gain the best-studied pre-pruning criterion.\\
+    \loss the threshold is a heuristic: the many tests are not corrected for multiplicity.
+    \begin{pitfall}
+      With small data it can reject every rule, and only the default rule is learned.
+      Relax $\alpha$ or switch to minimum coverage.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{MDL rule stopping (FOIL)}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \src{Quinlan (1990)}\\[2pt]
+    \small A rule must \alert{save more bits than it costs}. The labels of the $p+n$
+    covered examples cost $(p+n)\,H(\tfrac{P}{P+N})$ bits without the rule and
+    $(p+n)\,H(\tfrac{p}{p+n})$ with it; a rule of $L$ conditions out of $C$ candidates
+    costs $L \log_2 C$ bits:
+    \begin{formula}
+      \[ (p+n)\Big[H\big(\tfrac{P}{P+N}\big) - H\big(\tfrac{p}{p+n}\big)\Big] \;>\; L \log_2 C \]
+    \end{formula}
+    $H$ is the binary entropy in bits.
+    \column{0.42\textwidth}
+    \gain parameter-free; longer rules must earn their extra conditions.
+    \begin{pitfall}
+      An \emph{approximation} in the spirit of FOIL and RIPPER, not their exact encoding.
+      With many thresholds $\log_2 C$ is large and few rules qualify.
+    \end{pitfall}
+    \begin{usewhen}[Choosing rule stopping]
+      Likelihood ratio for CN2-style beam search, minimum coverage for a simple size
+      guard, none when rule pruning and theory stopping do the work (RIPPER, IREP).
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Rule pruning}
+% =====================================================================
+
+\begin{frame}{Grow, then prune}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small Before each rule, a random stratified fraction (default $\tfrac13$; searched
+    over $\tfrac14, \tfrac13, \tfrac12$) of the remaining examples is held out as the
+    \alert{pruning set}. The rule is grown on the rest, then simplified on the pruning set.
+    \vspace{2mm}
+
+    If the pruned rule is empty, or no longer covers its class at a higher rate than the
+    class prior on all remaining examples, the grown rule is kept.
+    \column{0.45\textwidth}
+    \centering
+    \begin{tikzpicture}[node distance=3mm and 3mm]
+      \node[gbox] (r) {remaining examples};
+      \node[box, below left=5mm and -4mm of r] (g) {grow set $\tfrac23$};
+      \node[obox, below right=5mm and -4mm of r] (p) {prune set $\tfrac13$};
+      \node[box, below=5mm of g] (gr) {grow rule\\(heuristic, strategy)};
+      \node[obox, below=5mm of p] (pr) {delete conditions\\(pruning metric)};
+      \draw[arr] (r) -- (g); \draw[arr] (r) -- (p);
+      \draw[arr] (g) -- (gr); \draw[arr] (gr) -- (pr); \draw[arr] (p) -- (pr);
+    \end{tikzpicture}
+  \end{columns}
+  \vspace{2mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \footnotesize
+    \gain much shorter, more general rules; robustness to label noise.\\
+    \gain makes hill climbing usable on noisy data.
+    \column{0.48\textwidth}
+    \footnotesize
+    \loss a third of the data is not used to grow each rule: hurts small data sets.\\
+    \loss results depend on the random state.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{REP, IREP and RIPPER pruning}
+  \small Pruning-set counts $p, n$ of the rule; $P, N$ of the pruning set.
+  \vspace{1mm}
+
+  \begin{description}[RIPPER]
+    \item[REP] \src{(Brunk \& Pazzani 1991)} Repeatedly delete the condition, \emph{anywhere}
+      in the rule, whose deletion does not lower the accuracy $\frac{p + N - n}{P+N}$.
+      Most thorough; evaluates every deletion, so slower.
+    \item[IREP] \src{(Fuernkranz \& Widmer 1994)} Delete a \emph{final sequence}: keep the
+      prefix that maximises $\frac{p + N - n}{P+N}$ (shorter on ties).
+    \item[RIPPER] \src{(Cohen 1995)} Keep the prefix that maximises
+      $v = \dfrac{p - n}{p + n}$ (shorter on ties).
+  \end{description}
+  \begin{intuition}
+    The accuracy metric also rewards a rule for the negatives it leaves \emph{uncovered}
+    ($N - n$). RIPPER's metric looks only at what the rule covers, so it prunes less
+    aggressively on imbalanced data.
+  \end{intuition}
+\end{frame}
+
+\begin{frame}{Worked example: IREP and RIPPER disagree}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \small A grown rule $c_1 \wedge c_2 \wedge c_3$; its prefixes on a pruning set with
+    $P = 20$, $N = 30$:
+    \vspace{2mm}
+
+    \footnotesize
+    \begin{tabular}{@{}lcccc@{}}
+      \toprule
+      Prefix & $p$ & $n$ & IREP $\frac{p+N-n}{P+N}$ & RIPPER $\frac{p-n}{p+n}$ \\
+      \midrule
+      $c_1$ & 18 & 10 & 0.76 & 0.286 \\
+      $c_1 \wedge c_2$ & 15 & 3 & \textbf{0.84} & 0.667 \\
+      $c_1 \wedge c_2 \wedge c_3$ & 10 & 1 & 0.78 & \textbf{0.818} \\
+      \bottomrule
+    \end{tabular}
+    \vspace{2mm}
+
+    \small IREP cuts $c_3$; RIPPER keeps the whole rule.
+    \column{0.42\textwidth}
+    \begin{intuition}
+      Dropping $c_3$ gains 5 positives and loses 2 negatives. Accuracy counts this as
+      $+5-2 = +3$ correct decisions; RIPPER's metric sees the precision fall from
+      $0.91$ to $0.83$.
+    \end{intuition}
+    \begin{idea}
+      Same rule, same pruning set: the metric alone decides how general the final rule is.
+    \end{idea}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Rule pruning alone does not stop the loop}
+  \begin{columns}[c]
+    \column{0.6\textwidth}
+    \includegraphics[width=\linewidth]{rules/pruning_effect.png}
+    \figcaption{Hill climbing, FOIL gain, frequency-ordered list; 600 examples with 15\%
+    flipped labels, 5-fold CV. Blue: rule stopping; vermilion: pruning without theory
+    stopping; orange: pruning with its theory stopping.}
+    \column{0.38\textwidth}
+    \footnotesize
+    \begin{itemize}
+      \item No brake: about 28 rules.
+      \item Rule stopping shrinks the theory moderately.
+      \item Pruning \emph{alone} is the worst variant: RIPPER pruning without MDL
+            drops to about 0.62 accuracy.
+      \item Pruning + theory stopping: 4--8 rules and the best accuracy; the full RIPPER
+            preset is best.
+    \end{itemize}
+  \end{columns}
+  \vspace{1mm}
+  \begin{pitfall}[Why]
+    Without theory stopping the loop continues until every positive is covered. The last
+    rules are learned on a handful of positives with tiny pruning sets, are pruned to one
+    or two conditions, and cover many negatives.
+  \end{pitfall}
+\end{frame}
+
+% =====================================================================
+\section{Theory stopping and post-processing}
+% =====================================================================
+
+\begin{frame}{Theory stopping: when the covering loop ends}
+  \small Checked after a rule is grown and pruned; if it fires, the rule is
+  \alert{discarded} and the loop ends. With none, the loop runs until all positives are
+  covered or no valid rule is found.
+  \vspace{2mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \textbf{Maximum number of rules}\\[2pt]
+    \footnotesize Stop after a fixed number of rules (per class; per model for ordered
+    lists; searched over 3, 5, 10, 20).\\
+    \gain a hard bound on model size, e.g.\ to fit a rule list on a slide.\\
+    \loss ignores the quality of the rules.
+    \column{0.48\textwidth}
+    \textbf{Accuracy on the prune set} (IREP)\\[2pt]
+    \footnotesize Stop when the new rule's precision on the pruning set is below 50\%
+    (on the grow set when there is no pruning set).\\
+    \gain cheap; stops as soon as rules become worse than guessing.\\
+    \loss on small classes the pruning set is small and the test noisy; IREP is known to
+    stop too early on some data sets \src{(Cohen 1995)}.
+  \end{columns}
+  \vspace{3mm}
+  \begin{idea}
+    Rule stopping asks ``is this \emph{rule} good enough?'', theory stopping ``is the
+    \emph{rule set} still improving?''. Pruning needs the second question answered.
+  \end{idea}
+\end{frame}
+
+\begin{frame}{MDL theory stopping (RIPPER)}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \small After each rule, the description length of the class's rule set:
+    \begin{formula}
+      \[ \mathrm{DL} = \sum_{\text{rules}} \text{bits(rule)} \;+\; \text{bits(exceptions)} \]
+    \end{formula}
+    exceptions = false positives among the covered and false negatives among the
+    uncovered examples. A rule of $k$ conditions out of $C$ candidates costs
+    \begin{formula}
+      \[ \tfrac12\big(\log_2(k+1) + S(C, k, k/C)\big) \]
+    \end{formula}
+    bits, with $S$ the bits to encode a subset of $k$ of $C$ items. Stop when DL exceeds
+    the smallest DL seen so far by more than the slack (default 64 bits; searched over 32, 64).
+    \column{0.42\textwidth}
+    \gain balances rule-set size against errors without a pruning set.\\
+    \gain less prone to stopping early than IREP's test.
+    \begin{pitfall}[Approximation]
+      An approximation of RIPPER's encoding \src{(Cohen 1995)}; the slack is a heuristic.
+    \end{pitfall}
+    \begin{usewhen}
+      With RIPPER pruning. In general use the criterion that belongs to the pruning method;
+      the maximum number of rules when you need a size bound.
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Post-processing: RIPPER optimisation}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \src{Cohen (1995)}\\[2pt]
+    \footnotesize For each of $R$ rounds (default 2; searched over 1, 2), every rule $r_i$ of the
+    class is compared with two variants, both learned on the class data not covered by
+    the other rules:
+    \begin{itemize}\footnotesize
+      \item \textbf{replacement}: a new rule grown and pruned from scratch;
+      \item \textbf{revision}: $r_i$ grown further, then pruned.
+    \end{itemize}
+    The variant giving the \alert{whole rule set} the smallest description length is kept.
+    Then rules are added for still-uncovered positives, and rules whose removal shortens
+    the description length are deleted.
+    \column{0.42\textwidth}
+    \centering
+    \begin{tikzpicture}[node distance=4mm and 2mm, every node/.style={font=\tiny}]
+      \node[gbox] (ri) {rule $r_i$};
+      \node[box, below=5mm of ri] (orig) {original};
+      \node[box, left=4mm of orig] (rep) {replacement};
+      \node[box, right=4mm of orig] (rev) {revision};
+      \node[obox, below=6mm of orig] (dl) {smallest DL of the rule set};
+      \draw[arr] (ri) -- (rep); \draw[arr] (ri) -- (orig); \draw[arr] (ri) -- (rev);
+      \draw[arr] (rep) -- (dl); \draw[arr] (orig) -- (dl); \draw[arr] (rev) -- (dl);
+    \end{tikzpicture}
+    \vspace{1mm}
+
+    \footnotesize
+    \gain repairs the greedy, one-rule-at-a-time construction; in RIPPER much of the
+    gain over IREP.\\
+    \loss several times slower than the covering loop.
+  \end{columns}
+  \vspace{2mm}
+  \begin{pitfall}[Simplified]
+    Variants are pruned with the configured rule pruning on a random pruning set, not with
+    RIPPER's whole-rule-set pruning metric. No effect with ordered lists (applied per class);
+    revision needs top-down refinement.
+  \end{pitfall}
+\end{frame}
+
+% =====================================================================
+\section{Model types and prediction}
+% =====================================================================
+
+\begin{frame}{Three model types}
+  \footnotesize
+  \begin{columns}[T]
+    \column{0.32\textwidth}
+    \textbf{Frequency-ordered} (RIPPER)\\[2pt]
+    Classes from the least to the most frequent; each class's rule set is learned
+    against all remaining classes, then its examples and those covered are removed. The
+    largest class gets no rules: it is the default.\\[2pt]
+    \gain few rules; natural for two classes with a minority ``positive'' class.\\
+    \loss later rules are valid only after earlier ones failed.
+    \column{0.32\textwidth}
+    \textbf{Ordered} (CN2)\\[2pt]
+    All classes at once: each rule predicts the class that scores best, \emph{all}
+    covered examples are removed, until one class is left.\\[2pt]
+    \gain compact, accurate lists; each rule picks the class easiest to describe next.\\
+    \loss rule $i$ means ``conditions of $i$ AND none of the earlier rules'';
+    post-processing is ignored.
+    \column{0.32\textwidth}
+    \textbf{Unordered} (CN2 unordered, PRISM, FOIL)\\[2pt]
+    An independent rule set per class against all others; only covered
+    \emph{positives} are removed after each rule.\\[2pt]
+    \gain every rule is a stand-alone statement: the most interpretable; all classes
+    are described.\\
+    \loss more rules, slower; overlaps between classes need conflict resolution.
+  \end{columns}
+  \vspace{3mm}
+  \begin{intuition}
+    In a decision list, a rule \emph{cannot be read alone}: it inherits the negation of all
+    rules above it. A rule set pays for independent readability with more rules and a
+    conflict-resolution step.
+  \end{intuition}
+\end{frame}
+
+\begin{frame}{Model types on the same data}
+  \centering
+  \includegraphics[width=0.88\linewidth]{rules/model_types.png}
+  \raggedright
+  \figcaption{Decision regions on the same three-class data. CN2 ordered list: 11 rules;
+  CN2 unordered rule set: 31 rules; RIPPER frequency-ordered list: 3 rules, because the
+  largest class is described only by the default rule.}
+  \vspace{2mm}
+  \begin{idea}
+    The frequency-ordered list needs the fewest rules because the largest class costs none;
+    the unordered set describes every class on its own and needs the most.
+  \end{idea}
+\end{frame}
+
+\begin{frame}{Conflict resolution, default rule, probabilities}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \textbf{Conflict resolution} (unordered sets only)
+    \begin{itemize}\footnotesize
+      \item \textbf{coverage} (CN2 unordered, default): sum the class counts of all
+            firing rules, apply the Laplace correction;
+      \item \textbf{Laplace} (PRISM): the firing rule with the highest Laplace accuracy decides.
+    \end{itemize}
+    \textbf{Default rule} --- for examples no rule covers:
+    \begin{itemize}\footnotesize
+      \item \textbf{uncovered} (CN2, default): class distribution of the training examples no
+            rule covers (all of them if everything is covered); the natural ``else'';
+      \item \textbf{majority} (PRISM): distribution of the whole training set; stable when
+            very few examples are left uncovered.
+    \end{itemize}
+    \column{0.46\textwidth}
+    \textbf{Probabilities}: every rule, including the default, predicts Laplace-corrected
+    class frequencies
+    \begin{formula}
+      \[ \hat P(k \mid \text{rule}) = \frac{f_k + 1}{\sum_j f_j + K} \]
+    \end{formula}
+    \small so probabilities are never exactly 0 or 1.
+    \begin{intuition}
+      Two firing rules $[20, 0]$ and $[3, 5]$: coverage sums to $[23, 5]$, giving
+      $\tfrac{24}{30} = 0.8$ for class 1; the Laplace choice uses the first rule alone,
+      $\tfrac{21}{22} = 0.95$.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Choosing a model type}
+  \small
+  \begin{tabularx}{\textwidth}{@{}l l l L@{}}
+    \toprule
+    Model type & Classes with rules & Removed after a rule & Prediction \\
+    \midrule
+    frequency-ordered & all but the largest & all covered examples & first firing rule \\
+    ordered & any, rule by rule & all covered examples & first firing rule \\
+    unordered & every class & covered positives only & all firing rules, conflict resolution \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{2mm}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \begin{usewhen}[Choosing]
+      \textbf{Unordered} when each rule must be readable on its own and all classes described;
+      \textbf{frequency-ordered} for the smallest models and two-class problems with a minority
+      class of interest; \textbf{ordered} for compact multi-class lists, with entropy.
+    \end{usewhen}
+    \column{0.46\textwidth}
+    \begin{pitfall}[Reading decision lists]
+      In the RIPPER list ``IF $a$ THEN 0, ELSE IF $b$ THEN 0, \dots'' the second rule's
+      region is $b \wedge \neg a$; quoting rule 2 alone overstates what it covers.
+    \end{pitfall}
+    \small The model type also fixes which examples are \emph{removed}, and therefore what
+    every later rule is learned on --- it interacts with all the other components.
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Interactions}
+% =====================================================================
+
+\begin{frame}{Components interact}
+  \footnotesize
+  \begin{description}[Precision-like heuristics]
+    \item[Pruning $\times$ theory stop] rule pruning needs theory stopping: IREP pruning
+      + accuracy on prune set, RIPPER pruning + MDL are the designed pairs.
+    \item[Hill climbing] returns the last rule: with neither rule stopping nor pruning it
+      grows rules until they are pure. Beam search returns the best rule seen.
+    \item[Precision-like heuristics] precision, entropy and CCP score a one-example pure
+      rule as highly as any: add minimum coverage or the likelihood-ratio test.
+    \item[FOIL gain] relative to the parent rule: not comparable across lengths, so use it
+      with hill climbing.
+    \item[Ordered lists] each candidate is scored for every class: entropy is natural,
+      Laplace works too. Post-processing has no effect.
+    \item[Conflict resolution] is used only by unordered sets; the maximum number of rules
+      counts per class except for ordered lists.
+    \item[Cost] exhaustive search and bottom-up refinement are expensive: keep them out of
+      cross-validated searches over large data.
+  \end{description}
+\end{frame}
+
+\begin{frame}{Symptoms and their causes}
+  \small
+  \begin{tabularx}{\textwidth}{@{}R{4.2cm}L@{}}
+    \toprule
+    Symptom & Likely cause and remedy \\
+    \midrule
+    Only the default rule is learned & stopping too strict for the data size (likelihood ratio with a
+      small $\alpha$, MDL with many conditions): relax $\alpha$ or use minimum coverage \\
+    Hundreds of tiny rules & precision-like heuristic without rule stopping, or hill climbing without a brake \\
+    Pruning made it worse & add the matching theory stopping criterion \\
+    Results change between runs & rule pruning, bottom-up refinement and RIPPER optimisation are random:
+      fix the random state \\
+    Learning is slow / uses much memory & too many conditions: fewer thresholds; hill climbing instead
+      of beam; avoid exhaustive and bottom-up on more than a few hundred examples \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{3mm}
+  \begin{idea}
+    Almost every surprise is an \emph{interaction}: a component that is fine on its own lacks the
+    partner it was designed with.
+  \end{idea}
+\end{frame}
+
+% =====================================================================
+\section{Known algorithms in practice}
+% =====================================================================
+
+\begin{frame}{Presets on the breast cancer data}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small 569 examples, 30 numerical features, 5-fold CV.
+    \vspace{1mm}
+
+    \footnotesize
+    \begin{tabular}{@{}lccc@{}}
+      \toprule
+      Preset & Accuracy & Rules & Fit time (s) \\
+      \midrule
+      CN2 ordered & 0.926 & 17 & 0.76 \\
+      CN2 unordered & \textbf{0.953} & 31 & 3.0 \\
+      RIPPER & 0.938 & 4 & 1.36 \\
+      IREP & 0.902 & 3 & 0.24 \\
+      FOIL & 0.889 & 3 & 0.56 \\
+      PRISM & 0.951 & 44 & 2.06 \\
+      \bottomrule
+    \end{tabular}
+    \column{0.46\textwidth}
+    \begin{intuition}[The typical trade-off]
+      Unordered CN2 and PRISM are accurate but large; RIPPER is almost as accurate with a
+      tenth of the rules.
+    \end{intuition}
+  \end{columns}
+  \vspace{2mm}
+  \footnotesize\textbf{The RIPPER decision list} (one train/test split; counts: class 0 /
+  class 1 of the training examples reaching and satisfying the rule)\\[2pt]
+  \scriptsize
+  \begin{tabular}{@{}r l r@{}}
+    \toprule
+    1 & IF worst radius $> 16.98$ $\wedge$ mean texture $> 18.48$ THEN class 0 & $[109, 0]$ \\
+    2 & ELSE IF worst concave points $> 0.1327$ $\wedge$ worst texture $> 25.52$ THEN class 0 & $[24, 1]$ \\
+    3 & ELSE IF worst perimeter $> 117.5$ THEN class 0 & $[20, 1]$ \\
+    4 & ELSE IF worst concave points $> 0.1641$ THEN class 0 & $[2, 1]$ \\
+      & ELSE class 1 & $[4, 264]$ \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
+\begin{frame}{How close are the presets?}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small The presets follow the published designs, with these \alert{known approximations}:
+    \begin{itemize}\small
+      \item RIPPER's description length and its optimisation phase are simplified.
+      \item FOIL is propositional: it learns from a feature table, not first-order
+            relations; its stopping criterion is the approximate MDL rule stopping.
+      \item Numerical features use at most 32 candidate thresholds by default; the original
+            programs use all of them.
+      \item The original CN2 and RIPPER handle missing values in their own ways; here a
+            missing value never satisfies a condition.
+    \end{itemize}
+    \column{0.44\textwidth}
+    \begin{pitfall}
+      Numbers obtained with a preset are evidence about the \emph{component assignment},
+      not a re-run of the original program.
+    \end{pitfall}
+    \begin{idea}
+      Any preset is a starting point: overriding one component (e.g.\ CN2 unordered with
+      the $m$-estimate) gives a new learner that differs in exactly that decision.
+    \end{idea}
+    \small Categorical features are used without encoding; no scaling is needed; sample
+    weights enter every count. There is no rule regressor.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Searching the component space}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \textbf{A grid of 540 learners}\\[2pt]
+    \small
+    \begin{tabular}{@{}lr@{}}
+      \toprule
+      model types & 3 \\
+      search strategies (hill climbing, beam) & 2 \\
+      heuristics & 10 \\
+      rule stopping (none, min.\ coverage, LR) & 3 \\
+      rule pruning (none, IREP, RIPPER) & 3 \\
+      \midrule
+      & $= 540$ \\
+      \bottomrule
+    \end{tabular}
+    \vspace{2mm}
+
+    Narrow it (e.g.\ unordered + hill climbing: 90) before a cross-validated search.
+    \column{0.46\textwidth}
+    \begin{idea}[Evolutionary search]
+      The full catalogue --- with theory stopping, post-processing and parameters such as
+      $m$ or the beam width --- is searched with an evolutionary algorithm instead of
+      enumerated, as for trees \src{(Jovanović et al.\ 2014)}.
+    \end{idea}
+    \begin{pitfall}
+      Keep bottom-up refinement and exhaustive search out of such searches: they dominate
+      the run time.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Summary}
+  \begin{itemize}
+    \item A separate-and-conquer rule learner is a choice of components for
+          \textbf{nine sub-problems}; CN2 (ordered, unordered), RIPPER, IREP, FOIL and
+          PRISM are particular choices \src{(Fuernkranz 1999)}.
+    \item Key design questions the components answer:
+      \begin{itemize}\small
+        \item \emph{how} the rule space is searched (top-down / bottom-up; hill climbing, beam,
+              exhaustive; last versus best rule),
+        \item \emph{how good} a rule is (heuristics: rotating versus coverage-aware isometrics),
+        \item \emph{when} a rule may be emitted and \emph{how much} to cut back (rule stopping,
+              rule pruning),
+        \item \emph{when} the rule set is finished and whether to \emph{revise} it
+              (theory stopping, post-processing),
+        \item \emph{how} rules are combined (decision list or rule set, default rule).
+      \end{itemize}
+    \item Components interact: pruning needs theory stopping, precision needs rule stopping,
+          FOIL gain needs hill climbing. The white-box view makes these interactions explicit
+          and the design space searchable.
+  \end{itemize}
+\end{frame}
+
+\appendix
+
+\begin{frame}[allowframebreaks]{References}
+  \refsize
+  \begin{itemize}
+    \item Brunk, C., Pazzani, M. (1991). An investigation of noise-tolerant relational concept learning algorithms. \emph{Machine Learning Workshop}, 389--393.
+    \item Cendrowska, J. (1987). PRISM: An algorithm for inducing modular rules. \emph{International Journal of Man-Machine Studies} 27:349--370.
+    \item Cestnik, B. (1990). Estimating probabilities: a crucial task in machine learning. \emph{ECAI}, 147--149.
+    \item Clark, P., Niblett, T. (1989). The CN2 induction algorithm. \emph{Machine Learning} 3:261--283.
+    \item Clark, P., Boswell, R. (1991). Rule induction with CN2: some recent improvements. \emph{EWSL}, 151--163.
+    \item Cohen, W. W. (1995). Fast effective rule induction. \emph{ICML}, 115--123.
+    \item Dzeroski, S., Cestnik, B., Petrovski, I. (1993). Using the m-estimate in rule induction. \emph{Journal of Computing and Information Technology} 1:37--46.
+    \item Fuernkranz, J. (1994). Fossil: A robust relational learner. \emph{ECML}, 101--117.
+    \item Fuernkranz, J. (1999). Separate-and-conquer rule learning. \emph{Artificial Intelligence Review} 13:3--54.
+    \item Fuernkranz, J., Flach, P. A. (2005). ROC 'n' rule learning: towards a better understanding of covering algorithms. \emph{Machine Learning} 58:39--77.
+    \item Fuernkranz, J., Widmer, G. (1994). Incremental reduced error pruning. \emph{ICML}, 70--77.
+    \item Jovanović, M., Delibašić, B., Vukićević, M., Suknović, M., Martić, M. (2014). Evolutionary approach for automated component-based decision tree algorithm design. \emph{Intelligent Data Analysis} 18(1):63--77.
+    \item Lavrac, N., Flach, P., Zupan, B. (1999). Rule evaluation measures: a unifying view. \emph{ILP}, 174--185.
+    \item Lavrac, N., Kavsek, B., Flach, P., Todorovski, L. (2004). Subgroup discovery with CN2-SD. \emph{Journal of Machine Learning Research} 5:153--188.
+    \item Liu, W., Chawla, S., Cieslak, D. A., Chawla, N. V. (2010). A robust decision tree algorithm for imbalanced data sets. \emph{SIAM SDM}, 766--777.
+    \item Michalski, R. S. (1969). On the quasi-minimal solution of the general covering problem. \emph{International Symposium on Information Processing}, 125--128.
+    \item Quinlan, J. R. (1990). Learning logical definitions from relations. \emph{Machine Learning} 5:239--266.
+    \item Webb, G. I. (1995). OPUS: An efficient admissible algorithm for unordered search. \emph{Journal of Artificial Intelligence Research} 3:431--465.
+  \end{itemize}
+\end{frame}
+
+\end{document}

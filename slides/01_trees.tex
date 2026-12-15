@@ -1,0 +1,969 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+\usepackage{whibo-slides}
+
+\title{Component-Based Decision Trees}
+\subtitle{Sub-problems, components and the algorithms they form}
+\author{Sandro Radovanović \and Miloš Jovanović}
+\institute{Faculty of Organizational Sciences, University of Belgrade}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+\begin{frame}{Outline}
+  \setbeamertemplate{section in toc}[sections numbered]
+  \small
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \tableofcontents[sections={1-6}]
+    \column{0.48\textwidth}
+    \tableofcontents[sections={7-12}]
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{The idea}
+% =====================================================================
+
+\begin{frame}{Why decompose tree algorithms?}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \begin{itemize}\small
+      \item ID3, C4.5, CART, CHAID, QUEST, \dots\ are usually compared as
+            \alert{black boxes}: ``C4.5 beats CART on data set $D$''.
+      \item But they share most of their structure and differ in a few
+            \alert{design decisions}: the split measure, the type of
+            categorical split, the pruning rule.
+      \item A black-box comparison cannot tell \emph{which} decision made
+            the difference, and cannot propose a better combination.
+    \end{itemize}
+    \column{0.44\textwidth}
+    \begin{idea}[White-box view]
+      Cut tree induction into \textbf{sub-problems}. Solve each one by an
+      interchangeable \textbf{reusable component} (RC). An algorithm is an
+      assignment of components to sub-problems.
+    \end{idea}
+    \begin{intuition}
+      Known algorithms become points in a design space, and so does every
+      combination nobody has published yet.
+    \end{intuition}
+  \end{columns}
+  \vfill
+  \src{Delibašić, Jovanović, Vukićević, Suknović \& Obradović (2011), Component-based decision trees for classification, \emph{Intelligent Data Analysis} 15(5).}
+\end{frame}
+
+\begin{frame}{The generic decision tree (GDT)}
+  \centering
+  \begin{tikzpicture}[node distance=3.5mm and 4mm]
+    \node[gbox] (start) {node with cases $S$};
+    \node[box, right=of start] (stop) {Stop\\criteria};
+    \node[box, right=of stop] (ria) {Remove\\insignificant\\attributes};
+    \node[box, right=of ria] (sel) {Select\\attribute};
+    \node[box, right=of sel] (cs) {Create\\split};
+    \node[box, below=6mm of cs] (es) {Evaluate\\split};
+    \node[box, left=of es] (mv) {Handle\\missing\\values};
+    \node[gbox, left=of mv] (child) {grow every\\child};
+    \node[obox, below=6mm of child] (prune) {Prune tree};
+    \node[obox, right=of prune] (label) {Label leaves};
+    \node[leaf, left=8mm of stop, yshift=-11mm, font=\scriptsize] (lf) {leaf};
+    \draw[arr] (start) -- (stop);
+    \draw[arr] (stop) -- (ria);
+    \draw[arr] (ria) -- (sel);
+    \draw[arr] (sel) -- (cs);
+    \draw[arr] (cs) -- (es);
+    \draw[arr] (es) -- (mv);
+    \draw[arr] (mv) -- (child);
+    \draw[arr] (child.west) -| ($(start.south)+(-6mm,0)$) node[pos=0.75, left, font=\tiny] {recurse};
+    \draw[arr] (stop.south) |- (lf.east);
+    \draw[arr] (child.south) -- (prune);
+    \draw[arr] (prune) -- (label);
+  \end{tikzpicture}
+  \vspace{3mm}
+  \begin{itemize}\small
+    \item \textcolor{wbBlue}{Blue}: run at every node while the tree grows (top-down, recursive).
+          \textcolor{wbOrange}{Orange}: run once on the grown tree.
+    \item Components only see \alert{weighted class counts} (classification) or
+          $(w, wy, wy^2)$ (regression), so one skeleton serves classification,
+          regression, sample and class weights.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Sub-problems and their components}
+  \scriptsize
+  \begin{tabularx}{\textwidth}{@{}p{3.1cm}p{3.0cm}L@{}}
+    \toprule
+    Sub-problem & Parameter & Components \\
+    \midrule
+    Remove insignificant attr. & \param{remove\_insignificant} & none, chi-square / ANOVA filter \\
+    Select attribute & \param{attribute\_selection} & joint search, significance (QUEST), GUIDE, ctree, permutation, random \\
+    Create split (numerical) & \param{numerical\_split} & binary, quantile, random, multiway MDL, CHAID bins \\
+    Create split (categorical) & \param{categorical\_split} & binary, multiway, significant (CHAID), PCA ordering \\
+    Create split (oblique) & \param{oblique\_split} & none, CART-LC, OC1, Householder, LDA, logistic, random projection \\
+    Evaluate split & \param{split\_evaluation} & 19 measures: impurity, normalised, statistical, imbalance-insensitive, entropy families, AUC, Bayes \\
+    Stop criteria & several & depth, size, purity, gain, significance, number of leaves \\
+    Handle missing values & \param{missing\_values} & error, impute, majority, C4.5 fractional, surrogate \\
+    Label leaves & \param{leaf\_label} & majority, Laplace, $m$-estimate, naive Bayes, logistic \\
+    Prune tree & \param{pruning} & none, PEP, EBP, REP, cost-complexity (+CV), MEP, CVP, Fisher, MDL, OPT \\
+    \bottomrule
+  \end{tabularx}
+  \vfill
+  \normalsize
+  \begin{intuition}
+    Thousands of valid algorithms: each line is an independent choice.
+  \end{intuition}
+\end{frame}
+
+\begin{frame}{Notation used throughout}
+  \begin{columns}[c]
+    \column{0.55\textwidth}
+    A node holds $n$ cases; class $k\in\{1,\dots,K\}$ has $c_k$ cases, share $p_k = c_k/n$.\\[4pt]
+    A candidate split sends the cases to branches $b = 1,\dots,B$:
+    \begin{itemize}\small
+      \item $n_b$ cases in branch $b$,
+      \item $c_{bk}$ cases of class $k$ in branch $b$,
+      \item $p(k\mid b) = c_{bk}/n_b$ (confidence),
+      \item $P(b\mid k) = c_{bk}/c_k$ (class-conditional rate).
+    \end{itemize}
+    Most split measures are the \alert{decrease of an impurity} $I$:
+    \begin{formula}
+      \[\Delta I = I(\text{parent}) - \sum_{b} \frac{n_b}{n}\, I(b)\]
+    \end{formula}
+    \column{0.40\textwidth}
+    \centering
+    \begin{tikzpicture}[level distance=13mm, sibling distance=13mm]
+      \node[node circle, minimum size=9mm, align=center] {$n$\\[-2pt]\tiny$c_1,\dots,c_K$}
+        child {node[leaf] {$n_1$}}
+        child {node[leaf] {$n_2$}}
+        child {node[leaf] {$n_B$}};
+      \node[font=\tiny, wbGrey] at (0,-2.0) {$c_{bk}$ = class $k$ in branch $b$};
+    \end{tikzpicture}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Known algorithms as component assignments}
+  \scriptsize\renewcommand{\arraystretch}{0.95}
+  \begin{tabularx}{\textwidth}{@{}lLLLL@{}}
+    \toprule
+    Algorithm & Categorical split & Evaluate split & Other & Prune \\
+    \midrule
+    ID3 \src{(Quinlan 1986)} & multiway & information gain & --- & none \\
+    C4.5 \src{(Quinlan 1993)} & multiway & gain ratio & min.\ 2 cases per branch & error-based \\
+    CART \src{(Breiman et al.\ 1984)} & binary & Gini & surrogate splits & cost-complexity, CV + 1-SE \\
+    CHAID \src{(Kass 1980)} & significant groups & chi-square & significance stop & none \\
+    QUEST \src{(Loh \& Shih 1997)} & binary & Gini & attribute by significance & cost-complexity \\
+    ctree \src{(Hothorn et al.\ 2006)} & binary & chi-square & Bonferroni-adjusted tests & none \\
+    HDDT \src{(Cieslak \& Chawla 2008)} & binary & Hellinger distance & Laplace leaves & none \\
+    OC1 \src{(Murthy et al.\ 1994)} & binary & twoing & oblique hyperplanes & cost-complexity \\
+    Extra-Trees \src{(Geurts et al.\ 2006)} & binary & Gini & random attribute + threshold & none \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{4mm}
+  \begin{idea}
+    Each row is a point of one design space. Changing a single cell is a new,
+    equally valid algorithm --- and comparing the two isolates exactly one decision.
+  \end{idea}
+\end{frame}
+
+% =====================================================================
+\section{Selecting attributes}
+% =====================================================================
+
+\begin{frame}{Remove insignificant attributes}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    At every node, each attribute is tested for association with the class
+    \emph{on the node's cases}:
+    \begin{itemize}\small
+      \item categorical: Pearson's $\chi^2$ test of the category $\times$ class table,
+      \item numerical: one-way ANOVA $F$ test of the attribute's means across classes.
+    \end{itemize}
+    Only attributes with $p < \alpha$ remain split candidates; if none passes,
+    the most significant one is kept (or the node becomes a leaf).
+    \src{Loh \& Shih (1997); Delibašić et al.\ (2011)}
+    \column{0.42\textwidth}
+    \begin{intuition}
+      Fewer candidates in small, deep nodes means fewer chances to pick an
+      attribute that looks good \emph{by accident}.
+    \end{intuition}
+    \begin{pitfall}
+      ANOVA only sees differences of class \emph{means}: an attribute whose
+      class~1 lies at both ends of the range is removed, although a threshold
+      on it would be excellent. No multiple-testing correction.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Selection bias of the joint search}
+  \begin{columns}[c]
+    \column{0.43\textwidth}
+    ID3, C4.5 and CART search all attributes \emph{and} all split points
+    jointly and keep the best pair.
+    \begin{idea}[Why this is biased]
+      The best score is a \alert{maximum over candidates}. An attribute with
+      many distinct values offers more cut points, so its maximum is larger
+      --- even when it is unrelated to the class.
+    \end{idea}
+    \small Fix: decide \emph{which} attribute with a test that does not depend on
+    the number of candidates, then search \emph{where} to split.
+    \column{0.55\textwidth}
+    \includegraphics[width=\linewidth]{trees/selection_bias.png}
+    \figcaption{Four pure-noise attributes (2, 4, 10 values, continuous). The
+    joint Gini search picks the continuous one in about 65\% of the data sets;
+    the unbiased selections stay near $1/4$ each.}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Unbiased attribute selection: significance tests}
+  \small
+  \begin{description}[GUIDE]
+    \item[QUEST] \src{(Loh \& Shih 1997)} Choose the attribute with the smallest $p$-value of
+      $\chi^2$ (categorical) or ANOVA $F$ (numerical); search the split point on that attribute only.\\
+      \gain unbiased, one split search per node \quad \loss misses non-monotone effects.
+    \item[GUIDE] \src{(Loh 2002, 2009)} Cut every numerical attribute at its \alert{quartiles}
+      into 4 groups (missing values form a 5th group) and test group $\times$ class with $\chi^2$.
+      Regression: the class is replaced by the sign of the residual.\\
+      \gain unbiased, detects curvature \quad \loss coarse test, no interaction tests.
+    \item[ctree] \src{(Hothorn, Hornik \& Zeileis 2006)} As QUEST with Bonferroni-adjusted
+      $p$-values $\min(1, m\,p)$ over $m$ attributes; the node becomes a leaf if the best
+      adjusted $p \ge \alpha$.\\
+      \gain built-in stopping, small trees \quad \loss stops early on weak signals.
+  \end{description}
+  \begin{intuition}
+    Separating \emph{which} attribute (a test whose null distribution does not depend on the
+    number of cut points) from \emph{where} to split removes the selection bias.
+  \end{intuition}
+\end{frame}
+
+\begin{frame}{Unbiased attribute selection: permutation tests and randomness}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \textbf{Permutation tests} \src{(Frank \& Witten 1998)}\\[2pt]
+    \small For each attribute, compare its best split score with the best scores
+    obtained after permuting the class labels of the node $n_\text{perm}$ times:
+    \begin{formula}
+      \[ p = \frac{1 + \#\{\text{permutations scoring} \ge \text{observed}\}}{n_\text{perm} + 1} \]
+    \end{formula}
+    Split the attribute with the smallest $p$; make a leaf when $p \ge \alpha$.
+    \column{0.42\textwidth}
+    \begin{idea}
+      The null distribution is built for \emph{this} attribute, \emph{this} node and
+      \emph{this} split measure, so any measure becomes unbiased --- and the test is
+      exact in small nodes where $\chi^2$ approximations fail.
+    \end{idea}
+    \begin{pitfall}
+      Up to $n_\text{perm}$ extra split searches per attribute and node; the smallest
+      attainable $p$ is $1/(n_\text{perm}+1)$.
+    \end{pitfall}
+  \end{columns}
+  \vspace{2mm}
+  \small\textbf{Random subspace} \src{(Breiman 2001)}: a random subset of attributes per node
+  --- deliberately \emph{not} the best attribute, for diversity in ensembles.
+\end{frame}
+
+% =====================================================================
+\section{Creating splits}
+% =====================================================================
+
+\begin{frame}{Numerical attributes}
+  \begin{columns}[T]
+    \column{0.47\textwidth}
+    \footnotesize
+    Thresholds $t_1 < \dots < t_{B-1}$ halfway between distinct values.
+    \begin{description}[multiway MDL]\footnotesize
+      \item[binary] all cut points; the optimum (C4.5, CART).
+      \item[quantile] only $q-1$ quantiles (histogram trees).
+      \item[random] one uniform threshold (Extra-Trees).
+      \item[multiway MDL] recursive entropy discretisation, accepted while
+      \[\mathrm{Gain} > \tfrac{\log_2(N-1)+\Delta}{N}\]
+      \src{Fayyad \& Irani (1993)}
+      \item[CHAID] equal-frequency bins; adjacent bins merged while their
+            $\chi^2$ $p$-value exceeds $\alpha_\text{merge}$ \src{(Kass 1980)}.
+    \end{description}
+    \column{0.51\textwidth}
+    \includegraphics[width=\linewidth]{trees/numerical_splits.png}
+    \figcaption{Same 3-class attribute. Binary and quantile need a second split;
+    MDL finds both boundaries at once; CHAID keeps five intervals.}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Categorical attributes}
+  A categorical split partitions the $m$ categories of the node into groups.
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small
+    \begin{description}[significant]\small
+      \item[binary] best partition into two groups; exhaustive search over
+        $2^{m-1}-1$ partitions for small $m$ (CART).
+      \item[multiway] one branch per category (ID3, C4.5).
+      \item[significant] CHAID: merge the pair of groups whose class
+        distributions differ least while $p > \alpha_\text{merge}$; re-split
+        groups of $\ge 3$ categories if significant.
+      \item[PCA ordering] categories ordered along the first principal component
+        of their class distributions; only $m-1$ cuts scored.
+    \end{description}
+    \column{0.46\textwidth}
+    \begin{idea}[The ordering trick]
+      For two classes, sorting the categories by $p(+\mid \text{category})$ and
+      trying the $m-1$ cuts along this order finds the \emph{optimal}
+      binary partition \src{(Breiman et al.\ 1984)}. For $K>2$ classes the first
+      principal component of the class-distribution vectors keeps most of the
+      differences \src{(Coppersmith, Hong \& Hosking 1999)}.
+    \end{idea}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Oblique splits: beyond axis-parallel boxes}
+  \begin{columns}[c]
+    \column{0.42\textwidth}
+    \small
+    A univariate test cuts the space with axis-parallel lines; a diagonal
+    boundary needs a \emph{staircase} of splits. An oblique split tests a hyperplane
+    \begin{formula}
+      \[ w_1 x_1 + w_2 x_2 + \dots + w_d x_d \le t. \]
+    \end{formula}
+    \small At each node:
+    \begin{enumerate}\footnotesize
+      \item standardise the complete numerical attributes,
+      \item propose hyperplanes,
+      \item choose $t$ by an exact search along each direction,
+      \item compare with the best axis-parallel split; keep the better one.
+    \end{enumerate}
+    \column{0.56\textwidth}
+    \includegraphics[width=\linewidth]{trees/oblique_boundaries.png}
+    \figcaption{A wedge-shaped class region. The axis-parallel tree builds steps;
+    oblique trees follow the diagonals with fewer leaves.}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Oblique split components}
+  \footnotesize\renewcommand{\arraystretch}{0.95}
+  \begin{tabularx}{\textwidth}{@{}l l L@{}}
+    \toprule
+    Component & Kind & How the hyperplane is found \\
+    \midrule
+    CART-LC & search & from the best axis split, improve one coefficient at a time; each
+      coefficient optimised exactly (every case changes sides at one value) \src{(Breiman et al.\ 1984)} \\
+    OC1 & search & CART-LC + random jumps out of local optima + random restarts
+      \src{(Murthy, Kasif \& Salzberg 1994)} \\
+    Householder & direction & reflect each class's dominant covariance eigenvector onto an axis
+      \src{(HHCART, Wickramarachchi et al.\ 2016)} \\
+    LDA & direction & Fisher discriminant directions \src{(FACT/QUEST, Loh \& Vanichsetakul 1988)} \\
+    logistic & direction & logistic regression coefficients (threshold re-chosen by the measure) \\
+    random projection & direction & sparse $\pm 1$ random combinations \src{(Forest-RC; SPORF, Tomita et al.\ 2020)} \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{1mm}
+  \begin{intuition}
+    \emph{Search} components optimise the split measure directly; \emph{direction}
+    components take a direction from the geometry of the data and leave only $t$ to
+    the measure. Limit the attributes per hyperplane (2--3) to keep splits readable.
+  \end{intuition}
+\end{frame}
+
+% =====================================================================
+\section{Evaluating splits}
+% =====================================================================
+
+\begin{frame}{Impurity functions}
+  \begin{columns}[c]
+    \column{0.47\textwidth}
+    \begin{formula}
+      \vspace{-4pt}
+      \begin{align*}
+        \text{Entropy}\quad & H = -\textstyle\sum_k p_k \log_2 p_k \\
+        \text{Gini}\quad & G = 1 - \textstyle\sum_k p_k^2 \\
+        \text{Misclassification}\quad & E = 1 - \max_k p_k \\
+        \text{DKM}\quad & \textstyle\sum_k \sqrt{p_k(1-p_k)}
+      \end{align*}
+    \end{formula}
+    \small
+    Information gain (ID3), Gini decrease (CART), \dots{} are $\Delta I$ for these $I$.
+    \begin{intuition}
+      Concave impurities reward a split that makes one branch purer even if
+      no majority class changes; misclassification does not, so growth stalls.
+    \end{intuition}
+    \column{0.51\textwidth}
+    \includegraphics[width=\linewidth]{trees/impurity_curves.png}
+    \figcaption{Two-class impurities as a function of the class share $p$.}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example: the weather data}
+  \small
+  14 days, 9 \emph{play} / 5 \emph{don't}. \quad $H(\text{parent}) = 0.940$ bits, \quad $G(\text{parent}) = 0.459$.
+  \vspace{2mm}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \textbf{Outlook} (3 branches)\\[2pt]
+    \begin{tabular}{lccc}
+      \toprule & sunny & overcast & rain \\ \midrule
+      play & 2 & 4 & 3 \\ don't & 3 & 0 & 2 \\ \bottomrule
+    \end{tabular}
+    \column{0.45\textwidth}
+    \textbf{Humidity} (2 branches)\\[2pt]
+    \begin{tabular}{lcc}
+      \toprule & high & normal \\ \midrule
+      play & 3 & 6 \\ don't & 4 & 1 \\ \bottomrule
+    \end{tabular}
+  \end{columns}
+  \vspace{1.5mm}
+  \footnotesize
+  \begin{tabular}{lccc}
+    \toprule
+    Measure & Outlook & Humidity & Prefers \\
+    \midrule
+    Information gain $0.940 - \sum_b \frac{n_b}{n} H(b)$ & \textbf{0.247} & 0.152 & Outlook \\
+    Gini decrease & \textbf{0.116} & 0.092 & Outlook \\
+    Split information $H(n_b/n)$ & 1.577 & 1.000 & --- \\
+    Gain ratio IG / split information & \textbf{0.156} & 0.152 & Outlook (barely) \\
+    $\chi^2$ test, $-\log_{10} p$ \;(df 2 vs 1) & 0.770 & \textbf{1.026} & Humidity \\
+    \bottomrule
+  \end{tabular}
+  \vspace{1mm}
+  \begin{intuition}
+    The three-way split wins by raw gain; normalising for the number of branches
+    narrows the gap, and the significance test reverses the choice.
+  \end{intuition}
+\end{frame}
+
+\begin{frame}{The multiway bias and its corrections}
+  Gain and Gini never decrease when branches are refined, so an ID-like
+  attribute (one branch per case) has \alert{maximal gain}.
+  \vspace{2mm}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \begin{formula}
+      \vspace{-4pt}\small
+      \begin{align*}
+        \text{Gain ratio}\quad & \frac{\mathrm{IG}}{-\sum_b \frac{n_b}{n} \log_2 \frac{n_b}{n}} \\[2pt]
+        \text{Mantaras distance}\quad & 1 - d_N = \frac{\mathrm{IG}}{H(C, B)} \\[2pt]
+        \chi^2,\ G = 2n\ln 2\cdot\mathrm{IG} \quad & -\log_{10} p,\ \ (B{-}1)(K{-}1)\text{ df}
+      \end{align*}
+    \end{formula}
+    \src{Quinlan (1993); de Mántaras (1991); Kass (1980); Mingers (1989)}
+    \column{0.42\textwidth}
+    \footnotesize
+    \begin{itemize}
+      \item \textbf{Gain ratio}: divides by the entropy of the branch sizes ---
+            but a very \emph{unbalanced} split has a tiny denominator.
+      \item \textbf{Distance}: the joint entropy $H(C,B) \ge H(C)$, so the
+            denominator cannot collapse.
+      \item \textbf{Tests}: degrees of freedom compare splits with different $B$ fairly;
+            $-\log_{10} p = 1.3$ means $p = 0.05$.
+    \end{itemize}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Binary-only measures}
+  \begin{columns}[T]
+    \column{0.49\textwidth}
+    \textbf{Twoing} \src{(Breiman et al.\ 1984)}
+    \begin{formula}
+      \[ \frac{n_L n_R}{4 n^2} \Big( \sum_k \big| p(k\mid L) - p(k\mid R)\big| \Big)^2 \]
+    \end{formula}
+    \small Finds the split that best separates two \emph{groups of classes}:
+    balanced, interpretable top splits in many-class problems.
+    \column{0.49\textwidth}
+    \textbf{Kolmogorov--Smirnov} \src{(Friedman 1977)}
+    \begin{formula}
+      \[ \max_{j,k}\, \big| P(L\mid j) - P(L\mid k) \big| \]
+    \end{formula}
+    \small Uses only class-conditional rates, so it is insensitive to the class priors.
+  \end{columns}
+  \vspace{4mm}
+  \begin{pitfall}[Interaction]
+    Multiway candidates score $-\infty$: combined with multiway split
+    components (MDL, CHAID, multiway categorical) such candidates are never
+    chosen, and a node offering only multiway candidates becomes a leaf.
+  \end{pitfall}
+\end{frame}
+
+\begin{frame}{Imbalanced classes}
+  \begin{columns}[c]
+    \column{0.45\textwidth}
+    \small
+    With a rare class, impurities are dominated by the majority: isolating half
+    of the minority barely changes $\Delta I$.
+    \begin{formula}
+      \[ d_H = \sqrt{\sum_b \Big(\sqrt{P(b\mid +)} - \sqrt{P(b\mid -)}\Big)^2} \]
+    \end{formula}
+    \textbf{Hellinger} (HDDT) depends only on class-conditional rates: no
+    dependence on the prior at all \src{(Cieslak \& Chawla 2008; Cieslak et al.\ 2012)}.\\[3pt]
+    \textbf{CCP} (CCPDT) replaces the confidence $p(k\mid b)$ by the class confidence
+    proportion $P(b\mid k)/\sum_j P(b\mid j)$ inside entropy or Gini
+    \src{(Liu, Chawla, Cieslak \& Chawla 2010)}.
+    \column{0.53\textwidth}
+    \includegraphics[width=\linewidth]{trees/imbalance.png}
+    \figcaption{Same class-conditional rates, shrinking minority share. Left: Gini,
+    IG and gain ratio lose their score; Hellinger and KS do not. Right: their
+    preference between two splits changes with the prior.}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Entropy families and bias-corrected entropy}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \textbf{Tsallis and Rényi entropies} of order $q$ \src{(Maszczyk \& Duch 2008)}
+    \begin{formula}
+      \[ S_q = \frac{1 - \sum_k p_k^q}{q - 1}, \qquad H_q = \frac{\log_2 \sum_k p_k^q}{1-q} \]
+    \end{formula}
+    \small
+    \begin{itemize}
+      \item $q \to 1$: Shannon entropy; Tsallis $q = 2$: Gini.
+      \item One parameter interpolates and extrapolates between ID3 and CART:
+            small $q$ weighs rare classes more \src{(Wang, Song \& Xia 2015)}.
+    \end{itemize}
+    \column{0.47\textwidth}
+    \textbf{Grassberger entropy} \src{(Nowozin 2012)}
+    \begin{formula}
+      \[ \hat H = \log n - \frac1n \sum_k n_k\, G(n_k) \]
+    \end{formula}
+    \small with $G(n) = \psi(n) + \tfrac12(-1)^n\big(\psi(\tfrac{n+1}2) - \psi(\tfrac n2)\big)$.
+    \begin{intuition}
+      The plug-in entropy underestimates the entropy of small samples, so small,
+      apparently pure branches look better than they are; the corrected
+      estimate removes that optimism deep in the tree.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Asymmetric entropy, AUC and the Bayes factor}
+  \small
+  \begin{description}[Asymmetric]
+    \item[Asymmetric] \src{(Zighed, Ritschard \& Marcellin 2010)} maximal at the training
+      class distribution $w$, not at the uniform one:
+      \[ h_w(p) = \sum_k \frac{p_k(1-p_k)}{(1-2w_k)\,p_k + w_k^2}. \]
+      A branch that raises a rare class above its base rate counts as a clear gain.
+    \item[AUCsplit] \src{(Ferri, Flach \& Hernández-Orallo 2002)} branches ranked by
+      their share of the positive class define a ROC curve; score $=$ AUC $- 0.5$.
+      Optimises the \emph{ranking} quality of the tree, i.e.\ its probability estimates.
+    \item[Bayes] \src{(Buntine 1992)} log Bayes factor of the split against a leaf,
+      \[ \sum_b \log \mathrm{ML}(c_b) - \log \mathrm{ML}(c), \qquad
+         \mathrm{ML}(c) = \frac{\Gamma(K)}{\Gamma(n+K)} \prod_k \Gamma(c_k+1), \]
+      the Dirichlet-multinomial marginal likelihood: every extra branch costs
+      probability, a principled penalty for multiway splits.
+  \end{description}
+\end{frame}
+
+\begin{frame}{Choosing a split measure}
+  \scriptsize
+  \begin{tabularx}{\textwidth}{@{}l l L L@{}}
+    \toprule
+    Measure & Branches & Multiway bias & Class priors \\
+    \midrule
+    information gain, Gini, DKM & any & strong & sensitive (DKM: ranking-insensitive, 2 classes) \\
+    gain ratio & any & corrected (favours unbalanced splits) & sensitive \\
+    Mantaras distance & any & corrected & sensitive \\
+    $\chi^2$, $G$ statistic & any & corrected by degrees of freedom & sensitive \\
+    misclassification & any & weak & sensitive; weak criterion \\
+    twoing, Kolmogorov--Smirnov & binary & n/a & sensitive / insensitive \\
+    Hellinger, CCP & any & moderate & insensitive / largely insensitive \\
+    Tsallis, Rényi & any & strong & less sensitive for small $q$ \\
+    Grassberger & any & reduced (small branches cost) & sensitive \\
+    asymmetric entropy & any & strong & designed for imbalance \\
+    AUC & any & weak & insensitive (rank-based) \\
+    Bayes & any & corrected (each branch costs) & sensitive \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{2mm}
+  \begin{usewhen}[Rules of thumb]
+    Binary splits: measures differ little --- start with Gini or gain ratio.
+    Multiway splits: gain ratio, distance, $\chi^2$. Rare class: Hellinger or CCP.
+    Probability ranking: AUC. Significance scale: $\chi^2$ / $G$ with a threshold.
+  \end{usewhen}
+\end{frame}
+
+% =====================================================================
+\section{Stopping and missing values}
+% =====================================================================
+
+\begin{frame}{Stop criteria (pre-pruning)}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small
+    A node becomes a leaf when
+    \begin{itemize}
+      \item it is deep (\param{max\_depth}) or small (\param{min\_samples\_split}),
+      \item a branch would be too small (\param{min\_samples\_leaf}),
+      \item the best score is below \param{min\_gain},
+      \item the branch $\times$ class table is not significant (\param{stop\_alpha}),
+      \item a majority share exceeds \param{max\_purity},
+      \item best-first growth reached \param{max\_leaf\_nodes}: the frontier node with
+            the largest $n \times$score is split next.
+    \end{itemize}
+    \column{0.45\textwidth}
+    \begin{pitfall}[Short-sighted]
+      A split that looks useless can enable excellent splits below it:
+      on XOR data no single split reduces impurity, so a pre-pruned tree stops at the root.
+    \end{pitfall}
+    \centering
+    \begin{tikzpicture}[scale=0.55]
+      \draw[wbGrey] (0,0) rectangle (4,4); \draw[wbGrey, dashed] (2,0)--(2,4) (0,2)--(4,2);
+      \foreach \x/\y in {0.5/0.6,1.2/1.4,0.8/1.1,2.6/2.7,3.3/3.4,3.0/2.4}
+        \fill[wbBlue] (\x,\y) circle (2.5pt);
+      \foreach \x/\y in {0.6/2.6,1.4/3.3,1.0/3.0,2.7/0.5,3.4/1.3,3.0/0.9}
+        \fill[wbOrange] (\x,\y) circle (2.5pt);
+    \end{tikzpicture}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Handling missing values}
+  \begin{columns}[c]
+    \column{0.5\textwidth}
+    \footnotesize
+    \begin{description}[surrogate]\footnotesize
+      \item[impute] training mean / mode, before growing.
+      \item[majority] score on known values; missing cases follow the largest
+        branch \src{(Quinlan 1989)}.
+      \item[C4.5] score $\times$ fraction of known cases; a missing case goes
+        down \emph{every} branch with weight $\propto$ branch size; predictions
+        mix the reached leaves \src{(Quinlan 1993)}.
+      \item[surrogate] CART: backup splits on other attributes that best mimic
+        the primary split; used in order when the primary value is missing
+        \src{(Breiman et al.\ 1984)}.
+    \end{description}
+    \column{0.47\textwidth}
+    \includegraphics[width=\linewidth]{trees/missing_values.png}
+    \figcaption{Missing completely at random in six correlated attributes.
+    Surrogates exploit the correlation and lose least.}
+  \end{columns}
+  \vspace{1mm}
+  \begin{pitfall}
+    If values are missing \emph{not} at random, ``missing'' as its own category
+    or an indicator attribute often beats all four strategies.
+  \end{pitfall}
+\end{frame}
+
+% =====================================================================
+\section{Labelling leaves}
+% =====================================================================
+
+\begin{frame}{Leaf labels: from counts to probabilities}
+  \begin{columns}[c]
+    \column{0.48\textwidth}
+    \small Leaf with $n$ cases, $c_k$ of class $k$, $K$ classes:
+    \begin{formula}
+      \vspace{-4pt}
+      \begin{align*}
+        \text{majority}\quad & \frac{c_k}{n} \\
+        \text{Laplace}\quad & \frac{c_k + 1}{n + K} \\
+        m\text{-estimate}\quad & \frac{c_k + m\,\pi_k}{n + m}
+      \end{align*}
+    \end{formula}
+    \src{Provost \& Domingos (2003); Cestnik (1990)}\\[3pt]
+    Model leaves: naive Bayes (NBTree, \src{Kohavi 1996}) or logistic regression
+    (LMT, \src{Landwehr, Hall \& Frank 2005}) fitted per leaf.
+    \column{0.5\textwidth}
+    \includegraphics[width=\linewidth]{trees/leaf_labels.png}
+    \figcaption{Brier score and AUC vs.\ leaf size. Smoothing helps small leaves;
+    model leaves pay off only once leaves are large.}
+  \end{columns}
+  \vspace{1mm}
+  \begin{intuition}
+    A pure leaf of 2 cases is not certain: Laplace gives $3/4$, not $1$. The
+    $m$-estimate shrinks towards the prior $\pi$ instead of uniform --- better for imbalance.
+  \end{intuition}
+\end{frame}
+
+% =====================================================================
+\section{Pruning}
+% =====================================================================
+
+\begin{frame}{Post-pruning: the common pattern}
+  Grow the full tree, then replace a subtree $T_t$ by a leaf when the subtree
+  \alert{does not pay off} by an estimate of its error. Methods differ in the estimate:
+  \vspace{2mm}
+  \small
+  \begin{tabularx}{\textwidth}{@{}l l L@{}}
+    \toprule
+    Method & Direction & Error estimate \\
+    \midrule
+    Pessimistic (PEP) & top-down & training errors $+\tfrac12$ per leaf, plus one standard error \\
+    Error-based (EBP, C4.5) & bottom-up & upper confidence limit of the binomial error rate \\
+    Reduced error (REP) & bottom-up & errors on a held-out set \\
+    Cost-complexity (CART) & weakest link & training error $+ \alpha\cdot|\text{leaves}|$; $\alpha$ by CV + 1-SE \\
+    Minimum error (MEP) & bottom-up & Laplace-expected error rate \\
+    Critical value (CVP) & bottom-up & split score below a quantile of the lowest splits \\
+    Fisher & bottom-up & branch $\times$ class table not significant \\
+    MDL & bottom-up & bits to encode tree $+$ labels \\
+    OPT & dynamic prog. & fewest training errors for every number of leaves \\
+    \bottomrule
+  \end{tabularx}
+\end{frame}
+
+\begin{frame}{Pessimistic and error-based pruning}
+  \begin{columns}[T]
+    \column{0.49\textwidth}
+    \textbf{PEP} \src{(Quinlan 1987)}\\[2pt]
+    \small Continuity-corrected errors of the subtree $E_T = \sum_{\ell}(e_\ell + \tfrac12)$.
+    Replace by a leaf with $e$ errors if
+    \begin{formula}
+      \[ e + \tfrac12 \;\le\; E_T + \sqrt{\frac{E_T\,(n - E_T)}{n}} \]
+    \end{formula}
+    No extra data, fast, moderate.
+    \column{0.49\textwidth}
+    \textbf{EBP} \src{(Quinlan 1993)}\\[2pt]
+    \small Estimated errors of a leaf with $e$ errors in $n$ cases:
+    \begin{formula}
+      \[ \hat e = n \cdot U_{CF}(e, n) \]
+    \end{formula}
+    the upper limit of the binomial confidence interval at confidence $CF$
+    (default 0.25). Collapse when the leaf's $\hat e$ does not exceed the sum
+    of its children's. Smaller $CF$ $\Rightarrow$ more pruning.
+  \end{columns}
+  \vspace{3mm}
+  \begin{intuition}
+    Training errors are optimistic, so both methods inflate them --- PEP by a
+    fixed correction, EBP by a confidence bound that grows as leaves shrink.
+  \end{intuition}
+\end{frame}
+
+\begin{frame}{Cost-complexity pruning and the 1-SE rule}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small For every internal node $t$ with subtree $T_t$:
+    \begin{formula}
+      \[ g(t) = \frac{R(t) - R(T_t)}{|\mathrm{leaves}(T_t)| - 1} \]
+    \end{formula}
+    the increase in training error per removed leaf. Repeatedly collapse the
+    \alert{weakest link} (smallest $g$): a nested sequence of trees
+    $T_0 \supset T_1 \supset \dots \supset \{\text{root}\}$ with thresholds $\alpha_1 < \alpha_2 < \dots$
+    \src{(Breiman et al.\ 1984)}.
+    \column{0.45\textwidth}
+    \small \textbf{Choosing $\alpha$ by cross-validation}
+    \begin{enumerate}
+      \item grow a tree on each training fold and prune it along its own sequence;
+      \item measure its error on the held-out fold for every $\alpha$;
+      \item take the \alert{largest} $\alpha$ whose mean error is within one
+            standard error of the minimum (1-SE rule).
+    \end{enumerate}
+  \end{columns}
+  \vspace{2mm}
+  \begin{usewhen}
+    You want a small, reliable tree and can afford a few extra trees. The 1-SE
+    rule deliberately prefers smaller trees among statistically equivalent ones.
+  \end{usewhen}
+\end{frame}
+
+\begin{frame}{MDL pruning and optimal-size pruning}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \textbf{MDL} \src{(Mehta, Rissanen \& Agrawal 1995; Quinlan \& Rivest 1989)}\\[2pt]
+    \small Cost in bits of a leaf: the stochastic complexity of its labels
+    \begin{formula}
+      \[ \sum_k n_k \log_2 \tfrac{n}{n_k} + \tfrac{K-1}{2}\log_2\tfrac n2 + \log_2\tfrac{\pi^{K/2}}{\Gamma(K/2)} \]
+    \end{formula}
+    An internal node pays for its test and its children. Collapse when the
+    leaf is not more expensive. \emph{No parameter, no hold-out, no extra trees.}
+    \column{0.47\textwidth}
+    \textbf{OPT} \src{(Bohanec \& Bratko 1994)}\\[2pt]
+    \small Dynamic programming over the grown tree: for every node and every
+    number of leaves $s$, the pruned subtree with the \alert{fewest training
+    errors}. A node with $s$ leaves is either a leaf or distributes $s$ leaves
+    over its children (min-plus convolution).
+    \begin{intuition}
+      Answers ``the most accurate tree with at most 8 leaves'' exactly;
+      cost-complexity visits only the sizes on its weakest-link sequence.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Pruning methods compared}
+  \begin{columns}[c]
+    \column{0.62\textwidth}
+    \includegraphics[width=\linewidth]{trees/pruning_methods.png}
+    \column{0.36\textwidth}
+    \small Gini tree, 1000 cases, 15\% flipped labels.
+    \begin{itemize}
+      \item Unpruned: fits the noise.
+      \item REP, cost-complexity: few dozen leaves, most accuracy gained.
+      \item CV + 1-SE: smallest tree, by design.
+      \item MDL, OPT: small trees without parameters.
+      \item MEP, CVP: prune little here.
+    \end{itemize}
+  \end{columns}
+  \vspace{2mm}
+  \begin{usewhen}[Choosing]
+    CV cost-complexity for a small reliable tree; REP on large data; EBP/PEP for
+    C4.5-like trees; MDL without parameters; OPT when the size is prescribed;
+    Fisher for imbalance; \emph{no} pruning for ensemble members and
+    significance-stopped trees.
+  \end{usewhen}
+\end{frame}
+
+% =====================================================================
+\section{Regression trees}
+% =====================================================================
+
+\begin{frame}{Regression trees: the same skeleton}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small Node statistics $(w, wy, wy^2)$ instead of class counts; the
+    components that only need these statistics carry over.
+    \begin{description}[Friedman MSE]\small
+      \item[squared error] decrease of the weighted SSE (CART).
+      \item[Friedman MSE] $\propto w_L w_R(\bar y_L - \bar y_R)^2$ \src{(Friedman 2001)}.
+      \item[Poisson] decrease of the half Poisson deviance (counts).
+      \item[ANOVA $F$] $-\log_{10} p$ of the branch means (CHAID for continuous targets).
+    \end{description}
+    \column{0.45\textwidth}
+    \small
+    \begin{itemize}
+      \item Leaves predict the \textbf{mean} or the \textbf{median} (robust).
+      \item GUIDE replaces the class by the \textbf{sign of the residual}.
+      \item Oblique: a weighted least-squares direction.
+      \item Pruning: REP, cost-complexity (+CV), OPT with squared error.
+      \item Categorical binary splits: categories ordered by their mean target ---
+            exact for squared error.
+    \end{itemize}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Interactions}
+% =====================================================================
+
+\begin{frame}{Components interact}
+  \small
+  \begin{description}[Multiway $\times$ gain]
+    \item[Multiway $\times$ gain] gain, Gini, DKM never lose by more branches: with
+      multiway splits use gain ratio, distance or $\chi^2$.
+    \item[Binary-only measures] twoing and KS never choose multiway candidates.
+    \item[Significance $\times$ significance] $\chi^2$ scores, a significance stop,
+      ctree selection and Fisher pruning all stop growth --- combine at most one or two.
+    \item[Missing $\times$ pruning] C4.5 fractional cases reach many nodes and grow large
+      trees: prune. REP and CV pruning route held-out cases with the same strategy,
+      so they also judge it.
+    \item[Leaf models $\times$ size] naive Bayes / logistic leaves need large leaves.
+    \item[Weights] class and sample weights enter every component through the counts;
+      Hellinger and KS split choices ignore them by construction.
+  \end{description}
+  \begin{idea}
+    The white-box view makes these interactions explicit --- they are exactly what
+    the experiments of the WhiBo papers measure.
+  \end{idea}
+\end{frame}
+
+% =====================================================================
+\section{Known algorithms}
+% =====================================================================
+
+\begin{frame}{Presets: decision regions on two moons}
+  \begin{columns}[c]
+    \column{0.64\textwidth}
+    \includegraphics[width=\linewidth]{trees/preset_boundaries.png}
+    \column{0.34\textwidth}
+    \small Eight known algorithms rebuilt from components, on noisy two-moons data.
+    \begin{itemize}
+      \item Unpruned ID3 and Extra-Trees: many small regions.
+      \item Pruned or significance-stopped trees (C4.5, CART-CV, ctree, QUEST): much
+            simpler at similar accuracy.
+    \end{itemize}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The 80-algorithm space of the WhiBo paper}
+  \begin{columns}[c]
+    \column{0.5\textwidth}
+    Algorithms are named by four components, \textbf{RIA--CSC--ES--PT}:
+    \vspace{1mm}
+    \small
+    \begin{tabular}{@{}ll@{}}
+      \toprule
+      RIA & \texttt{C} chi-square/ANOVA, \texttt{!} none \\
+      CSC & \texttt{B}inary, \texttt{M}ultiway, \texttt{S}ignificant, \texttt{A}ll \\
+      ES & \texttt{C} $\chi^2$, \texttt{I} gain, \texttt{GR}, \texttt{G}ini, \texttt{D}istance \\
+      PT & \texttt{P}essimistic, \texttt{!} none \\
+      \bottomrule
+    \end{tabular}
+    \vspace{2mm}
+    $2 \times 4 \times 5 \times 2 = 80$ algorithms, e.g.
+    \begin{itemize}
+      \item \texttt{!-B-G-!}: CART without pruning
+      \item \texttt{!-M-GR-P}: C4.5 with pessimistic pruning
+      \item \texttt{C-S-D-!}: filter + CHAID groups + distance
+    \end{itemize}
+    \column{0.46\textwidth}
+    \begin{idea}[Experimental use]
+      Run all algorithms on many data sets and compare them component by
+      component: the 5$\times$2cv $F$ test, win/draw/loss counts, and rules
+      describing \emph{when} a component wins \src{(Delibašić et al.\ 2011)}.
+    \end{idea}
+    \begin{idea}[Automatic design]
+      Search the space with an evolutionary algorithm instead of enumerating it
+      \src{(Jovanović et al.\ 2014)}.
+    \end{idea}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Summary}
+  \begin{itemize}
+    \item A decision tree algorithm is a choice of components for
+          \textbf{ten sub-problems}; ID3, C4.5, CART, CHAID, QUEST, ctree, HDDT,
+          OC1 and Extra-Trees are particular choices.
+    \item Key design questions the components answer:
+      \begin{itemize}\small
+        \item \emph{which} attribute (bias of the joint search, unbiased tests),
+        \item \emph{how} to split (binary, multiway, grouped, oblique),
+        \item \emph{how good} a split is (impurity, normalisation, significance, imbalance, ranking, Bayes),
+        \item \emph{when} to stop and \emph{how much} to prune,
+        \item what to do with \emph{missing values} and how to \emph{label leaves}.
+      \end{itemize}
+    \item Components interact; the white-box view makes the interactions measurable
+          and the design space searchable.
+  \end{itemize}
+\end{frame}
+
+\appendix
+
+\begin{frame}[allowframebreaks]{References}
+  \refsize
+  \begin{itemize}
+    \item Bohanec, M., Bratko, I. (1994). Trading accuracy for simplicity in decision trees. \emph{Machine Learning} 15:223--250.
+    \item Breiman, L. (2001). Random forests. \emph{Machine Learning} 45:5--32.
+    \item Breiman, L., Friedman, J. H., Olshen, R. A., Stone, C. J. (1984). \emph{Classification and Regression Trees}. Wadsworth.
+    \item Buntine, W. (1992). Learning classification trees. \emph{Statistics and Computing} 2(2):63--73.
+    \item Cestnik, B. (1990). Estimating probabilities: a crucial task in machine learning. \emph{ECAI}, 147--149.
+    \item Cieslak, D. A., Chawla, N. V. (2008). Learning decision trees for unbalanced data. \emph{ECML PKDD}.
+    \item Cieslak, D. A., Hoens, T. R., Chawla, N. V., Kegelmeyer, W. P. (2012). Hellinger distance decision trees are robust and skew-insensitive. \emph{Data Mining and Knowledge Discovery} 24:136--158.
+    \item Coppersmith, D., Hong, S. J., Hosking, J. R. M. (1999). Partitioning nominal attributes in decision trees. \emph{Data Mining and Knowledge Discovery} 3(2):197--217.
+    \item de Mántaras, R. L. (1991). A distance-based attribute selection measure for decision tree induction. \emph{Machine Learning} 6:81--92.
+    \item Delibašić, B., Jovanović, M., Vukićević, M., Suknović, M., Obradović, Z. (2011). Component-based decision trees for classification. \emph{Intelligent Data Analysis} 15(5).
+    \item Fayyad, U. M., Irani, K. B. (1993). Multi-interval discretization of continuous-valued attributes for classification learning. \emph{IJCAI}, 1022--1027.
+    \item Ferri, C., Flach, P., Hernández-Orallo, J. (2002). Learning decision trees using the area under the ROC curve. \emph{ICML}, 139--146.
+    \item Frank, E., Witten, I. H. (1998). Using a permutation test for attribute selection in decision trees. \emph{ICML}, 152--160.
+    \item Friedman, J. H. (1977). A recursive partitioning decision rule for nonparametric classification. \emph{IEEE Trans.\ Computers} C-26:404--408.
+    \item Friedman, J. H. (2001). Greedy function approximation: a gradient boosting machine. \emph{Annals of Statistics} 29:1189--1232.
+    \item Geurts, P., Ernst, D., Wehenkel, L. (2006). Extremely randomized trees. \emph{Machine Learning} 63:3--42.
+    \item Hothorn, T., Hornik, K., Zeileis, A. (2006). Unbiased recursive partitioning: a conditional inference framework. \emph{J.\ Comput.\ Graph.\ Stat.} 15:651--674.
+    \item Jovanović, M., Delibašić, B., Vukićević, M., Suknović, M., Martić, M. (2014). Evolutionary approach for automated component-based decision tree algorithm design. \emph{Intelligent Data Analysis} 18(1):63--77.
+    \item Kass, G. V. (1980). An exploratory technique for investigating large quantities of categorical data. \emph{Applied Statistics} 29:119--127.
+    \item Kohavi, R. (1996). Scaling up the accuracy of naive-Bayes classifiers: a decision-tree hybrid. \emph{KDD}, 202--207.
+    \item Landwehr, N., Hall, M., Frank, E. (2005). Logistic model trees. \emph{Machine Learning} 59:161--205.
+    \item Liu, W., Chawla, S., Cieslak, D. A., Chawla, N. V. (2010). A robust decision tree algorithm for imbalanced data sets. \emph{SIAM SDM}, 766--777.
+    \item Loh, W.-Y. (2002). Regression trees with unbiased variable selection and interaction detection. \emph{Statistica Sinica} 12:361--386.
+    \item Loh, W.-Y. (2009). Improving the precision of classification trees. \emph{Annals of Applied Statistics} 3(4):1710--1737.
+    \item Loh, W.-Y., Shih, Y.-S. (1997). Split selection methods for classification trees. \emph{Statistica Sinica} 7:815--840.
+    \item Loh, W.-Y., Vanichsetakul, N. (1988). Tree-structured classification via generalized discriminant analysis. \emph{JASA} 83(403):715--725.
+    \item Maszczyk, T., Duch, W. (2008). Comparison of Shannon, Rényi and Tsallis entropy used in decision trees. \emph{ICAISC}, 643--651.
+    \item Mehta, M., Rissanen, J., Agrawal, R. (1995). MDL-based decision tree pruning. \emph{KDD}, 216--221.
+    \item Mingers, J. (1987). \emph{Journal of the Operational Research Society} 38:303--311 (critical value pruning).
+    \item Mingers, J. (1989). An empirical comparison of selection measures for decision-tree induction. \emph{Machine Learning} 3:319--342.
+    \item Murthy, S. K., Kasif, S., Salzberg, S. (1994). A system for induction of oblique decision trees. \emph{JAIR} 2:1--32.
+    \item Niblett, T., Bratko, I. (1986). Learning decision rules in noisy domains. \emph{Research and Development in Expert Systems III}, 25--34.
+    \item Nowozin, S. (2012). Improved information gain estimates for decision tree induction. \emph{ICML}.
+    \item Provost, F., Domingos, P. (2003). Tree induction for probability-based ranking. \emph{Machine Learning} 52:199--215.
+    \item Quinlan, J. R. (1986). Induction of decision trees. \emph{Machine Learning} 1:81--106.
+    \item Quinlan, J. R. (1987). Simplifying decision trees. \emph{Int.\ J.\ Man-Machine Studies} 27:221--234.
+    \item Quinlan, J. R. (1989). Unknown attribute values in induction. \emph{Proc.\ 6th Int.\ Workshop on Machine Learning}, 164--168.
+    \item Quinlan, J. R. (1993). \emph{C4.5: Programs for Machine Learning}. Morgan Kaufmann.
+    \item Quinlan, J. R., Rivest, R. L. (1989). Inferring decision trees using the minimum description length principle. \emph{Information and Computation} 80(3):227--248.
+    \item Tomita, T. M., Browne, J., Shen, C., et al.\ (2020). Sparse projection oblique randomer forests. \emph{JMLR} 21(104):1--39.
+    \item Wang, Y., Song, C., Xia, S.-T. (2015). Unifying decision trees split criteria using Tsallis entropy. arXiv:1511.08136.
+    \item Wickramarachchi, D. C., Robertson, B. L., Reale, M., Price, C. J., Brown, J. (2016). HHCART: an oblique decision tree. \emph{Comput.\ Stat.\ Data Anal.} 96:12--23.
+    \item Zighed, D. A., Ritschard, G., Marcellin, S. (2010). Asymmetric and sample size sensitive entropy measures for supervised learning. \emph{Advances in Intelligent Information Systems}, Springer, 27--42.
+  \end{itemize}
+\end{frame}
+
+\end{document}

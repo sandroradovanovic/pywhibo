@@ -174,7 +174,10 @@ def search_space_from_catalogue(estimator, include=None, exclude=None, with_para
         genes.append(Gene(registry.parameter, alleles, conditional, "component",
                           registry.sub_problem))
     if with_parameters:
-        extra = getattr(type(estimator), "_search_parameters", None) or {}
+        extra = getattr(type(estimator), "_search_parameters", None)
+        if callable(extra):
+            extra = extra()
+        extra = extra or {}
         taken = {g.name for g in genes}
         for name, values in extra.items():
             if name in params and name not in taken and len(values) > 0:

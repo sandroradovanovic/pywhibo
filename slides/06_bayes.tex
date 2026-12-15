@@ -1,0 +1,1403 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+\usepackage{whibo-slides}
+
+% ------------------------------------------------------------ deck-specific
+\tikzset{
+  cls/.style={circle, draw=wbOrange, fill=wbOrange!18, minimum size=6.5mm,
+              inner sep=0.5pt, font=\scriptsize},
+  att/.style={circle, draw=wbBlue, fill=wbBlue!10, minimum size=6.5mm,
+              inner sep=0.5pt, font=\scriptsize},
+  attoff/.style={circle, draw=wbGrey!60, fill=wbLight, text=wbGrey,
+              minimum size=6.5mm, inner sep=0.5pt, font=\scriptsize},
+  carr/.style={-{Stealth[length=3pt]}, wbGrey!80},
+  darr/.style={-{Stealth[length=3.5pt]}, thick, wbOrange},
+}
+% a small Bayesian network classifier: class on top, four attributes below
+\newcommand{\minibn}[2]{%
+  \begin{tikzpicture}[baseline]
+    \node[font=\scriptsize\bfseries, wbDark] at (1.2,1.75) {#1};
+    \node[cls] (C) at (1.2,1.1) {$C$};
+    \foreach \i in {1,...,4} {\node[att] (X\i) at ({(\i-1)*0.8},0) {$X_{\i}$};}
+    \foreach \i in {1,...,4} {\draw[carr] (C) -- (X\i);}
+    #2
+  \end{tikzpicture}}
+
+\title{Component-Based Bayesian Network Classifiers}
+\subtitle{From naive Bayes to TAN, KDB and AODE by changing one component}
+\author{Sandro Radovanović \and Miloš Jovanović}
+\institute{Faculty of Organizational Sciences, University of Belgrade}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+\begin{frame}{Outline}
+  \setbeamertemplate{section in toc}[sections numbered]
+  \small
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \tableofcontents[sections={1-5}]
+    \column{0.48\textwidth}
+    \tableofcontents[sections={6-10}]
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{The idea}
+% =====================================================================
+
+\begin{frame}{Why decompose Bayesian network classifiers?}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \begin{itemize}\small
+      \item Naive Bayes, selective naive Bayes, TAN, FAN, KDB and AODE are
+            usually presented as \alert{separate algorithms}.
+      \item Yet all of them compute the same kind of posterior and differ in a
+            few \alert{design decisions}: which attribute dependencies are
+            allowed, how probabilities are estimated from counts, and what
+            happens to numerical attributes.
+      \item ``TAN beats naive Bayes'' mixes these decisions: was it the
+            structure, the smoothing (TAN is usually run with back-off) or the
+            discretization?
+    \end{itemize}
+    \column{0.44\textwidth}
+    \begin{idea}[White-box view]
+      Three \textbf{sub-problems} --- numerical attributes, structure,
+      parameter estimation --- each solved by an interchangeable
+      \textbf{reusable component}. A classifier is an assignment of
+      components to sub-problems.
+    \end{idea}
+    \begin{intuition}
+      Every combination is valid, so the family spans the range from naive
+      Bayes to AODE in single parameter changes.
+    \end{intuition}
+  \end{columns}
+  \vfill
+  \src{Component-based design as in Delibašić, Jovanović, Vukićević, Suknović \& Obradović (2011); Bayesian network classifiers: Friedman, Geiger \& Goldszmidt (1997).}
+\end{frame}
+
+\begin{frame}{One model, one prediction rule}
+  \begin{columns}[c]
+    \column{0.55\textwidth}
+    A \alert{Bayesian network classifier} is a Bayesian network in which the
+    class $C$ is a parent of every attribute; the attributes may also have
+    \emph{attribute parents} $\mathrm{pa}_j$.
+    \begin{formula}
+      \[ P(c \mid \mathbf{x}) \;\propto\; P(c) \prod_{j=1}^{d} P(x_j \mid c, \mathrm{pa}_j) \]
+    \end{formula}
+    \small
+    \begin{itemize}
+      \item Predict the class with the largest posterior.
+      \item Computed in logs: $\log P(c) + \sum_j \log P(x_j\mid c,\mathrm{pa}_j)$,
+            then normalised over the classes.
+      \item Naive Bayes: $\mathrm{pa}_j = \emptyset$ for every $j$.
+    \end{itemize}
+    \column{0.40\textwidth}
+    \centering
+    \begin{tikzpicture}
+      \node[cls] (C) at (1.5,1.4) {$C$};
+      \foreach \i in {1,...,4} {\node[att] (X\i) at ({(\i-1)*1.0},0) {$X_{\i}$};}
+      \foreach \i in {1,...,4} {\draw[carr] (C) -- (X\i);}
+      \draw[darr] (X1) to[bend right=35] (X2);
+      \draw[darr] (X2) to[bend right=35] (X3);
+      \draw[darr] (X1) to[bend right=40] (X4);
+      \node[font=\tiny, wbGrey, align=center] at (1.5,-1.15)
+        {grey: class $\to$ every attribute\\
+         \textcolor{wbOrange}{orange}: attribute parents $\mathrm{pa}_j$};
+    \end{tikzpicture}
+    \vspace{2mm}
+    \begin{intuition}
+      Each orange arrow lets an attribute's distribution change with the
+      value of another attribute, \emph{within} each class.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The generic Bayesian network classifier}
+  \centering
+  \begin{tikzpicture}
+    \node[gbox] (data) at (0,0) {training data\\$X$, $y$, weights};
+    \node[box] (num) at (2.1,0) {Numerical\\attributes};
+    \node[gbox] (disc) at (4.55,0.9) {discretize\\$\to$ discrete attribute};
+    \node[gbox] (dens) at (4.55,-0.9) {keep numerical\\$\to$ density};
+    \node[box] (struct) at (7.05,0.9) {Structure:\\attribute parents\\(discrete only)};
+    \node[box] (est) at (9.4,0.9) {Parameter\\estimation:\\$P(x_j\mid c,\mathrm{pa}_j)$};
+    \node[gbox] (fitd) at (8.2,-0.9) {fit $p(x_j\mid c)$\\(class-only parent)};
+    \node[obox] (pred) at (11.6,0) {predict:\\$\log P(c)+\sum_j \log P(\cdot)$,\\normalise\\(AODE: average)};
+    \draw[arr] (data) -- (num);
+    \draw[arr] (num.east) -- ++(0.25,0) |- (disc.west);
+    \draw[arr] (num.east) -- ++(0.25,0) |- (dens.west);
+    \draw[arr] (disc) -- (struct);
+    \draw[arr] (struct) -- (est);
+    \draw[arr] (dens) -- (fitd);
+    \draw[arr] (est.east) -| (pred.north);
+    \draw[arr] (fitd.east) -| (pred.south);
+  \end{tikzpicture}
+  \vspace{3mm}
+  \begin{itemize}\small
+    \item \textcolor{wbBlue}{Blue}: the three sub-problems, each a component.
+          \textcolor{wbOrange}{Orange}: prediction, the same for every component choice.
+    \item The class prior $P(c)$ is always the (weighted) relative class frequency.
+    \item Components see only \alert{weighted counts} (and, for densities, weighted
+          values), so sample weights and missing values are handled once, in the skeleton.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Sub-problems and their components}
+  \small
+  \begin{tabularx}{\textwidth}{@{}p{3.5cm}p{3.6cm}L@{}}
+    \toprule
+    Sub-problem & Parameter & Components \\
+    \midrule
+    Numerical attributes & \param{discretization} & discretize: MDL (default), equal width, equal frequency;\newline
+                           density: Gaussian, kernel density (KDE) \\
+    Structure & \param{structure} & naive Bayes (default), selective naive Bayes, TAN, FAN, KDB, AODE \\
+    Parameter estimation & \param{parameter\_estimation} & Laplace (default), maximum likelihood, Dirichlet, $m$-estimate, back-off \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{3mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \begin{intuition}
+      $5 \times 6 \times 5 = 150$ algorithms --- small enough for an
+      exhaustive grid search on moderate data.
+    \end{intuition}
+    \column{0.48\textwidth}
+    \begin{idea}[Component parameters]
+      Number of bins, $k$ of KDB, the significance level of FAN, AODE's minimum
+      super-parent frequency, $\alpha$, $m$, $n_0$ --- tuned within a component.
+    \end{idea}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Notation used throughout}
+  \begin{columns}[c]
+    \column{0.58\textwidth}
+    \small
+    $N$ cases, $K$ classes, $d$ attributes; $N_c$ cases of class $c$.
+    Discrete attribute $X_j$ with $r_j$ values, attribute parents $\mathrm{pa}_j$:
+    \begin{itemize}\footnotesize
+      \item $N(x_j, c, \mathrm{pa})$: weighted count of cases with value $x_j$,
+            class $c$ and parent configuration $\mathrm{pa}$;
+      \item $N_{\mathrm{pa}} = \sum_{x_j} N(x_j, c, \mathrm{pa})$: cases in that
+            class/parent configuration;
+      \item a \alert{table} $P(x_j\mid c,\mathrm{pa})$ has
+            $K \cdot \prod_{p\in\mathrm{pa}_j} r_p \cdot r_j$ cells.
+    \end{itemize}
+    Information (bits, plug-in estimates):
+    \begin{formula}
+      \vspace{-6pt}\footnotesize
+      \begin{align*}
+        I(X; C) &= \textstyle\sum_{x,c} P(x,c)\log_2 \frac{P(x,c)}{P(x)P(c)}\\
+        I(X_i; X_j\mid C) &= \textstyle\sum_{x_i,x_j,c} P(x_i,x_j,c)
+          \log_2 \frac{P(x_i,x_j\mid c)}{P(x_i\mid c)P(x_j\mid c)}
+      \end{align*}
+    \end{formula}
+    \column{0.38\textwidth}
+    \begin{intuition}
+      $I(X_i;X_j\mid C)$ is zero exactly when $X_i$ and $X_j$ are independent
+      \emph{within every class} --- the naive Bayes assumption. It measures
+      how much that assumption is violated for one pair.
+    \end{intuition}
+    \begin{pitfall}
+      Every attribute parent \alert{multiplies} the table by its number of
+      values: the data per cell shrink fast.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Known algorithms as component assignments}
+  \small\renewcommand{\arraystretch}{1.0}
+  \begin{tabularx}{\textwidth}{@{}L l l l@{}}
+    \toprule
+    Algorithm & Numerical attr. & Structure & Estimation \\
+    \midrule
+    Naive Bayes \src{(Duda \& Hart 1973; Langley et al.\ 1992)} & MDL & naive Bayes & Laplace \\
+    Gaussian naive Bayes \src{(John \& Langley 1995)} & Gaussian & naive Bayes & ---$^*$ \\
+    Flexible Bayes \src{(John \& Langley 1995)} & KDE & naive Bayes & ---$^*$ \\
+    Selective naive Bayes \src{(Langley \& Sage 1994)} & MDL & selective NB & Laplace \\
+    TAN \src{(Friedman, Geiger \& Goldszmidt 1997)} & MDL & TAN & back-off \\
+    FAN \src{(Lucas 2004)} & MDL & FAN & Laplace / back-off \\
+    KDB, $k=1,2$ \src{(Sahami 1996)} & MDL & KDB & Laplace \\
+    AODE \src{(Webb, Boughton \& Wang 2005)} & MDL & AODE & Laplace \\
+    \bottomrule
+  \end{tabularx}
+  \figcaption{$^*$\,on purely numerical data only densities are estimated; categorical attributes, if any, still use the estimator.}
+  \vspace{1mm}
+  \begin{idea}
+    Each row is a point of one design space. Changing a single cell --- e.g.\ TAN
+    with Laplace instead of back-off --- is a new, equally valid algorithm, and
+    comparing the two isolates exactly one decision.
+  \end{idea}
+\end{frame}
+
+% =====================================================================
+\section{Naive Bayes and a worked example}
+% =====================================================================
+
+\begin{frame}{Naive Bayes: independence given the class}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \begin{formula}
+      \[ P(c\mid\mathbf{x}) \propto P(c)\prod_j P(x_j\mid c) \]
+    \end{formula}
+    \small
+    \src{Duda \& Hart (1973); Langley, Iba \& Thompson (1992)}
+    \begin{itemize}
+      \item Fitting is one pass of counting: $K\cdot r_j$ numbers per attribute.
+      \item Robust on small data and with many attributes.
+      \item Often competitive in accuracy even when independence is false:
+            classification needs only the right \alert{ranking} of classes,
+            not correct probabilities.
+    \end{itemize}
+    \column{0.42\textwidth}
+    \centering
+    \minibn{naive Bayes}{}
+    \vspace{2mm}
+    \begin{pitfall}
+      \textbf{Redundant attributes are counted twice}: two copies of the same
+      evidence multiply in, so the posterior becomes overconfident.
+      \textbf{No interactions}: an XOR-like class (class depends on the
+      combination of two attributes only) cannot be represented.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example: the weather data}
+  \begin{columns}[T]
+    \column{0.46\textwidth}
+    \scriptsize\renewcommand{\arraystretch}{0.88}\setlength{\tabcolsep}{4pt}
+    \begin{tabular}{@{}rlllll@{}}
+      \toprule
+      \# & outlook & temp. & humidity & windy & play \\
+      \midrule
+      1 & sunny & hot & high & false & no \\
+      2 & sunny & hot & high & true & no \\
+      3 & overcast & hot & high & false & yes \\
+      4 & rainy & mild & high & false & yes \\
+      5 & rainy & cool & normal & false & yes \\
+      6 & rainy & cool & normal & true & no \\
+      7 & overcast & cool & normal & true & yes \\
+      8 & sunny & mild & high & false & no \\
+      9 & sunny & cool & normal & false & yes \\
+      10 & rainy & mild & normal & false & yes \\
+      11 & sunny & mild & normal & true & yes \\
+      12 & overcast & mild & high & true & yes \\
+      13 & overcast & hot & normal & false & yes \\
+      14 & rainy & mild & high & true & no \\
+      \bottomrule
+    \end{tabular}
+    \column{0.50\textwidth}
+    \small
+    14 days, 9 \emph{yes} / 5 \emph{no}; four categorical attributes with
+    $r = 3, 3, 2, 2$ values.\\[4pt]
+    \textbf{Query}\quad $\mathbf{x} = $ (sunny, cool, high, true).
+    \vspace{2mm}
+    \begin{idea}[Plan]
+      Classify the same query with
+      \begin{enumerate}\small
+        \item naive Bayes, maximum likelihood,
+        \item naive Bayes, Laplace,
+        \item TAN (learn the tree first), Laplace and back-off,
+        \item AODE.
+      \end{enumerate}
+      Only one component changes from step to step.
+    \end{idea}
+    \src{Every number in the following slides was computed with exact fractions and checked against the library.}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Naive Bayes on the query: maximum likelihood vs.\ Laplace}
+  \small
+  \begin{tabular}{@{}l cc @{\hspace{8mm}} cc@{}}
+    \toprule
+    & \multicolumn{2}{c}{maximum likelihood $N/N_c$} & \multicolumn{2}{c}{Laplace $(N+1)/(N_c+r)$} \\
+    \cmidrule(lr){2-3}\cmidrule(lr){4-5}
+    Factor & yes & no & yes & no \\
+    \midrule
+    $P(c)$ & $9/14$ & $5/14$ & $9/14$ & $5/14$ \\
+    $P(\text{sunny}\mid c)$ & $2/9$ & $3/5$ & $3/12 = 1/4$ & $4/8 = 1/2$ \\
+    $P(\text{cool}\mid c)$ & $3/9$ & $1/5$ & $4/12 = 1/3$ & $2/8 = 1/4$ \\
+    $P(\text{high}\mid c)$ & $3/9$ & $4/5$ & $4/11$ & $5/7$ \\
+    $P(\text{true}\mid c)$ & $3/9$ & $3/5$ & $4/11$ & $4/7$ \\
+    \midrule
+    product & 0.00529 & 0.02057 & 0.00708 & 0.01822 \\
+    \textbf{posterior} & 0.205 & \textbf{0.795} & 0.280 & \textbf{0.720} \\
+    \bottomrule
+  \end{tabular}
+  \vspace{3mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \begin{intuition}
+      Both predict \emph{no}. Laplace moves every factor towards $1/r$, so the
+      posterior is less extreme (0.720 instead of 0.795).
+    \end{intuition}
+    \column{0.48\textwidth}
+    \begin{pitfall}[Zero counts]
+      \emph{overcast} never occurs with \emph{no}: under maximum likelihood
+      \emph{any} overcast day gets $P(\text{no}\mid\mathbf{x}) = 0$, whatever
+      the other attributes say.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Structure: the spectrum}
+% =====================================================================
+
+\begin{frame}{From naive Bayes to richer networks}
+  \centering
+  \resizebox{\textwidth}{!}{%
+  \minibn{naive Bayes}{}\hspace{6mm}
+  \minibn{TAN / FAN}{\draw[darr] (X1) to[bend right=35] (X2);
+                     \draw[darr] (X2) to[bend right=35] (X3);
+                     \draw[darr] (X1) to[bend right=42] (X4);}\hspace{6mm}
+  \minibn{KDB, $k=2$}{\draw[darr] (X1) to[bend right=35] (X2);
+                     \draw[darr] (X1) to[bend right=40] (X3);
+                     \draw[darr] (X2) to[bend right=35] (X3);
+                     \draw[darr] (X2) to[bend right=40] (X4);
+                     \draw[darr] (X3) to[bend right=35] (X4);}\hspace{6mm}
+  \minibn{AODE: one SPODE}{\draw[darr, dashed] (X1) to[bend right=35] (X2);
+                     \draw[darr, dashed] (X1) to[bend right=40] (X3);
+                     \draw[darr, dashed] (X1) to[bend right=45] (X4);}}
+  \vspace{8mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \small
+    \begin{itemize}
+      \item \textbf{naive Bayes}: no attribute parents.
+      \item \textbf{TAN}: a tree --- at most one attribute parent each;
+            \textbf{FAN}: a forest of significant edges only.
+    \end{itemize}
+    \column{0.48\textwidth}
+    \small
+    \begin{itemize}
+      \item \textbf{KDB}: up to $k$ parents among higher-ranked attributes.
+      \item \textbf{AODE}: no search --- one model per super-parent, averaged.
+    \end{itemize}
+  \end{columns}
+  \vspace{2mm}
+  \begin{intuition}
+    Moving right, the model can represent more dependencies but needs more data
+    per table cell: a bias--variance dial.
+  \end{intuition}
+\end{frame}
+
+\begin{frame}{Structure components at a glance}
+  \footnotesize\renewcommand{\arraystretch}{0.95}
+  \begin{tabularx}{\textwidth}{@{}l p{3.9cm} p{2.9cm} L@{}}
+    \toprule
+    Structure & Attribute parents & Cost & Use it for \\
+    \midrule
+    naive Bayes & none & lowest & small data, many attributes, a baseline \\
+    selective NB & none, subset of attributes & leave-one-out search & redundant or irrelevant attributes \\
+    TAN & at most 1 (spanning tree) & quadratic in attributes & pairwise dependencies; a strong default \\
+    FAN & at most 1 (significant only) & as TAN & small data, only real dependencies \\
+    KDB & at most $k$ & grows with $k$ & higher-order interactions, large data \\
+    AODE & every attribute as super-parent & quadratic memory & accuracy without tuning \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{1mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \begin{idea}[Shared machinery]
+      TAN, FAN and KDB score pairs by $I(X_i;X_j\mid C)$; KDB also ranks by
+      $I(X;C)$; selective NB scores by leave-one-out accuracy; AODE scores nothing.
+    \end{idea}
+    \column{0.48\textwidth}
+    \begin{pitfall}
+      More parents is not automatically better: every parent splits the data of
+      a table, so the estimator component becomes decisive.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Structures learnt on iris}
+  \begin{columns}[c]
+    \column{0.60\textwidth}
+    \includegraphics[width=\linewidth]{bayes/structures.png}
+    \column{0.38\textwidth}
+    \small Iris, attributes cut into equal-frequency bins.
+    \begin{itemize}
+      \item Grey: class $\to$ every attribute. Orange: attribute dependencies.
+      \item Selective NB dropped sepal length.
+      \item FAN kept only the one significant edge of TAN.
+      \item KDB ($k=2$) gives most attributes two parents.
+      \item AODE averages one model per super-parent; one is drawn (dashed).
+    \end{itemize}
+    \footnotesize The class arrows are fixed; only the orange ones are learnt.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Dependencies are learnt among discrete attributes only}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small
+    The structure component decides the attribute parents, but only
+    \alert{discrete} attributes (categorical or discretized) can take part:
+    \begin{itemize}
+      \item a parent's value indexes a row of the child's table, so it must be discrete;
+      \item a numerical attribute modelled by a density $p(x_j\mid c)$
+            depends on the class only --- it can be neither parent nor child.
+    \end{itemize}
+    A user-defined structure component that gives a density attribute
+    attribute parents is rejected.
+    \column{0.44\textwidth}
+    \begin{pitfall}[TAN equals naive Bayes]
+      With only numerical attributes and a density component (Gaussian, KDE),
+      TAN, FAN, KDB and AODE have nothing to connect and \alert{reduce to
+      naive Bayes}.
+    \end{pitfall}
+    \begin{usewhen}[Consequence]
+      Use a discretization (MDL) whenever dependencies between numerical
+      attributes, or between numerical and categorical ones, may matter.
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Structure learning components}
+% =====================================================================
+
+\begin{frame}{Selective naive Bayes: forward selection}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \src{Langley \& Sage (1994)}\\[2pt]
+    \small Naive Bayes over a \alert{subset} of the attributes:
+    \begin{enumerate}
+      \item start from the class prior alone (no attribute);
+      \item add the attribute that most increases the
+            \emph{leave-one-out accuracy};
+      \item repeat while the accuracy strictly improves.
+    \end{enumerate}
+    Leave-one-out uses Laplace estimates for discrete attributes (each case
+    removed from its own counts) and in-sample Gaussian densities for
+    numerical ones --- cheap, no refitting.\\[3pt]
+    \gain removes redundant and irrelevant attributes, the main weakness of
+    naive Bayes; smaller, more interpretable models.
+    \column{0.42\textwidth}
+    \centering
+    \begin{tikzpicture}
+      \node[cls] (C) at (1.5,1.1) {$C$};
+      \node[att] (X1) at (0,0) {$X_1$};
+      \node[attoff] (X2) at (1,0) {$X_2$};
+      \node[att] (X3) at (2,0) {$X_3$};
+      \node[attoff] (X4) at (3,0) {$X_4$};
+      \draw[carr] (C) -- (X1); \draw[carr] (C) -- (X3);
+      \node[font=\tiny, wbGrey] at (1.5,-0.6) {grey: not selected};
+    \end{tikzpicture}
+    \vspace{2mm}
+    \begin{pitfall}
+      Greedy and univariate in its first step: if no single attribute helps on
+      its own (pure interactions), \alert{nothing is selected} and the model
+      predicts the class prior.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Which dependencies matter? Conditional mutual information}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \begin{formula}
+      \small
+      \[ I(X_i; X_j\mid C) = \sum_{x_i,x_j,c} P(x_i,x_j,c)\,
+         \log_2\frac{P(x_i,x_j\mid c)}{P(x_i\mid c)\,P(x_j\mid c)} \]
+    \end{formula}
+    \small
+    \begin{itemize}
+      \item $\ge 0$, and $=0$ iff $X_i \perp X_j$ within every class.
+      \item It is the \alert{gain in log-likelihood} per case from letting
+            $X_j$ depend on $X_i$ (plug-in estimates): the network log-likelihood
+            decomposes as
+            \[ \tfrac1N\,\mathrm{LL} = \textstyle\sum_j I(X_j; \mathrm{pa}_j \mid C) + \text{const}. \]
+      \item Computed for all pairs: quadratic in the number of attributes.
+    \end{itemize}
+    \column{0.44\textwidth}
+    \begin{intuition}
+      Two attributes can be strongly correlated overall only because both
+      depend on the class. $I(X_i;X_j)$ would link them; $I(X_i;X_j\mid C)$
+      does not --- it keeps only the dependence the class does not already
+      explain.
+    \end{intuition}
+    \begin{pitfall}
+      Plug-in $I$ is biased upwards: on finite data it is positive even for
+      independent attributes, and more so for attributes with many values.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{TAN: a Chow--Liu tree inside the classes}
+  \begin{columns}[T]
+    \column{0.54\textwidth}
+    \src{Friedman, Geiger \& Goldszmidt (1997); Chow \& Liu (1968)}\\[2pt]
+    \small
+    \begin{enumerate}
+      \item Complete graph over the discrete attributes, edge weights
+            $I(X_i;X_j\mid C)$.
+      \item \alert{Maximum spanning tree} (Kruskal: add edges by decreasing
+            weight, skip those that close a cycle).
+      \item Direct the tree away from the first attribute (the root).
+      \item Add the class as a parent of every attribute.
+    \end{enumerate}
+    Each attribute gets \alert{at most one} attribute parent.\\[4pt]
+    \gain captures the strongest pairwise dependencies at a modest (quadratic)
+    cost; often clearly more accurate than naive Bayes.
+    \column{0.42\textwidth}
+    \begin{idea}[Why a spanning tree]
+      By the decomposition of the log-likelihood, the maximum spanning tree of
+      $I(X_i;X_j\mid C)$ is the maximum-likelihood network among all
+      tree-augmented structures --- Chow and Liu's result applied within the classes.
+    \end{idea}
+    \begin{pitfall}
+      A spanning tree always connects \emph{every} attribute, so weak, spurious
+      dependencies are added too; each edge multiplies a table by the parent's
+      number of values, which needs data.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example: the TAN tree of the weather data}
+  \begin{columns}[c]
+    \column{0.50\textwidth}
+    \small
+    $I(X_i;X_j\mid \text{play})$ in bits, sorted:\\[3pt]
+    \begin{tabular}{@{}l r l@{}}
+      \toprule
+      Pair & $I$ & Kruskal \\
+      \midrule
+      outlook -- temperature & 0.420 & add \\
+      temperature -- humidity & 0.420 & add \\
+      outlook -- windy & 0.312 & add \\
+      outlook -- humidity & 0.223 & cycle, skip \\
+      temperature -- windy & 0.169 & cycle, skip \\
+      humidity -- windy & 0.061 & cycle, skip \\
+      \bottomrule
+    \end{tabular}
+    \figcaption{The first two weights tie exactly; ties are broken by attribute order.}
+    \column{0.46\textwidth}
+    \centering
+    \begin{tikzpicture}
+      \node[cls, minimum size=8mm] (C) at (1.9,2.1) {play};
+      \node[att, minimum size=10mm, font=\tiny] (O) at (0,0.9) {outlook};
+      \node[att, minimum size=10mm, font=\tiny] (W) at (3.8,0.9) {windy};
+      \node[att, minimum size=10mm, font=\tiny] (T) at (0.8,-0.7) {temp.};
+      \node[att, minimum size=10mm, font=\tiny] (H) at (2.9,-0.7) {humidity};
+      \foreach \n in {O,T,H,W} {\draw[carr] (C) -- (\n);}
+      \draw[darr] (O) -- node[left=1pt, font=\tiny, wbOrange] {0.420} (T);
+      \draw[darr] (T) -- node[below=1pt, font=\tiny, wbOrange] {0.420} (H);
+      \draw[darr] (O) to[bend left=12] node[pos=0.3, above=1pt, font=\tiny, wbOrange] {0.312} (W);
+    \end{tikzpicture}\\[1mm]
+    \footnotesize Rooted at outlook (the first attribute):
+    outlook $\to$ temperature $\to$ humidity, outlook $\to$ windy.
+  \end{columns}
+  \vspace{1mm}
+  \begin{intuition}
+    Outlook and humidity are the attributes most related to the class
+    ($I(X;C)=0.247$ and $0.152$), yet the tree is built from dependencies
+    \emph{between} attributes within the classes --- a different question.
+  \end{intuition}
+\end{frame}
+
+\begin{frame}{FAN: keep only significant dependencies}
+  \begin{columns}[T]
+    \column{0.54\textwidth}
+    \src{Lucas (2004)}\\[2pt]
+    \small TAN restricted to dependencies the data support: an edge enters the
+    spanning \emph{forest} only if the likelihood-ratio test rejects
+    conditional independence at level $\alpha_\text{FAN}$ (default 0.05):
+    \begin{formula}
+      \[ G = 2N\ln 2\; I(X_i;X_j\mid C)\;\sim\;\chi^2_{(r_i-1)(r_j-1)K} \]
+    \end{formula}
+    \textbf{Weather data}: the strongest pair, temperature--humidity, gives
+    $G = 2\cdot 14\cdot \ln 2\cdot 0.420 = 8.14$ on $2\cdot1\cdot2 = 4$ df,
+    $p = 0.087 > 0.05$. No edge passes: \alert{FAN is naive Bayes} here.
+    \column{0.42\textwidth}
+    \begin{intuition}
+      14 cases cannot establish any dependency. TAN connects the attributes
+      anyway; FAN waits for evidence.
+    \end{intuition}
+    \gain between naive Bayes and TAN: only dependencies the data support;
+    fewer parameters on small data.\\[2pt]
+    \loss on small data few edges pass and it behaves like naive Bayes; one
+    more parameter (searched over 0.01, 0.05, 0.1).
+  \end{columns}
+\end{frame}
+
+\begin{frame}{KDB: up to $k$ parents per attribute}
+  \begin{columns}[T]
+    \column{0.54\textwidth}
+    \src{Sahami (1996)}\\[2pt]
+    \small
+    \begin{enumerate}
+      \item Rank the attributes by $I(X;C)$.
+      \item Each attribute takes as parents the (at most) $k$
+            \emph{earlier-ranked} attributes with the highest $I(X_i;X_j\mid C)$.
+    \end{enumerate}
+    Ranking guarantees an acyclic network. $k=0$ is naive Bayes; $k$ is a dial
+    (default 2, searched over 1, 2, 3).\\[4pt]
+    \textbf{Weather data, $k=2$}: ranking outlook (0.247), humidity (0.152),
+    windy (0.048), temperature (0.029);
+    \begin{itemize}\footnotesize
+      \item humidity $\leftarrow$ outlook;
+      \item windy $\leftarrow$ outlook, humidity;
+      \item temperature $\leftarrow$ outlook, humidity (both 0.420).
+    \end{itemize}
+    \column{0.42\textwidth}
+    \begin{usewhen}
+      $k\ge 2$ captures three-way interactions TAN cannot; large data, coarse
+      discretization.
+    \end{usewhen}
+    \begin{pitfall}
+      Table size grows \alert{exponentially} with $k$ (product of the parents'
+      numbers of values), so large $k$ overfits unless data are plentiful;
+      parents are always added, significant or not.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{AODE: average instead of search}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \src{Webb, Boughton \& Wang (2005)}\\[2pt]
+    \small No structure search. Every discrete attribute $p$ becomes a
+    \alert{super-parent}: a one-dependence model (SPODE) in which all other
+    attributes depend on the class and on $x_p$. The models are averaged:
+    \begin{formula}
+      \[ P(c,\mathbf{x}) \approx \frac{1}{|S(\mathbf{x})|}\sum_{p\in S(\mathbf{x})}
+         P(c, x_p)\prod_{j\ne p} P(x_j\mid c, x_p) \]
+    \end{formula}
+    $S(\mathbf{x})$: super-parents whose value in $\mathbf{x}$ occurs at least
+    $m_\text{min}$ times in training (default 1; 30 is Webb et al.'s choice);
+    none eligible: naive Bayes. Density attributes contribute their class-only
+    factor to every model.
+    \column{0.41\textwidth}
+    \centering
+    \minibn{SPODE, super-parent $X_1$}{\draw[darr, dashed] (X1) to[bend right=35] (X2);
+                     \draw[darr, dashed] (X1) to[bend right=40] (X3);
+                     \draw[darr, dashed] (X1) to[bend right=45] (X4);}
+    \vspace{6mm}
+    \begin{intuition}
+      Averaging many slightly wrong models lowers variance: among the most
+      accurate Bayesian classifiers on many data sets, with nothing to tune.
+    \end{intuition}
+  \end{columns}
+  \small\loss one model per attribute: memory and prediction time grow
+  quadratically with the number of attributes; no single network to read.
+\end{frame}
+
+\begin{frame}{Choosing a structure}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small
+    \begin{description}[selective NB]\small
+      \item[naive Bayes] very small data, many attributes, a baseline.
+      \item[selective NB] many redundant or irrelevant attributes.
+      \item[TAN] pairwise dependencies; with back-off a strong default.
+      \item[FAN] when TAN overfits; small data.
+      \item[KDB] $k$ 2--3 on large data with higher-order interactions.
+      \item[AODE] accuracy without tuning; moderate number of attributes.
+    \end{description}
+    \column{0.46\textwidth}
+    \begin{usewhen}[Rule of thumb]
+      Start with TAN or AODE and MDL discretization; fall back to naive Bayes
+      on very small data.
+    \end{usewhen}
+    \begin{idea}[Extensible]
+      A user-defined structure component may return any parents --- as long
+      as density attributes keep the class as their only parent.
+    \end{idea}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Parameter estimation}
+% =====================================================================
+
+\begin{frame}{From counts to probability tables}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small The estimation component turns the weighted counts
+    $N(x_j,c,\mathrm{pa})$ into the tables $P(x_j\mid c,\mathrm{pa})$.
+    With $N$ the count of the value and $N_{\mathrm{pa}}$ the count of the
+    class/parent configuration:
+    \begin{formula}
+      \vspace{-4pt}
+      \begin{align*}
+        \text{maximum likelihood}\quad & \frac{N}{N_{\mathrm{pa}}} \\
+        \text{Laplace}\quad & \frac{N+1}{N_{\mathrm{pa}}+r} \\
+        \text{Dirichlet (Lidstone)}\quad & \frac{N+\alpha}{N_{\mathrm{pa}}+\alpha r}
+      \end{align*}
+    \end{formula}
+    \src{Heckerman, Geiger \& Chickering (1995)}
+    \column{0.44\textwidth}
+    \begin{intuition}
+      With attribute parents most configurations are \alert{rare}: a TAN table
+      splits each class's cases over the parent's values, KDB over products
+      of values. Smoothing matters most for TAN, KDB and AODE.
+    \end{intuition}
+    \small
+    The class prior $P(c)$ is always the (weighted) relative frequency.
+    Empty configurations under maximum likelihood are uniform.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Maximum likelihood, Laplace and Dirichlet}
+  \small
+  \begin{description}[maximum likelihood]
+    \item[maximum likelihood] \gain unbiased with large counts.\\
+      \loss a single unseen value gives probability 0, and the whole class
+      posterior becomes 0 (the log of zero is floored at $10^{-300}$): never use it
+      with small data or many parents.
+    \item[Laplace] (default) add one to every count.\\
+      \gain never zero; parameter-free; reproduces categorical naive Bayes with
+      $\alpha=1$.\quad \loss with many values and few cases it pulls strongly
+      towards uniform.
+    \item[Dirichlet] a symmetric Dirichlet prior with pseudo-count $\alpha$
+      (default 1.0 $=$ Laplace; searched over 0.1, 0.5, 1.0).\\
+      \gain smaller $\alpha$ trusts the data more; tune it to the data size.
+  \end{description}
+  \vspace{1mm}
+  \begin{idea}[Bayesian reading]
+    $(N+\alpha)/(N_\mathrm{pa}+\alpha r)$ is the posterior mean of the
+    multinomial parameter under a Dirichlet$(\alpha,\dots,\alpha)$ prior: $\alpha
+    r$ imaginary cases spread \emph{uniformly} over the $r$ values.
+  \end{idea}
+\end{frame}
+
+\begin{frame}{Informed priors: $m$-estimate and back-off}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \textbf{$m$-estimate} \src{(Cestnik 1990)}
+    \begin{formula}
+      \[ \hat P = \frac{N + m\,P(x)}{N_{\mathrm{pa}} + m} \]
+    \end{formula}
+    \small Shrinks towards the attribute's marginal $P(x)$ (Laplace-estimated)
+    with weight $m$ (default 1; searched over 0.5, 1, 2, 5).\\
+    \gain the prior is informed by the data; sensible for attributes with
+    uneven value frequencies.
+    \column{0.47\textwidth}
+    \textbf{Back-off} \src{(Friedman et al.\ 1997)}
+    \begin{formula}
+      \[ \hat P = \frac{N + n_0\,P(x\mid c)}{N_{\mathrm{pa}} + n_0} \]
+    \end{formula}
+    \small Shrinks each conditional table towards the \alert{naive-Bayes
+    estimate} $P(x\mid c)$ (Laplace-estimated), strength $n_0$ (default 5;
+    searched over 1, 5, 10).
+  \end{columns}
+  \vspace{2mm}
+  \begin{intuition}
+    In a rare parent configuration back-off falls back to \emph{naive Bayes},
+    not to uniform: an unreliable dependency degrades gracefully into no
+    dependency. This is what makes TAN robust; the TAN preset uses it.
+    Without parents, back-off mixes the counts with their own Laplace estimate.
+  \end{intuition}
+\end{frame}
+
+\begin{frame}{Worked example: five estimates from four cases}
+  \begin{columns}[c]
+    \column{0.44\textwidth}
+    \small One class/parent configuration, $r=4$ values, counts
+    $N = (3,1,0,0)$, $N_\mathrm{pa}=4$; naive-Bayes target
+    $P(x\mid c) = (0.1, 0.2, 0.3, 0.4)$.\\[3pt]
+    \footnotesize\setlength{\tabcolsep}{3pt}
+    \begin{tabular}{@{}l cccc@{}}
+      \toprule
+      Estimate & $v_0$ & $v_1$ & $v_2$ & $v_3$ \\
+      \midrule
+      MLE $N/4$ & .750 & .250 & 0 & 0 \\
+      Laplace $(N{+}1)/8$ & .500 & .250 & .125 & .125 \\
+      Dirichlet $\tfrac{N+0.1}{4.4}$ & .705 & .250 & .023 & .023 \\
+      $m$-est., $m{=}2$, $P(x){=}\tfrac14$ & .583 & .250 & .083 & .083 \\
+      back-off $\tfrac{N+5P(x|c)}{9}$ & .389 & .222 & .167 & .222 \\
+      \bottomrule
+    \end{tabular}
+    \column{0.54\textwidth}
+    \includegraphics[width=\linewidth]{bayes/smoothing.png}
+    \figcaption{MLE gives zero to unseen values; Laplace pulls towards uniform;
+    a small Dirichlet $\alpha$ stays near the data; back-off pulls towards
+    $P(x\mid c)$ (black marks).}
+  \end{columns}
+  \vspace{2mm}
+  \begin{intuition}
+    Only back-off gives the unseen $v_3$ as much probability as the seen $v_1$
+    (0.222 each): four cases are weak evidence against what the class as a whole
+    says ($P(v_3\mid c) = 0.4$).
+  \end{intuition}
+\end{frame}
+
+\begin{frame}{Worked example: TAN on the weather query, Laplace}
+  \small Tree: outlook $\to$ temperature $\to$ humidity, outlook $\to$ windy.
+  Query (sunny, cool, high, true). Counts $N / N_\mathrm{pa}$ within each class:
+  \vspace{1mm}
+  \begin{columns}[c]
+  \column{0.58\textwidth}
+  \footnotesize
+  \begin{tabular}{@{}l cc cc@{}}
+    \toprule
+    & \multicolumn{2}{c}{yes} & \multicolumn{2}{c}{no} \\
+    \cmidrule(lr){2-3}\cmidrule(lr){4-5}
+    Factor & counts & Laplace & counts & Laplace \\
+    \midrule
+    $P(c)$ & & $9/14$ & & $5/14$ \\
+    $P(\text{sunny}\mid c)$ & $2/9$ & $3/12$ & $3/5$ & $4/8$ \\
+    $P(\text{cool}\mid c,\text{sunny})$ & $1/2$ & $2/5$ & $0/3$ & $1/6$ \\
+    $P(\text{high}\mid c,\text{cool})$ & $0/3$ & $1/5$ & $0/1$ & $1/3$ \\
+    $P(\text{true}\mid c,\text{sunny})$ & $1/2$ & $2/4$ & $1/3$ & $2/5$ \\
+    \midrule
+    product & & 0.00643 & & 0.00397 \\
+    \textbf{posterior} & & \textbf{0.618} & & 0.382 \\
+    \bottomrule
+  \end{tabular}
+  \column{0.38\textwidth}
+  \begin{pitfall}[The prediction flips]
+    Naive Bayes said \emph{no} (0.720). TAN with Laplace says \emph{yes}: the
+    configurations (no, sunny) and (no, cool) hold 3 and 1 cases, so Laplace
+    replaces strong naive-Bayes evidence by near-uniform guesses.
+  \end{pitfall}
+  \small E.g.\ $P(\text{high}\mid\text{no})$ is $5/7$ in naive Bayes, but
+  $P(\text{high}\mid\text{no},\text{cool}) = 1/3$ from a single case.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example: the same TAN with back-off ($n_0 = 5$)}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \small $\hat P = (N + 5\,P_\text{Lap}(x\mid c))/(N_\mathrm{pa}+5)$:\\[3pt]
+    \footnotesize
+    \begin{tabular}{@{}l cc cc@{}}
+      \toprule
+      & \multicolumn{2}{c}{yes} & \multicolumn{2}{c}{no} \\
+      \cmidrule(lr){2-3}\cmidrule(lr){4-5}
+      Factor & $P(x|c)$ & $\hat P$ & $P(x|c)$ & $\hat P$ \\
+      \midrule
+      sunny & $1/4$ & .232 & $1/2$ & .550 \\
+      cool $\mid$ sunny & $1/3$ & .381 & $1/4$ & .156 \\
+      high $\mid$ cool & $4/11$ & .227 & $5/7$ & .595 \\
+      true $\mid$ sunny & $4/11$ & .403 & $4/7$ & .482 \\
+      \midrule
+      $\times P(c)$ & & 0.00520 & & 0.00881 \\
+      \textbf{posterior} & & 0.371 & & \textbf{0.629} \\
+      \bottomrule
+    \end{tabular}
+    \column{0.42\textwidth}
+    \small
+    E.g.\ $P(\text{high}\mid\text{no},\text{cool})$: the configuration holds one
+    case (with normal humidity), so
+    \[ \hat P = \frac{0 + 5\cdot\frac57}{1 + 5} = 0.595 \]
+    instead of Laplace's $1/3$.
+    \begin{intuition}
+      Back-off keeps the dependency where data exist and returns to naive Bayes
+      where they do not: the prediction is \emph{no} again.
+    \end{intuition}
+  \end{columns}
+  \vspace{2mm}
+  \small Same structure, one component changed: $P(\text{yes}\mid\mathbf{x})$ = 0.618 (Laplace) vs.\ 0.371 (back-off).
+\end{frame}
+
+\begin{frame}{Choosing an estimator}
+  \small
+  \begin{tabularx}{\textwidth}{@{}l l L@{}}
+    \toprule
+    Estimator & Shrinks towards & Behaviour \\
+    \midrule
+    maximum likelihood & --- & zeros for unseen values; only with large counts \\
+    Laplace & uniform, 1 pseudo-count per value & safe default for naive Bayes \\
+    Dirichlet & uniform, $\alpha$ per value & tune $\alpha$ to the data size \\
+    $m$-estimate & marginal $P(x)$, weight $m$ & uneven value frequencies \\
+    back-off & naive Bayes $P(x\mid c)$, weight $n_0$ & dependent structures (TAN, FAN, KDB) \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{3mm}
+  \begin{usewhen}[Rules of thumb]
+    Laplace for naive Bayes; back-off for TAN, FAN and KDB; tune Dirichlet or
+    $m$-estimate when probabilities (log loss) matter; avoid maximum likelihood
+    except with large counts.
+  \end{usewhen}
+\end{frame}
+
+% =====================================================================
+\section{Numerical attributes}
+% =====================================================================
+
+\begin{frame}{Two ways to handle a numerical attribute}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \textbf{Discretize}\\[2pt]
+    \small Cut the range into intervals; the attribute becomes a discrete
+    attribute like any other.
+    \begin{itemize}
+      \item can have attribute parents and be a parent (TAN, FAN, KDB, AODE);
+      \item estimated by the parameter estimation component.
+    \end{itemize}
+    Components: MDL (supervised, default), equal width, equal frequency.
+    \column{0.48\textwidth}
+    \textbf{Keep numerical}\\[2pt]
+    \small Model a class-conditional density $p(x_j\mid c)$.
+    \begin{itemize}
+      \item no information lost by binning;
+      \item depends on the \alert{class only}: neither parent nor child.
+    \end{itemize}
+    Components: Gaussian, kernel density (KDE).
+  \end{columns}
+  \vspace{3mm}
+  \begin{idea}
+    The choice applies to \emph{every} numerical column and is a decision about
+    the \alert{structure} as much as about the distribution: densities exclude
+    numerical attributes from all dependencies.
+  \end{idea}
+\end{frame}
+
+\begin{frame}{MDL discretization}
+  \begin{columns}[T]
+    \column{0.54\textwidth}
+    \src{Fayyad \& Irani (1993)}\\[2pt]
+    \small Supervised and recursive: place the cut that minimises the class
+    entropy of the two intervals and keep it only if the information gain
+    passes the minimum description length test
+    \begin{formula}
+      \[ \mathrm{Gain} > \frac{\log_2(N-1)+\Delta}{N},\]
+      \[ \Delta = \log_2(3^k-2) - (kH - k_1H_1 - k_2H_2) \]
+    \end{formula}
+    $k, k_1, k_2$: numbers of classes present in the interval and its two
+    halves, $H, H_1, H_2$ their class entropies. Then recurse into both halves.
+    \column{0.42\textwidth}
+    \gain few intervals exactly where the class changes; no parameter.\\[2pt]
+    \gain an attribute unrelated to the class gets \emph{no} cut (one interval):
+    built-in feature selection.\\[2pt]
+    \gain the best default for naive Bayes, TAN, KDB and AODE
+    \src{(Dougherty, Kohavi \& Sahami 1995)}.
+    \begin{pitfall}
+      Univariate: an attribute that matters only in interaction with another
+      (no marginal effect) gets no cut and is \alert{lost}; coarse intervals can
+      hide useful detail.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Unsupervised binning: equal width and equal frequency}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \textbf{Equal width}\\[1pt]
+    \small $n_\text{bins}$ intervals of equal width between the smallest and
+    largest training value (default 10; searched over 5, 10, 20).\\
+    \gain simple, unsupervised, keeps detail everywhere.\\
+    \loss outliers stretch the range so most cases fall into a few bins;
+    empty and nearly empty bins give unreliable probabilities.
+    \column{0.47\textwidth}
+    \textbf{Equal frequency}\\[1pt]
+    \small $n_\text{bins}$ intervals with about the same (weighted) number of
+    cases; tied values are never split, so there may be fewer intervals.\\
+    \gain robust to outliers, every interval has enough cases; captures
+    interactions MDL misses because it ignores the class.\\
+    \loss more intervals than needed, so larger tables, especially with
+    attribute parents.
+  \end{columns}
+  \vspace{3mm}
+  \begin{intuition}
+    Supervision is a double-edged sword: MDL keeps tables small by using the
+    class, but for the same reason it cannot see an attribute whose effect is
+    visible only together with another attribute.
+  \end{intuition}
+\end{frame}
+
+\begin{frame}{Three discretizations of iris petal length}
+  \begin{columns}[c]
+    \column{0.6\textwidth}
+    \includegraphics[width=\linewidth]{bayes/discretization.png}
+    \column{0.38\textwidth}
+    \small
+    \begin{itemize}
+      \item \textbf{Equal width} (5 bins): cuts at 2.18, 3.36, 4.54, 5.72 ---
+            one in the empty gap, the others inside the classes; ignores
+            where the cases are.
+      \item \textbf{Equal frequency} (5 bins): cuts follow the density of the
+            cases, four of them in the dense upper part.
+      \item \textbf{MDL}: two cuts, 2.45 and 4.75 --- exactly between the classes.
+    \end{itemize}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Gaussian densities}
+  \begin{columns}[T]
+    \column{0.54\textwidth}
+    \src{John \& Langley (1995)}
+    \begin{formula}
+      \[ p(x_j\mid c) = \mathcal{N}\big(x_j;\ \mu_{jc},\ \sigma^2_{jc}+\epsilon\big) \]
+    \end{formula}
+    \small Weighted class means and variances;
+    $\epsilon$ = variance smoothing $\times$ the largest attribute variance
+    (default factor $10^{-9}$) --- exactly as scikit-learn's Gaussian naive Bayes.\\[4pt]
+    \gain no information lost by binning, two parameters per class, smooth
+    probabilities; good when attributes are roughly normal within each class.
+    \column{0.42\textwidth}
+    \begin{pitfall}
+      A single bump per class cannot represent skewed or \alert{multi-modal}
+      distributions; outliers distort mean and variance; the attribute can
+      depend on the class only.
+    \end{pitfall}
+    \begin{usewhen}
+      Normal-like attributes, naive Bayes, small data --- or to reproduce
+      Gaussian naive Bayes.
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Kernel densities: flexible Bayes}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \src{John \& Langley (1995)}\\[2pt]
+    \small A Gaussian kernel density per class with Silverman's rule-of-thumb
+    bandwidth (weighted by the sample weights):
+    \begin{formula}
+      \[ p(x_j\mid c) = \frac{1}{n_c}\sum_{i:\,y_i=c}\frac1h\,
+         \varphi\!\Big(\frac{x_j - x_{ij}}{h}\Big),\]
+      \[ h = 1.06\,\hat\sigma_{jc}\,n_c^{-1/5} \]
+    \end{formula}
+    \gain represents any shape, including multi-modal classes.
+    \column{0.41\textwidth}
+    \begin{pitfall}
+      Stores every training value and evaluates all of them at prediction:
+      slow for large data. Silverman's bandwidth (not cross-validated)
+      oversmooths strongly multi-modal data. Class-only dependence, as for
+      Gaussian.
+    \end{pitfall}
+    \begin{usewhen}
+      Multi-modal attributes, naive Bayes on moderate data.
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Gaussian vs.\ kernel density on a bimodal class}
+  \centering
+  \includegraphics[width=0.82\linewidth]{bayes/densities.png}
+  \figcaption{Class 1 (orange) is bimodal. The Gaussian density spreads one flat
+  bump over both modes, centred where class 0 lives; the kernel
+  density follows the two modes. Cross-validated accuracy 0.94 vs.\ 0.95.}
+  \vspace{1mm}
+  \begin{intuition}
+    The Gaussian still classifies reasonably --- class 1 wins in the tails ---
+    but its probabilities near the modes are badly calibrated.
+  \end{intuition}
+\end{frame}
+
+\begin{frame}{Choosing how to handle numerical attributes}
+  \small
+  \begin{tabularx}{\textwidth}{@{}l l l L@{}}
+    \toprule
+    Component & Supervised & Can join dependencies & Best for \\
+    \midrule
+    MDL & yes & yes & default; TAN, KDB, AODE \\
+    equal width & no & yes & roughly uniform attributes without outliers \\
+    equal frequency & no & yes & skewed attributes, interactions without marginal effects \\
+    Gaussian & --- & no (class only) & normal-like attributes, naive Bayes, small data \\
+    KDE & --- & no (class only) & multi-modal attributes, naive Bayes on moderate data \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{3mm}
+  \begin{usewhen}[How to choose]
+    MDL unless you have a reason otherwise. Gaussian to reproduce Gaussian naive
+    Bayes or when attributes are normal within classes; KDE for multi-modal
+    attributes; equal frequency when interactions matter more than marginal
+    effects.
+  \end{usewhen}
+\end{frame}
+
+% =====================================================================
+\section{Mixed data and missing values}
+% =====================================================================
+
+\begin{frame}{Mixed numerical and categorical attributes}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small Real tables mix categorical columns (colour, region) and numerical
+    ones (age, income); one model handles both.
+    \begin{itemize}
+      \item Categorical attributes are used as they are.
+      \item The discretization component applies to \emph{every} numerical column:
+        \begin{itemize}\footnotesize
+          \item binning (MDL, equal width/frequency): numerical columns become
+                discrete and can be parents and children of categorical ones;
+          \item densities (Gaussian, KDE): numerical columns depend on the class
+                only; the structure is learnt among the categorical attributes.
+        \end{itemize}
+    \end{itemize}
+    \column{0.44\textwidth}
+    \textbf{A synthetic test} (1000 cases)\\[2pt]
+    \small class $=1$ if
+    \begin{itemize}\footnotesize
+      \item colour red \emph{and} age $<40$, or
+      \item colour blue \emph{and} age $\ge 60$, or
+      \item size L \emph{and} income $>30\,000$.
+    \end{itemize}
+    Every rule is an \alert{interaction} of a categorical and a numerical
+    attribute.\\[3pt]
+    TAN + MDL finds the cuts of the generating rules (ages 39.5 and 59.5,
+    income $\approx 30\,350$) and the edges colour $\to$ age, income $\to$ size.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Mixed data: which combinations work}
+  \begin{columns}[c]
+    \column{0.62\textwidth}
+    \includegraphics[width=\linewidth]{bayes/mixed_data.png}
+    \column{0.36\textwidth}
+    \footnotesize 5-fold CV on the mixed data.
+    \begin{itemize}\footnotesize
+      \item Densities: every structure stays at naive-Bayes accuracy
+            ($\approx 0.74$).
+      \item MDL: the dependent structures reach 0.998.
+      \item Naive Bayes cannot represent the interactions, whatever the
+            discretization.
+    \end{itemize}
+  \end{columns}
+  \vspace{1mm}
+  \begin{usewhen}[Recommendation for mixed data]
+    MDL with TAN, KDB or AODE, so numerical and categorical attributes can depend
+    on each other. Gaussian/KDE with naive Bayes when the attributes are close to
+    independent given the class. If an interaction has no marginal effect (MDL
+    finds no cut), try equal frequency.
+  \end{usewhen}
+\end{frame}
+
+\begin{frame}{Missing values and unseen categories}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small
+    \begin{itemize}
+      \item \textbf{Fitting}: missing values are left out when counting.
+      \item \textbf{Prediction}: a missing attribute is \alert{marginalised out} ---
+            its factor is simply dropped from the product, which is exact for
+            any network in which it has no children.
+      \item \textbf{Missing parent}: when an attribute is known but one of its
+            attribute parents is missing, $P(x\mid c)$ is used instead of
+            $P(x\mid c,\mathrm{pa})$ --- an approximation of exact marginalisation.
+      \item Categories not seen in training are treated as missing.
+    \end{itemize}
+    \column{0.44\textwidth}
+    \begin{intuition}
+      Naive Bayes handles missing values for free: summing a factor over all
+      its values gives 1, so dropping it \emph{is} the marginal.
+    \end{intuition}
+    \begin{pitfall}
+      With attribute parents, exact marginalisation would sum over the
+      missing parent's values; the class-only fallback ignores what the other
+      attributes say about it.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Interactions}
+% =====================================================================
+
+\begin{frame}{Components interact}
+  \footnotesize
+  \begin{description}[Discretization $\times$ parents]\footnotesize\setlength{\itemsep}{1pt}
+    \item[Densities $\times$ structure] Gaussian and KDE attributes depend on the
+      class only; on purely numerical data TAN, FAN, KDB and AODE equal naive Bayes.
+    \item[Discretization $\times$ parents] every parent multiplies the table by its
+      number of values: coarse MDL cuts keep TAN/KDB tables small; many bins with
+      $k\ge 2$ need a lot of data and strong smoothing.
+    \item[MDL removes attributes] no cut, no information --- good for
+      irrelevant attributes, bad for those that matter only in interaction.
+    \item[Smoothing $\times$ structure] maximum likelihood with TAN/KDB/AODE
+      yields zero probabilities in rare configurations; Laplace pulls those
+      towards uniform (the weather example flipped); back-off towards naive Bayes.
+    \item[Selective NB $\times$ interactions] forward selection may select
+      nothing when the class depends only on interactions.
+    \item[AODE $\times$ frequency] a minimum super-parent frequency of 30 skips
+      super-parent values too rare to give reliable estimates.
+  \end{description}
+  \begin{idea}
+    The white-box view makes these interactions explicit and testable: change
+    one component, keep the others, and measure.
+  \end{idea}
+\end{frame}
+
+\begin{frame}{One query, seven classifiers}
+  \begin{columns}[c]
+    \column{0.52\textwidth}
+    \small Weather data, query (sunny, cool, high, true):\\[3pt]
+    \begin{tabular}{@{}l l r@{}}
+      \toprule
+      Structure & Estimation & $P(\text{yes}\mid\mathbf{x})$ \\
+      \midrule
+      naive Bayes & max.\ likelihood & 0.205 \\
+      naive Bayes & Laplace & 0.280 \\
+      FAN ($\alpha = 0.05$) & Laplace & 0.280 \\
+      TAN & Laplace & \textbf{0.618} \\
+      TAN & back-off & 0.371 \\
+      KDB, $k=2$ & Laplace & 0.413 \\
+      AODE & Laplace & 0.373 \\
+      \bottomrule
+    \end{tabular}
+    \column{0.44\textwidth}
+    \begin{intuition}
+      Only TAN with Laplace changes the decision: it combines dependencies
+      with an estimator that forgets naive Bayes in sparse configurations.
+      Averaging (AODE) and back-off both keep the naive-Bayes evidence.
+    \end{intuition}
+    \src{FAN equals naive Bayes because no edge is significant on 14 cases.
+    AODE averages the four SPODEs (super-parent outlook, temperature, humidity, windy).}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Known algorithms}
+% =====================================================================
+
+\begin{frame}{Reproducing scikit-learn exactly}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \textbf{Gaussian naive Bayes}\\[2pt]
+    \small naive Bayes structure + Gaussian densities gives the same
+    probabilities as scikit-learn's Gaussian naive Bayes, including its
+    variance smoothing.\\[6pt]
+    \normalsize\textbf{Categorical naive Bayes}\\[2pt]
+    \small naive Bayes structure on categorical attributes + Laplace gives the
+    same probabilities as scikit-learn's categorical naive Bayes with
+    $\alpha = 1$; with Dirichlet, any $\alpha$.
+    \column{0.46\textwidth}
+    \begin{idea}[Why exact equivalence matters]
+      A component-based classifier is only a useful white box if its corners
+      \emph{are} the known algorithms: differences in an experiment can then
+      be attributed to components, not to implementation details.
+    \end{idea}
+    \small Weather query: categorical naive Bayes gives
+    $P(\text{yes}\mid\mathbf{x}) = 0.280$, as on the Laplace slide.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Presets: classic classifiers on breast cancer}
+  \begin{columns}[c]
+    \column{0.56\textwidth}
+    \small All presets use MDL discretization.\\[3pt]
+    \footnotesize\setlength{\tabcolsep}{4pt}
+    \begin{tabular}{@{}l l l c c@{}}
+      \toprule
+      Preset & Structure & Estimation & Acc. & Time (s) \\
+      \midrule
+      naive Bayes & naive Bayes & Laplace & 0.946 & 0.15 \\
+      selective NB & selective NB & Laplace & 0.944 & 0.16 \\
+      TAN & TAN & back-off & 0.951 & 0.25 \\
+      KDB1 & KDB, $k=1$ & Laplace & 0.951 & 0.25 \\
+      KDB2 & KDB, $k=2$ & Laplace & 0.953 & 0.25 \\
+      AODE & AODE & Laplace & \textbf{0.956} & 0.47 \\
+      \bottomrule
+    \end{tabular}
+    \figcaption{5-fold CV accuracy and fit + predict time over the 5 folds.
+    Gaussian naive Bayes reaches 0.939 on the same data.}
+    \column{0.40\textwidth}
+    \begin{intuition}
+      Richer structures buy about one percentage point here; MDL
+      discretization alone beats the Gaussian densities. AODE is the most
+      accurate and the slowest.
+    \end{intuition}
+    \begin{pitfall}[Approximations]
+      Missing parents fall back to $P(x\mid c)$; selective NB uses in-sample
+      Gaussian densities in its leave-one-out estimate; the KDE bandwidth is
+      not cross-validated.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Searching the component space}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small
+    \textbf{Exhaustive}: $5$ discretizations $\times$ $6$ structures $\times$
+    $5$ estimators $= 150$ algorithms --- a full grid search with
+    cross-validation is affordable on moderate data.\\[4pt]
+    \textbf{Evolutionary}: search components \emph{and} their parameters
+    (number of bins, $k$, $\alpha_\text{FAN}$, minimum super-parent frequency,
+    $\alpha$, $m$, $n_0$) jointly, as for decision trees
+    \src{(Jovanović et al.\ 2014)}.
+    \column{0.46\textwidth}
+    \begin{idea}[Experimental use]
+      Fix two sub-problems, vary the third, and compare across data sets: does
+      back-off help TAN \emph{in general}? Does MDL beat Gaussian densities for
+      naive Bayes? The design space turns such questions into controlled
+      experiments \src{(Delibašić et al.\ 2011)}.
+    \end{idea}
+  \end{columns}
+  \vspace{2mm}
+  \begin{usewhen}[Speed and memory]
+    Naive Bayes and selective NB are linear in rows and attributes; TAN, FAN and
+    KDB need $I(X_i;X_j\mid C)$ for all pairs (quadratic); AODE stores one table
+    per attribute pair; KDE is the slowest at prediction.
+  \end{usewhen}
+\end{frame}
+
+% =====================================================================
+\section{Practical guidance}
+% =====================================================================
+
+\begin{frame}{Common surprises and what they mean}
+  \small
+  \begin{tabularx}{\textwidth}{@{}p{4.6cm}L@{}}
+    \toprule
+    Symptom & Cause \\
+    \midrule
+    TAN equals naive Bayes & all attributes numerical and modelled by densities (Gaussian, KDE) \\
+    Selective NB predicts one class & no single attribute improved the leave-one-out accuracy \\
+    Probabilities of exactly 0 or 1 & maximum likelihood estimation with unseen values \\
+    An attribute has one interval & MDL found no informative cut; the attribute is effectively ignored \\
+    FAN equals naive Bayes & too little data for any dependency to be significant \\
+    TAN worse than naive Bayes & sparse parent configurations with Laplace or maximum likelihood --- try back-off \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{3mm}
+  \begin{idea}[Inspecting the model]
+    The fitted model lists the dependencies with their conditional mutual
+    information as weight and, per attribute, its parents, values or cut
+    points, the table shape or the density parameters.
+  \end{idea}
+\end{frame}
+
+\begin{frame}{Summary}
+  \begin{itemize}
+    \item A Bayesian network classifier is a choice of components for
+          \textbf{three sub-problems}; naive Bayes, Gaussian and flexible naive
+          Bayes, selective NB, TAN, FAN, KDB and AODE are particular choices.
+    \item Key design questions the components answer:
+      \begin{itemize}\small
+        \item \emph{which} dependencies between attributes (none, a subset, a
+              Chow--Liu tree, a significant forest, $k$ parents, an average of
+              super-parent models);
+        \item \emph{how} to turn counts into probabilities (zeros, uniform
+              pseudo-counts, data-informed priors, back-off to naive Bayes);
+        \item \emph{what} to do with numerical attributes (supervised or
+              unsupervised bins, Gaussian or kernel densities) --- which also
+              decides whether they can join dependencies.
+      \end{itemize}
+    \item Components interact: densities exclude dependencies, parents need
+          coarse bins and strong smoothing. On the weather query one change of
+          estimator flipped TAN's prediction.
+  \end{itemize}
+\end{frame}
+
+\appendix
+
+\begin{frame}[allowframebreaks]{References}
+  \refsize
+  \begin{itemize}
+    \item Cestnik, B. (1990). Estimating probabilities: a crucial task in machine learning. \emph{ECAI}, 147--149.
+    \item Chow, C., Liu, C. (1968). Approximating discrete probability distributions with dependence trees. \emph{IEEE Transactions on Information Theory} 14:462--467.
+    \item Delibašić, B., Jovanović, M., Vukićević, M., Suknović, M., Obradović, Z. (2011). Component-based decision trees for classification. \emph{Intelligent Data Analysis} 15(5).
+    \item Dougherty, J., Kohavi, R., Sahami, M. (1995). Supervised and unsupervised discretization of continuous features. \emph{ICML}, 194--202.
+    \item Duda, R. O., Hart, P. E. (1973). \emph{Pattern Classification and Scene Analysis}. Wiley.
+    \item Fayyad, U. M., Irani, K. B. (1993). Multi-interval discretization of continuous-valued attributes for classification learning. \emph{IJCAI}, 1022--1027.
+    \item Friedman, N., Geiger, D., Goldszmidt, M. (1997). Bayesian network classifiers. \emph{Machine Learning} 29:131--163.
+    \item Heckerman, D., Geiger, D., Chickering, D. M. (1995). Learning Bayesian networks: the combination of knowledge and statistical data. \emph{Machine Learning} 20:197--243.
+    \item John, G. H., Langley, P. (1995). Estimating continuous distributions in Bayesian classifiers. \emph{UAI}, 338--345.
+    \item Jovanović, M., Delibašić, B., Vukićević, M., Suknović, M., Martić, M. (2014). Evolutionary approach for automated component-based decision tree algorithm design. \emph{Intelligent Data Analysis} 18(1):63--77.
+    \item Langley, P., Iba, W., Thompson, K. (1992). An analysis of Bayesian classifiers. \emph{AAAI}, 223--228.
+    \item Langley, P., Sage, S. (1994). Induction of selective Bayesian classifiers. \emph{UAI}, 399--406.
+    \item Lucas, P. J. F. (2004). Restricted Bayesian network structure learning. In \emph{Advances in Bayesian Networks}, Studies in Fuzziness and Soft Computing 146, Springer, 217--234.
+    \item Sahami, M. (1996). Learning limited dependence Bayesian classifiers. \emph{KDD}, 335--338.
+    \item Webb, G. I., Boughton, J. R., Wang, Z. (2005). Not so naive Bayes: aggregating one-dependence estimators. \emph{Machine Learning} 58:5--24.
+  \end{itemize}
+\end{frame}
+
+\end{document}

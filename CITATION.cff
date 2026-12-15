@@ -16,7 +16,7 @@ authors:
     given-names: "Sandro"
   - family-names: "Jovanović"
     given-names: "Miloš"
-version: 0.5.1
+version: 0.5.2
 date-released: "2026-12-15"
 license: GPL-3.0-or-later
 repository-code: "https://github.com/sandroradovanovic/pywhibo"

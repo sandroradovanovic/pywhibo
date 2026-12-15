@@ -1,0 +1,1035 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+\usepackage{whibo-slides}
+
+% local helpers of this deck
+\newcommand{\deck}[1]{\textcolor{wbGrey}{\footnotesize$\rightarrow$ Deck #1}}
+\tikzset{
+  gene/.style={draw=wbBlue, fill=wbBlue!8, minimum width=1.55cm, minimum height=0.7cm,
+               align=center, font=\scriptsize, inner sep=2pt},
+  geneg/.style={gene, draw=wbGrey, fill=wbLight},
+}
+
+\title{White-Box, Component-Based Machine Learning}
+\subtitle{The WhiBo framework and pywhibo: an overview}
+\author{Sandro Radovanović \and Miloš Jovanović}
+\institute{Faculty of Organizational Sciences, University of Belgrade}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+\begin{frame}{Outline}
+  \setbeamertemplate{section in toc}[sections numbered]
+  \small
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \tableofcontents[sections={1-4}]
+    \column{0.48\textwidth}
+    \tableofcontents[sections={5-8}]
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Motivation}
+% =====================================================================
+
+\begin{frame}{Black-box algorithm design}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \begin{itemize}\small
+      \item Algorithms are published, implemented and compared as
+            \alert{monoliths}: ``C4.5 beats CART on data set $D$''.
+      \item Yet the algorithms of a family share most of their structure and
+            differ in a few \alert{design decisions}: split measure,
+            initialisation, search heuristic, combination rule.
+      \item A black-box comparison mixes several changes into one result:
+            it cannot say \emph{which} decision made the difference, nor propose
+            a better combination.
+    \end{itemize}
+    \column{0.46\textwidth}
+    \includegraphics[width=\linewidth]{trees/preset_boundaries.png}
+    \figcaption{Eight published tree algorithms on the same two-moons data: 5 to
+    82 leaves, CV accuracy 0.85--0.93. Which of their differences matters?}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The white-box view}
+  \begin{columns}[T]
+    \column{0.54\textwidth}
+    \begin{idea}[WhiBo]
+      Cut a family of algorithms into \textbf{sub-problems}; solve each by an
+      interchangeable \textbf{reusable component} (RC). An algorithm is an
+      \textbf{assignment of components} to sub-problems.
+    \end{idea}
+    \small What this buys:
+    \begin{enumerate}\footnotesize
+      \item \textbf{Transparency}: algorithms described component by component.
+      \item \textbf{Fair comparison}: two algorithms differing in one component
+            isolate one design decision.
+      \item \textbf{New algorithms}: unpublished combinations are equally valid.
+      \item \textbf{Automatic design}: the combinations can be searched.
+    \end{enumerate}
+    \src{Delibašić et al.\ (2011)}
+    \column{0.42\textwidth}
+    \centering
+    \begin{tikzpicture}[node distance=1.5mm]
+      \node[gbox, minimum width=3.6cm] (bb) {\textbf{black box}: C4.5};
+      \node[below=5mm of bb, font=\scriptsize, wbGrey] (arrow) {opened up};
+      \draw[arr] (bb) -- (arrow);
+      \node[box, below=1.5mm of arrow, minimum width=3.6cm] (c1) {evaluate split: \comp{gain ratio}};
+      \node[box, below=of c1, minimum width=3.6cm] (c2) {categorical split: \comp{multiway}};
+      \node[box, below=of c2, minimum width=3.6cm] (c3) {numerical split: \comp{binary}};
+      \node[box, below=of c3, minimum width=3.6cm] (c4) {leaf label: \comp{majority}};
+      \node[obox, below=of c4, minimum width=3.6cm] (c5) {prune: \comp{error-based}};
+      \node[font=\tiny, wbGrey, below=1mm of c5] {other sub-problems: none (``!'')};
+    \end{tikzpicture}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{No single best algorithm: choose components per data set}
+  \begin{columns}[T]
+    \column{0.44\textwidth}
+    \small
+    \begin{itemize}
+      \item \alert{No free lunch}: no algorithm is best on every data set ---
+            so no \emph{component} is either.
+      \item Which component wins depends on the data: imbalance, categories,
+            noise, cluster shapes, attribute scales.
+      \item The WhiBo papers study components over \emph{many} data sets and
+            design ``data-tailored'' algorithms \emph{for one} data set
+            \src{(Vukićević et al.\ 2012)}.
+    \end{itemize}
+    \begin{intuition}
+      Ask not ``which algorithm?'' but ``which component for this
+      sub-problem, on data like mine?''.
+    \end{intuition}
+    \column{0.54\textwidth}
+    \includegraphics[width=\linewidth]{clustering/divisive.png}
+    \figcaption{One divisive clustering algorithm with different evaluation and
+    split-decision components: with the silhouette it stops at 3 of the 6
+    clusters; the others find all six.}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Core concepts}
+% =====================================================================
+
+\begin{frame}{Sub-problems, components, generic algorithm}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small
+    \begin{itemize}
+      \item \textbf{Generic algorithm}: the fixed control flow of a family, e.g.\
+            the generic decision tree (GDT) or generic clustering (GC).
+      \item \textbf{Sub-problem}: one step of it with a defined input and
+            output, e.g.\ ``evaluate split''.
+      \item \textbf{Reusable component}: one solution of a sub-problem, taken
+            from a published algorithm, e.g.\ gain ratio (C4.5),
+            k-means++ seeding.
+      \item \textbf{Null component ``!''}: an optional sub-problem can be
+            switched off (e.g.\ no pruning).
+    \end{itemize}
+    \column{0.44\textwidth}
+    \centering
+    \begin{tikzpicture}[node distance=2.5mm]
+      \node[gbox, minimum width=4.6cm, minimum height=0.5cm] (s) {generic algorithm (fixed)};
+      \node[box, below=4mm of s, xshift=-1.6cm, minimum width=1.3cm] (a) {$S_1$};
+      \node[box, right=of a, minimum width=1.3cm] (b) {$S_2$};
+      \node[box, right=of b, minimum width=1.3cm] (c) {$S_3$};
+      \draw[arr] (a) -- (b); \draw[arr] (b) -- (c);
+      \foreach \n/\x in {a/1, b/2, c/3} {
+        \node[leaf, below=5mm of \n, xshift=-3.5mm, font=\tiny] (\n1) {$c_{\x 1}$};
+        \node[leaf, below=5mm of \n, xshift=3.5mm, font=\tiny] (\n2) {$c_{\x 2}$};
+        \draw[wbGreen, thick] (\n1.north) -- (\n.south);
+        \draw[wbGrey!60, dashed] (\n2.north) -- (\n.south);
+      }
+      \node[font=\scriptsize, wbGrey, below=11mm of b] {component sets $\mathcal{C}_1, \mathcal{C}_2, \mathcal{C}_3$};
+    \end{tikzpicture}
+    \vspace{3mm}
+    \begin{idea}
+      A component only sees the interface of its sub-problem, so any component
+      combines with any other.
+    \end{idea}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{An algorithm is a component assignment}
+  Sub-problems $S_1,\dots,S_m$ with component sets $\mathcal{C}_1,\dots,\mathcal{C}_m$
+  span the \alert{design space}
+  \begin{formula}
+    \[ \mathcal{A} \;=\; \mathcal{C}_1 \times \mathcal{C}_2 \times \dots \times \mathcal{C}_m,
+       \qquad a = (c_1, \dots, c_m) \in \mathcal{A}. \]
+  \end{formula}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \footnotesize
+    \begin{tabular}{@{}lll@{}}
+      \toprule
+      Sub-problem & C4.5 & CART \\
+      \midrule
+      categorical split & multiway & binary \\
+      evaluate split & gain ratio & Gini \\
+      missing values & fractional cases & surrogate splits \\
+      prune & error-based & cost-complexity \\
+      \bottomrule
+    \end{tabular}
+    \vspace{2mm}
+
+    \small Classic algorithms are \emph{points} of $\mathcal{A}$. The WhiBo
+    papers name them by their components, e.g.\ \texttt{!-M-GR-P}: no filter,
+    multiway, gain ratio, pessimistic pruning.
+    \column{0.44\textwidth}
+    \begin{intuition}
+      From C4.5 to CART four coordinates change at once. The white-box view
+      moves along \emph{one} coordinate and measures what it does.
+    \end{intuition}
+    \begin{pitfall}[Reconstructions]
+      A component-based C4.5 is rebuilt from components, not a bit-for-bit copy
+      of the original program.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Components with parameters, and the size of the space}
+  \begin{columns}[T]
+    \column{0.44\textwidth}
+    \small Some components have their own parameters (confidence of error-based
+    pruning, $m$ of the $m$-estimate, beam width). They matter only when the
+    component is chosen --- they are \alert{conditional}:
+    \begin{formula}
+      \[ |\mathcal{A}| \;=\; \prod_{i=1}^{m} \;\sum_{c \in \mathcal{C}_i}\; \prod_{p \in P(c)} |V_p| \]
+    \end{formula}
+    \footnotesize $P(c)$: parameters of component $c$; $V_p$: candidate values of $p$.
+    \begin{pitfall}[Interactions]
+      Choices are independent, their \emph{effects} are not: gain with
+      multiway splits favours many branches.
+    \end{pitfall}
+    \column{0.53\textwidth}
+    \scriptsize
+    \begin{tabular}{@{}lrrr@{}}
+      \toprule
+      Family & Paper grid & Components & + parameters \\
+      \midrule
+      Decision trees & 80 & $1.8\cdot 10^{6}$ & $\approx 10^{10}$ \\
+      Clustering & 1\,008 & $3.4\cdot 10^{9}$ & --- \\
+      Rule induction & 540 & 28\,800 & $2.4\cdot 10^{7}$ \\
+      Ensembles & 720 & 1\,200 & $3.7\cdot 10^{4}$ \\
+      Nearest neighbours & 1\,152 & 249\,480 & $8.3\cdot 10^{6}$ \\
+      Bayesian networks & 150 & 150 & $1.2\cdot 10^{3}$ \\
+      \bottomrule
+    \end{tabular}
+    \figcaption{Paper grid: the component grids of the WhiBo papers and family
+    guides. Components: all combinations of components of the searchable
+    sub-problems of the pywhibo 0.5.1 catalogue; + parameters: also the
+    catalogue's search ranges of component and global parameters.}
+    \begin{intuition}
+      Enumeration works for the paper grids, not for the catalogue: hence search.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{The six families}
+% =====================================================================
+
+\begin{frame}{Six families at a glance}
+  \scriptsize\renewcommand{\arraystretch}{1.05}
+  \begin{tabularx}{\textwidth}{@{}l c L L c@{}}
+    \toprule
+    Family & Sub-problems & Generic algorithm & Classic algorithms as presets & Deck \\
+    \midrule
+    Decision trees & 10 & generic decision tree (GDT): grow top-down, prune, label leaves &
+      ID3, C4.5, CART, CHAID, QUEST, ctree, HDDT, OC1, Extra-Trees & 1 \\
+    Clustering & 12 & generic representative-based clustering (GC): initialise, refine, divide, merge &
+      k-means, k-medians, k-medoids, fuzzy c-means, bisecting k-means, X-means, G-means & 2 \\
+    Rule induction & 9 & separate-and-conquer (covering) loop &
+      CN2 (ordered, unordered), RIPPER, IREP, FOIL, PRISM & 3 \\
+    Ensembles & 5 & sample, (re)weight, fit members; prune; combine &
+      bagging, Random Forest, AdaBoost, random subspace, Rotation Forest & 4 \\
+    Nearest neighbours & 7 & transform the space, choose prototypes, vote &
+      $k$-NN, weighted $k$-NN, ENN, CNN, prototype NN & 5 \\
+    Bayesian networks & 3 & discretise, learn structure, estimate tables &
+      naive Bayes, selective NB, TAN, KDB, AODE & 6 \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{3mm}
+  \normalsize
+  \begin{idea}
+    The same three questions for every family: \emph{what are the sub-problems},
+    \emph{which components solve them}, and \emph{which known algorithms are
+    which combinations}. The family decks answer them in depth.
+  \end{idea}
+\end{frame}
+
+\begin{frame}{Decision trees: the generic decision tree}
+  \begin{columns}[c]
+    \column{0.58\textwidth}
+    \includegraphics[width=\linewidth]{trees/gdt_flow.png}
+    \figcaption{Blue: run at every node while the tree grows. Orange: once on the
+    grown tree. Brackets: the parameter choosing the sub-problem's component.}
+    \column{0.39\textwidth}
+    \footnotesize
+    \textbf{10 sub-problems}: remove insignificant attributes, select attribute,
+    create split (numerical, categorical, oblique), evaluate split, stop,
+    handle missing values, prune, label leaves.
+    \begin{itemize}\footnotesize
+      \item Components see only \alert{weighted class counts} (classification)
+            or $(w, wy, wy^2)$ (regression): one skeleton for both.
+      \item 19 split measures, 10 pruning methods, 5 missing-value strategies,
+            oblique splits, model leaves.
+    \end{itemize}
+    \src{Delibašić et al.\ (2011); Vukićević et al.\ (2012)}\\[2pt]
+    \deck{1: Decision Trees}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Decision trees: the 80-algorithm space of the WhiBo paper}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    Four sub-problems, coded \textbf{RIA--CSC--ES--PT}:
+    \vspace{1mm}
+    \small
+    \begin{tabular}{@{}ll@{}}
+      \toprule
+      RIA & \texttt{C} chi-square/ANOVA filter, \texttt{!} none \\
+      CSC & \texttt{B}inary, \texttt{M}ultiway, \texttt{S}ignificant, \texttt{A}ll \\
+      ES & \texttt{C} $\chi^2$, \texttt{I} gain, \texttt{GR}, \texttt{G}ini, \texttt{D}istance \\
+      PT & \texttt{P}essimistic, \texttt{!} none \\
+      \bottomrule
+    \end{tabular}
+    \vspace{2mm}
+
+    $2 \times 4 \times 5 \times 2 = 80$ algorithms, e.g.\
+    \texttt{!-B-G-!} = CART without pruning,
+    \texttt{!-M-GR-P} = C4.5 with pessimistic pruning,
+    \texttt{C-S-D-!} = filter + CHAID groups + Mantaras distance.
+    \column{0.46\textwidth}
+    \begin{idea}[The reference experiment]
+      All 80 algorithms on many data sets, compared pair by pair with the
+      5$\times$2cv $F$ test; points for wins, draws and losses; rules that
+      describe \emph{which components} make an algorithm good or bad
+      (Section~6).
+    \end{idea}
+    \src{Delibašić et al.\ (2011)}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Clustering: the generic representative-based algorithm}
+  \begin{columns}[c]
+    \column{0.6\textwidth}
+    \includegraphics[width=\linewidth]{clustering/gc_flow.png}
+    \column{0.38\textwidth}
+    \footnotesize
+    Every cluster is described by one \alert{representative} (centroid,
+    median, medoid, \dots).
+    \begin{itemize}\footnotesize
+      \item \textcolor{wbGreen}{Partitional core}: normalise, measure distance,
+            initialise, alternate \emph{assign} and \emph{update}.
+      \item \textcolor{wbOrange}{Divisive phase}: split clusters in two while a
+            split decision accepts it, up to maxK.
+      \item Optional merging; best of several runs.
+    \end{itemize}
+    \textbf{12 sub-problems}, from normalisation and distance to split decision
+    and merging.\\[2pt]
+    \src{Delibašić, Vukićević, Jovanović, Kirchner, Ruhland \& Suknović (2012)}\\[2pt]
+    \deck{2: Clustering}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Clustering: known algorithms and the 1008-algorithm space}
+  \begin{columns}[T]
+    \column{0.56\textwidth}
+    \scriptsize
+    \begin{tabular}{@{}>{\RaggedRight}p{2.7cm}>{\RaggedRight\arraybackslash}p{4.6cm}@{}}
+      \toprule
+      Algorithm & Components \\
+      \midrule
+      k-means \src{(Lloyd 1982)} & k-means++ seeds, hard assignment, mean update \\
+      k-medians & Manhattan distance, median update \\
+      k-medoids & medoid update, any distance \\
+      fuzzy c-means \src{(Bezdek 1981)} & fuzzy assignment \\
+      bisecting k-means & divisive phase, split the largest-SSE cluster \\
+      X-means \src{(Pelleg \& Moore 2000)} & X-means seeds, BIC split decision \\
+      G-means \src{(Hamerly \& Elkan 2003)} & G-means seeds, Anderson--Darling split decision \\
+      \bottomrule
+    \end{tabular}
+    \column{0.41\textwidth}
+    \begin{formula}
+      \centering\small
+      7 initialisations $\times$ 4 distances\\
+      $\times$ 3 updates $\times$ 6 evaluations\\
+      $\times$ 2 refinements $= 1008$
+    \end{formula}
+    \small Divisive algorithms that also choose the number of clusters
+    \src{(Vukićević, Delibašić, Jovanović, Suknović \& Obradović 2012)}.
+    \begin{intuition}
+      With the default components the generic algorithm \emph{is} k-means;
+      every other algorithm is a named deviation from it.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Rule induction: the covering loop}
+  \centering
+  \includegraphics[width=0.8\linewidth]{rules/covering_loop.png}
+  \figcaption{Each step learns one rule (orange box) for class 1; the examples it covers
+  are removed (grey) before the next rule. Class 0 is predicted by the default rule.}
+  \vspace{1mm}
+  \raggedright
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \footnotesize
+    \textbf{Separate-and-conquer}: \emph{conquer} examples with a rule that
+    covers many of one class and few others; \emph{separate} them; repeat
+    \src{(Fürnkranz 1999)}.\\[2pt]
+    \textbf{9 sub-problems}: refinement, search strategy, search heuristic,
+    rule stopping, rule pruning, theory stopping, post-processing, model type,
+    default rule.
+    \column{0.42\textwidth}
+    \scriptsize
+    \begin{tabular}{@{}lll@{}}
+      \toprule
+      & Heuristic & Model \\
+      \midrule
+      CN2 & entropy / Laplace & ordered / unordered \\
+      RIPPER & FOIL gain & ordered by frequency \\
+      PRISM & precision & unordered \\
+      \bottomrule
+    \end{tabular}\\[2pt]
+    \deck{3: Rule Induction}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Ensembles: five sub-problems around any member}
+  \centering
+  \includegraphics[width=0.84\linewidth]{ensembles/decision_boundaries.png}
+  \figcaption{A single tree and four ensembles on two moons. Diversity comes from
+  sampling cases, sampling or rotating features, or reweighting.}
+  \vspace{1mm}
+  \raggedright
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \footnotesize
+    For $m = 1..M$: \textbf{sample instances} (bootstrap, subsample, balanced)
+    $\rightarrow$ \textbf{sample features} (random subspace, rotation)
+    $\rightarrow$ fit member $m$ $\rightarrow$ \textbf{reweight instances}
+    (AdaBoost). Then \textbf{prune the ensemble} and \textbf{combine members}
+    (votes, probabilities, stacking).\\[2pt]
+    \src{Breiman (1996, 2001); Freund \& Schapire (1997); Ho (1998); Rodríguez et al.\ (2006)}
+    \quad\deck{4}
+    \column{0.45\textwidth}
+    \begin{idea}
+      Members default to component-based trees: the ensemble \emph{and} its
+      base algorithm are designed from components.
+    \end{idea}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Nearest neighbours: seven sub-problems}
+  \begin{columns}[T]
+    \column{0.45\textwidth}
+    \footnotesize
+    \textbf{Fit}: normalise $\rightarrow$ weight features $\rightarrow$ metric
+    $\rightarrow$ select prototypes (edit, condense) $\rightarrow$ generate
+    prototypes.\\[2pt]
+    \textbf{Predict}: neighbourhood ($k$, radius, adaptive) $\rightarrow$
+    weighted votes:
+    \begin{formula}
+      \[ \hat P(y \mid x) = \frac{\sum_{i \in N(x)} w_i\, [y_i = y]}{\sum_{i \in N(x)} w_i} \]
+    \end{formula}
+    $w_i$: uniform, inverse distance, kernels, Dudani, optimal.
+    \begin{intuition}
+      The defaults reproduce standard $k$-NN exactly: each component is one
+      change to a familiar baseline.
+    \end{intuition}
+    \src{Cover \& Hart (1967)} \quad \deck{5}
+    \column{0.52\textwidth}
+    \includegraphics[width=\linewidth]{neighbors/prototypes.png}
+    \figcaption{Prototype selection (ENN, CNN, AllKNN) and generation (cluster
+    centres, LVQ1): from 300 to 10 stored points.}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Bayesian network classifiers: three sub-problems}
+  \begin{columns}[T]
+    \column{0.43\textwidth}
+    \footnotesize The class is a parent of every attribute; attributes may
+    also depend on each other:
+    \begin{formula}
+      \[ P(c \mid x) \;\propto\; P(c) \prod_{j} P(x_j \mid c, \mathrm{pa}_j) \]
+    \end{formula}
+    \begin{itemize}\footnotesize
+      \item \textbf{numerical attributes}: discretise (MDL, equal width or
+            frequency) or class-conditional density (Gaussian, KDE);
+      \item \textbf{structure}: naive Bayes, selective NB, TAN, FAN, KDB, AODE;
+      \item \textbf{estimation}: ML, Laplace, Dirichlet, $m$-estimate, back-off.
+    \end{itemize}
+    $5 \times 6 \times 5 = 150$ algorithms: few enough to try all.\\[1pt]
+    \src{Friedman et al.\ (1997); Sahami (1996); Webb et al.\ (2005)} \quad \deck{6}
+    \column{0.54\textwidth}
+    \includegraphics[width=\linewidth]{bayes/structures.png}
+    \figcaption{Structures learnt by the six structure components on iris.}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Components are reusable across families}
+  \footnotesize
+  \begin{tabularx}{\textwidth}{@{}l L l@{}}
+    \toprule
+    Component (idea) & Where it appears & Role \\
+    \midrule
+    Laplace / $m$-estimate $\frac{c_k + m\pi_k}{n + m}$ & tree leaf labels, rule heuristics,
+      Bayesian parameter estimation & smoothed probabilities \\
+    MDL discretisation \src{(Fayyad \& Irani 1993)} & multiway numerical splits (trees),
+      discretisation (Bayes) & entropy-based cut points \\
+    Class confidence proportion \src{(Liu et al.\ 2010)} & split evaluation (trees),
+      search heuristic (rules) & imbalance-insensitive score \\
+    Normalisations, distances & clustering, nearest neighbours & geometry of the data \\
+    Component-based trees & ensemble members; rule extraction in experiments & base learner \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{3mm}
+  \begin{idea}
+    ``Reusable'' is meant literally: a component is defined by the interface of
+    its sub-problem, so one idea serves several families --- and what is learnt
+    about a component (e.g.\ smoothing helps small samples) transfers with it.
+  \end{idea}
+\end{frame}
+
+% =====================================================================
+\section{The component catalogue}
+% =====================================================================
+
+\begin{frame}{What the catalogue records}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \small Every component has a \alert{catalogue entry}:
+    \begin{itemize}\footnotesize
+      \item family, sub-problem, name, aliases (incl.\ paper codes);
+      \item a one-sentence description;
+      \item source algorithm and reference;
+      \item search ranges of its own parameters.
+    \end{itemize}
+    \scriptsize
+    \begin{tabular}{@{}lrr@{}}
+      \toprule
+      Family & Sub-problems & Components \\
+      \midrule
+      trees (+ regression) & 10 (+8) & 67 (+27) \\
+      clustering & 12 & 104 \\
+      rule induction & 9 & 31 \\
+      ensembles & 5 & 18 \\
+      nearest neighbours & 7 & 48 \\
+      Bayesian networks & 3 & 16 \\
+      \bottomrule
+    \end{tabular}
+    \figcaption{Catalogue of pywhibo 0.5.1: 311 entries.}
+    \column{0.48\textwidth}
+    \small\textbf{An algorithm, component by component}\\[2pt]
+    \scriptsize
+    \begin{tabular}{@{}lll@{}}
+      \toprule
+      Sub-problem & Component & From \\
+      \midrule
+      evaluate split & gain ratio & C4.5 \\
+      categorical split & multiway & ID3 / C4.5 \\
+      numerical split & binary & C4.5 / CART \\
+      label leaf & majority & ID3 / C4.5 / CART \\
+      prune tree & error-based & C4.5 \\
+      other sub-problems & none (``!'') & --- \\
+      \bottomrule
+    \end{tabular}
+    \figcaption{The C4.5 preset as described from the catalogue.}
+    \begin{intuition}
+      The description is ready for a paper's method section --- and the catalogue
+      is the search space of automatic design.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Automatic algorithm design}
+% =====================================================================
+
+\begin{frame}{Designing the algorithm for the data}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small
+    \textbf{Goal}: for a data set $D$ find
+    \begin{formula}
+      \[ a^\star = \arg\max_{a \in \mathcal{A}} \; \widehat{\mathrm{score}}_{\mathrm{CV}}(a; D) \]
+    \end{formula}
+    \begin{itemize}\small
+      \item \textbf{Exhaustive}: every component combination (parameters fixed).
+            Feasible for the paper grids, not for the catalogue.
+      \item \textbf{Evolutionary}: the genetic algorithm of Jovanović et al.\
+            (2014) and Jovanović (2016), designed for decision trees; pywhibo
+            applies it to every family.
+    \end{itemize}
+    \column{0.44\textwidth}
+    \begin{idea}[Why evolution fits]
+      Good algorithms share good components. Crossover recombines components
+      that worked in different algorithms; mutation tries a neighbour that
+      differs in one component or parameter.
+    \end{idea}
+    \begin{pitfall}
+      The best CV score of a search over many algorithms is optimistic: assess
+      the winner on data the search did not see.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Representation: one gene per sub-problem}
+  \centering
+  \begin{tikzpicture}[node distance=0mm]
+    \node[gene] (g1) {split\\evaluation};
+    \node[gene, right=of g1] (g2) {categorical\\split};
+    \node[gene, right=of g2] (g3) {numerical\\split};
+    \node[gene, right=of g3] (g4) {leaf\\label};
+    \node[gene, right=of g4] (g5) {pruning};
+    \node[geneg, right=of g5] (g6) {max.\\depth};
+    \node[font=\scriptsize, right=2mm of g6] {\dots};
+    \node[gene, below=2mm of g1, fill=white] (a1) {gain ratio};
+    \node[gene, below=2mm of g2, fill=white] (a2) {multiway};
+    \node[gene, below=2mm of g3, fill=white] (a3) {binary};
+    \node[gene, below=2mm of g4, fill=white] (a4) {$m$-estimate\\\tiny $m = 2$};
+    \node[gene, below=2mm of g5, fill=white] (a5) {error-based\\\tiny $CF = 0.25$};
+    \node[geneg, below=2mm of g6, fill=white] (a6) {8};
+    \node[left=2mm of g1, font=\scriptsize, align=right] {gene\\(sub-problem)};
+    \node[left=2mm of a1, font=\scriptsize, align=right] {allele (component\\+ its parameters)};
+  \end{tikzpicture}
+  \vspace{2mm}
+  \raggedright
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small
+    \begin{itemize}\small
+      \item \textbf{Component genes}: allele = (component, values of \emph{its own}
+            parameters); optional sub-problems include ``!''.
+      \item \textbf{Parameter genes} (grey): global parameters, e.g.\ a stop criterion.
+      \item The default space comes from the catalogue; it can be restricted or
+            given explicitly.
+    \end{itemize}
+    \column{0.46\textwidth}
+    \begin{idea}[Always valid]
+      A gene holds only components of its sub-problem, with parameters of that
+      component: \emph{every chromosome is a valid algorithm}, no repair needed.
+    \end{idea}
+    \src{Jovanović et al.\ (2014); Jovanović (2016)}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Fitness: a cross-validated score}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small Fitness of $a$ in generation $g$: mean score over $K$ folds
+    (default 10, stratified for classifiers):
+    \begin{formula}
+      \[ f_g(a) = \frac1K \sum_{k=1}^{K} \mathrm{score}\big(a \text{ fitted on } D \setminus D_k^{(g)};\; D_k^{(g)}\big). \]
+    \end{formula}
+    The folds are \alert{re-drawn every generation}; an algorithm met in
+    generations $G_a$ keeps the mean of its evaluations:
+    \begin{formula}
+      \[ f(a) = \frac{1}{|G_a|} \sum_{g \in G_a} f_g(a). \]
+    \end{formula}
+    \footnotesize Clustering: adjusted Rand index against known classes, else
+    silhouette. A failed fit scores $-\infty$.
+    \column{0.44\textwidth}
+    \begin{intuition}[Why re-draw the folds?]
+      On fixed folds an algorithm that was \emph{lucky} on one split keeps its
+      lucky score and can stay elite. With new folds, elites accumulate repeated
+      CV and a lucky estimate regresses to the true score.
+    \end{intuition}
+    \small\textbf{Fitness cache}: duplicates within a generation are evaluated
+    once (with fixed folds: once per phase).
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Selection, crossover and mutation}
+  \begin{columns}[T]
+    \column{0.53\textwidth}
+    \footnotesize
+    \textbf{Roulette selection with elitism.} The $e$ best (default 1) pass
+    unchanged; $N - e$ parents are drawn with replacement, with probability
+    $\propto w_i$:
+    \begin{formula}
+      \[ w_i = f_i - f_{\min} + 0.01\,(f_{\max} - f_{\min}) \]
+    \end{formula}
+    The worst keeps a small chance; failed fits get $w_i = 0$.\\[3pt]
+    \textbf{Uniform crossover.} Random pairs are recombined with probability
+    $p_c = 0.35$; each gene comes from either parent with probability $\tfrac12$.\\[3pt]
+    \textbf{Mutation.} Each gene mutates with probability $p_m = 1/6$:
+    with probability $\tfrac12$ a \emph{component mutation} (another component,
+    random parameters), else a \emph{parameter mutation} (one parameter of the
+    current component gets another value).
+    \column{0.44\textwidth}
+    \centering
+    \begin{tikzpicture}[node distance=0mm, every node/.style={font=\tiny}]
+      \tikzset{c/.style={draw=wbBlue, fill=wbBlue!15, minimum width=7mm, minimum height=5mm},
+               d/.style={draw=wbOrange, fill=wbOrange!15, minimum width=7mm, minimum height=5mm}}
+      \node[c] (p1) {GR}; \node[c, right=of p1] {M}; \node[c, right=of p1, xshift=7mm] {bin};
+      \node[c, right=of p1, xshift=14mm] {EBP}; \node[left=1mm of p1] {parent 1};
+      \node[d, below=2mm of p1] (p2) {Gini}; \node[d, right=of p2] {B}; \node[d, right=of p2, xshift=7mm] {quant};
+      \node[d, right=of p2, xshift=14mm] {!}; \node[left=1mm of p2] {parent 2};
+      \node[c, below=6mm of p2] (k1) {GR}; \node[d, right=of k1] {B}; \node[c, right=of k1, xshift=7mm] {bin};
+      \node[d, right=of k1, xshift=14mm] {!}; \node[left=1mm of k1] {child};
+      \node[above=0.5mm of k1, xshift=10mm, wbGrey] {uniform crossover};
+      \node[c, below=7mm of k1] (m1) {GR}; \node[d, right=of m1] {B};
+      \node[c, right=of m1, xshift=7mm, fill=wbGreen!25, draw=wbGreen] {MDL};
+      \node[d, right=of m1, xshift=14mm] {!}; \node[left=1mm of m1] {mutant};
+      \node[above=0.5mm of m1, xshift=10mm, wbGrey] {component mutation};
+    \end{tikzpicture}
+    \vspace{2mm}
+    \begin{intuition}
+      Crossover keeps components (with their parameters) intact: it recombines
+      \emph{design decisions}, never half of one.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The generational schedule}
+  \centering
+  \begin{tikzpicture}[x=1.05cm]
+    \fill[wbGrey!20] (0,0) rectangle (3,0.55);
+    \fill[wbBlue!20] (3,0) rectangle (8,0.55);
+    \fill[wbOrange!25] (8,0) rectangle (11,0.55);
+    \draw[wbGrey] (0,0) rectangle (11,0.55);
+    \node[font=\scriptsize] at (1.5,0.275) {surrogate phase};
+    \node[font=\scriptsize] at (5.5,0.275) {full phase};
+    \node[font=\scriptsize] at (9.5,0.275) {parameter-only phase};
+    \node[font=\tiny, wbGrey, anchor=east] at (-0.05,0.275) {generation 1};
+    \node[font=\tiny, wbGrey, anchor=west] at (11.05,0.275) {$G$};
+    \node[font=\tiny, align=center] at (1.5,-0.5) {fitness on a random\\(stratified) sample};
+    \node[font=\tiny, align=center] at (5.5,-0.5) {fitness on all data; components\\and parameters mutate};
+    \node[font=\tiny, align=center] at (9.5,-0.5) {only parameters mutate:\\components are kept};
+  \end{tikzpicture}
+  \vspace{2mm}
+  \raggedright
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \footnotesize
+    \begin{enumerate}
+      \item Random initial population of $N$ chromosomes (default 15).
+      \item $G$ generations (default 30, first experiment of Jovanović et al.\
+            2014): evaluate, select, recombine, mutate.
+      \item \textbf{Surrogate phase} (optional): cheap fitness on a sample
+            (default 30\% of the cases).
+      \item \textbf{Parameter-only phase} (optional): the last generations tune
+            parameters (thesis: 20 of 50 generations).
+    \end{enumerate}
+    \column{0.45\textwidth}
+    \begin{idea}[The result]
+      The algorithm with the highest mean \emph{full-data} fitness over the
+      whole search; refitted on all data, described component by component,
+      with every evaluation logged.
+    \end{idea}
+    \footnotesize The exhaustive strategy evaluates every component combination
+    once --- the thesis used it to verify the evolutionary search.
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Component-level experiments}
+% =====================================================================
+
+\begin{frame}{The experimental protocol of the WhiBo papers}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small
+    \begin{enumerate}
+      \item A grid of algorithms (e.g.\ the 80 trees) and many data sets.
+      \item Per data set, \alert{5 replications of 2-fold CV} (stratified),
+            shared by all algorithms: 10 fits per algorithm.
+      \item Compare \emph{every pair} of algorithms on every data set with the
+            combined 5$\times$2cv $F$ test.
+      \item Turn the outcomes into \alert{win/draw/loss points}.
+      \item Learn \alert{rules over the component choices} that explain which
+            algorithms collect many or few points.
+    \end{enumerate}
+    \src{Delibašić et al.\ (2011); Alpaydın (1999)}
+    \column{0.44\textwidth}
+    \centering
+    \begin{tikzpicture}[node distance=2.5mm]
+      \node[gbox, minimum width=4.2cm] (g) {grid of algorithms $\times$ data sets};
+      \node[box, below=of g, minimum width=4.2cm] (s) {fold scores $s_{a}^{(i,j)}$, $i=1..5$, $j=1,2$};
+      \node[box, below=of s, minimum width=4.2cm] (f) {5$\times$2cv $F$ test per pair};
+      \node[box, below=of f, minimum width=4.2cm] (p) {points: win 2, draw 1, loss 0};
+      \node[obox, below=of p, minimum width=4.2cm] (r) {rules: which components win?};
+      \draw[arr] (g) -- (s); \draw[arr] (s) -- (f); \draw[arr] (f) -- (p); \draw[arr] (p) -- (r);
+    \end{tikzpicture}
+    \vspace{2mm}
+    \begin{intuition}
+      Shared splits make the comparison \emph{paired}: algorithm differences
+      are not blurred by split differences.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The combined 5$\times$2cv $F$ test}
+  \begin{columns}[T]
+    \column{0.53\textwidth}
+    \small Algorithms $A$, $B$; replication $i = 1..5$, fold $j = 1,2$;
+    difference $p_i^{(j)} = s_A^{(i,j)} - s_B^{(i,j)}$,
+    \[ \bar p_i = \tfrac12\big(p_i^{(1)} + p_i^{(2)}\big), \qquad
+       s_i^2 = \big(p_i^{(1)} - \bar p_i\big)^2 + \big(p_i^{(2)} - \bar p_i\big)^2. \]
+    \begin{formula}
+      \[ F = \frac{\displaystyle\sum_{i=1}^{5} \sum_{j=1}^{2} \big(p_i^{(j)}\big)^2}
+                  {\displaystyle 2 \sum_{i=1}^{5} s_i^2} \;\sim\; F_{10,\,5} \]
+    \end{formula}
+    $p$-value $= P(F_{10,5} \ge F)$; significant if $p < \alpha$ (default 0.05).
+    Identical results: $F = 0$, $p = 1$.\\[2pt]
+    \src{Alpaydın (1999), extending the 5$\times$2cv $t$ test of Dietterich (1998)}
+    \column{0.43\textwidth}
+    \begin{intuition}[Why not a $t$ test on 10 folds?]
+      Training sets of different folds overlap, so fold differences are not
+      independent and their variance is underestimated: too many ``significant''
+      results. In 2-fold CV the two training sets are disjoint.
+    \end{intuition}
+    \begin{idea}
+      The numerator uses \emph{all ten} differences, not one, which makes the
+      combined test more robust than the 5$\times$2cv $t$ test.
+    \end{idea}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Win/draw/loss points}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small On data set $d$, for every pair $(a, b)$ of the $n$ algorithms:
+    \begin{formula}
+      \[
+        \text{points}_d(a) \mathrel{+}=
+        \begin{cases}
+          2 & p < \alpha \text{ and } \bar s_a > \bar s_b \ \text{(win)},\\
+          0 & p < \alpha \text{ and } \bar s_a < \bar s_b \ \text{(loss)},\\
+          1 & \text{otherwise (draw)}.
+        \end{cases}
+      \]
+    \end{formula}
+    $\bar s_a$: mean of the 10 fold scores. Total points: sum over data sets.
+    \begin{itemize}\footnotesize
+      \item Each pair hands out exactly 2 points: $\text{points}_d(a) \in
+            [0,\, 2(n-1)]$, average $n-1$.
+      \item The \alert{share of significantly different pairs} per data set
+            shows how much the components matter there.
+    \end{itemize}
+    \column{0.44\textwidth}
+    \begin{intuition}
+      Only \emph{significant} wins count: an algorithm slightly but never
+      significantly better gets the same points as the others. Points and mean
+      scores can rank differently.
+    \end{intuition}
+    \begin{pitfall}
+      $n(n-1)/2$ tests per data set (3160 for the 80 trees), without
+      multiple-testing correction: points are a ranking device, not a set of
+      confirmed differences.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Rules that explain which components work}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small
+    \begin{enumerate}\small
+      \item \textbf{Label} each algorithm from its total points $v$ (or mean
+            score); $\mu, \sigma$: mean and s.d.\ over algorithms:
+            \[ \text{best if } v > \mu + \sigma,\quad \text{worst if } v < \mu - \sigma, \]
+            else average (or: groups at the largest gaps).
+      \item \textbf{Describe} each algorithm by its components: one categorical
+            attribute per sub-problem.
+      \item \textbf{Learn a decision tree} (binary categorical splits, Gini, no
+            pruning) from components to labels; its paths are the rules.
+    \end{enumerate}
+    \footnotesize Training accuracy: how well components explain the ranking.
+    \src{Delibašić et al.\ (2011)}
+    \column{0.45\textwidth}
+    \centering
+    \scriptsize
+    \begin{tabular}{@{}lllll@{}}
+      \toprule
+      Algorithm & CSC & ES & PT & label \\
+      \midrule
+      \texttt{!-B-G-P} & B & G & P & best \\
+      \texttt{!-M-I-!} & M & I & ! & worst \\
+      \texttt{C-S-D-P} & S & D & P & average \\
+      \dots & & & & \\
+      \bottomrule
+    \end{tabular}
+    \vspace{1mm}
+
+    \begin{tikzpicture}[level distance=9mm, sibling distance=22mm,
+                        every node/.style={font=\tiny}]
+      \node[node circle, minimum size=7mm] {CSC}
+        child {node[leaf] {worst} edge from parent node[left, xshift=-1mm] {$=$ M}}
+        child {node[node circle, minimum size=7mm] {PT}
+          child {node[leaf] {best} edge from parent node[left] {P}}
+          child {node[leaf] {average} edge from parent node[right] {!}}
+          edge from parent node[right, xshift=1mm] {$\ne$ M}};
+    \end{tikzpicture}
+    \figcaption{Toy labels, to show the format only. A rule reads: IF categorical
+    split $\ne$ multiway AND pruning = pessimistic THEN best.}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Extensibility and history}
+% =====================================================================
+
+\begin{frame}{Custom components}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small A new component is a function with the \alert{interface of its
+    sub-problem}. For ``evaluate split'': input the parent's class counts
+    $c_k$ and, per candidate split, the counts $c_{bk}$ of class $k$ in branch
+    $b$; output one score per candidate. Examples:
+    \begin{formula}
+      \vspace{-3pt}
+      \begin{align*}
+        \text{purity gain}\quad & \textstyle\sum_b \max_k c_{bk} \;-\; \max_k c_k \\
+        \text{balanced purity}\quad & \textstyle\sum_b \max_k \frac{c_{bk}}{c_k}
+      \end{align*}
+    \end{formula}
+    \footnotesize The first counts the errors a split removes; the second uses the
+    class-conditional rates $P(b \mid k)$, so it ignores the class priors.
+    \column{0.44\textwidth}
+    \begin{idea}[Plug in --- nothing else changes]
+      The unchanged generic algorithm uses the new component, and it combines
+      with every other one: C4.5's multiway splits and pruning, surrogate
+      splits, ensembles.
+    \end{idea}
+    \begin{itemize}\small
+      \item The catalogue reports it as a custom component.
+      \item The search uses it when it is listed in an explicit search space.
+      \item The experiments compare it with built-in components on equal terms.
+    \end{itemize}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Faithful reconstructions, checkable baselines}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small \textbf{Exact equivalences} with standard implementations:
+    \begin{itemize}\small
+      \item default clustering components = k-means (identical partitions);
+      \item default nearest-neighbour components = standard $k$-NN;
+      \item Gaussian densities + naive Bayes = Gaussian naive Bayes;
+            categorical naive Bayes + Laplace = categorical NB, $\alpha = 1$.
+    \end{itemize}
+    \textbf{Documented approximations}, e.g.\ simplified RIPPER description
+    length and optimisation, propositional FOIL, per-tree feature sampling in
+    the Random Forest preset.
+    \column{0.46\textwidth}
+    \begin{intuition}
+      An exact baseline makes every component change measurable against a
+      reference everybody knows: ``standard $k$-NN, but with Dudani votes''.
+    \end{intuition}
+    \begin{usewhen}[Use pywhibo when you want to]
+      understand \emph{why} an algorithm works on your data, compare design
+      decisions fairly, design an algorithm for a data set, or test a new
+      component against the classic ones.
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{History of WhiBo}
+  \centering
+  \begin{tikzpicture}[x=1.07cm]
+    \draw[thick, wbGrey] (0,0) -- (12.4,0);
+    \foreach \x/\y/\t/\d in {
+      0.6/2011/{Component-based\\decision trees\\\textit{Intell.\ Data Anal.}}/{Delibašić et al.},
+      2.8/2012/{RC architectures:\\trees, \textit{IJAIT};\\clustering,\\\textit{Data Knowl.\ Eng.}}/{Vukićević et al.;\\Delibašić et al.},
+      5.0/2012/{Data-tailored\\partitioning\\\textit{IEEE CIBCB}}/{Vukićević et al.},
+      7.1/2014/{Evolutionary\\algorithm design\\\textit{Intell.\ Data Anal.}}/{Jovanović et al.},
+      9.2/2016/{PhD thesis:\\automatic generation\\of tree algorithms}/{Jovanović},
+      11.4/2026/{pywhibo\\(Python,\\scikit-learn)}/{Radovanović \&\\Jovanović}} {
+      \fill[wbOrange] (\x,0) circle (2.5pt);
+      \node[font=\scriptsize\bfseries, below=1mm] at (\x,0) {\y};
+      \node[font=\scriptsize, align=center, above=2mm, text width=2.15cm] at (\x,0) {\t};
+      \node[font=\tiny, align=center, below=5mm, wbGrey, text width=2cm] at (\x,0) {\d};
+    }
+  \end{tikzpicture}
+  \vspace{3mm}
+  \raggedright
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \small
+    \begin{itemize}
+      \item WhiBo: Faculty of Organizational Sciences, University of Belgrade.
+      \item The R package \textbf{whiboclustering} (CRAN) implements the
+            component-based clustering.
+    \end{itemize}
+    \column{0.48\textwidth}
+    \small
+    \begin{itemize}
+      \item \textbf{pywhibo} ports and extends WhiBo: six families, a component
+            catalogue, evolutionary design and the experiment protocol.
+    \end{itemize}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Summary}
+% =====================================================================
+
+\begin{frame}{Summary}
+  \begin{itemize}\small
+    \item An algorithm is an \textbf{assignment of reusable components} to the
+          sub-problems of a generic algorithm; classic algorithms are particular
+          assignments, every other assignment is valid too.
+    \item Six families --- trees, clustering, rules, ensembles, nearest neighbours,
+          Bayesian network classifiers --- span spaces from 150 to billions of
+          algorithms.
+    \item The \textbf{catalogue} documents every component (what, where from,
+          reference, parameters) and defines the search space.
+    \item \textbf{Automatic design}: one gene per sub-problem, uniform crossover,
+          component and parameter mutation, roulette selection with elitism,
+          re-sampled CV fitness.
+    \item \textbf{Component-level experiments}: shared 5$\times$2 CV, the combined
+          5$\times$2cv $F$ test, win/draw/loss points, rules on components.
+  \end{itemize}
+  \vspace{1mm}
+  \begin{idea}[Next]
+    Family decks: 1 decision trees, 2 clustering, 3 rule induction, 4 ensembles,
+    5 nearest neighbours, 6 Bayesian network classifiers.
+  \end{idea}
+\end{frame}
+
+\appendix
+
+\begin{frame}[allowframebreaks]{References}
+  \refsize
+  \begin{itemize}
+    \item Alpaydın, E. (1999). Combined 5$\times$2 cv F test for comparing supervised classification learning algorithms. \emph{Neural Computation} 11(8):1885--1892.
+    \item Bezdek, J. C. (1981). \emph{Pattern Recognition with Fuzzy Objective Function Algorithms}. Plenum.
+    \item Breiman, L. (1996). Bagging predictors. \emph{Machine Learning} 24:123--140.
+    \item Breiman, L. (2001). Random forests. \emph{Machine Learning} 45:5--32.
+    \item Cover, T., Hart, P. (1967). Nearest neighbor pattern classification. \emph{IEEE Transactions on Information Theory} 13:21--27.
+    \item Delibašić, B., Jovanović, M., Vukićević, M., Suknović, M., Obradović, Z. (2011). Component-based decision trees for classification. \emph{Intelligent Data Analysis} 15(5).
+    \item Delibašić, B., Vukićević, M., Jovanović, M., Kirchner, K., Ruhland, J., Suknović, M. (2012). An architecture for component-based design of representative-based clustering algorithms. \emph{Data \& Knowledge Engineering} 75:78--98.
+    \item Dietterich, T. G. (1998). Approximate statistical tests for comparing supervised classification learning algorithms. \emph{Neural Computation} 10(7):1895--1923.
+    \item Fayyad, U. M., Irani, K. B. (1993). Multi-interval discretization of continuous-valued attributes for classification learning. \emph{IJCAI}, 1022--1027.
+    \item Fix, E., Hodges, J. L. (1951). Discriminatory analysis: nonparametric discrimination. USAF School of Aviation Medicine, Report 4.
+    \item Freund, Y., Schapire, R. E. (1997). A decision-theoretic generalization of on-line learning and an application to boosting. \emph{Journal of Computer and System Sciences} 55:119--139.
+    \item Friedman, N., Geiger, D., Goldszmidt, M. (1997). Bayesian network classifiers. \emph{Machine Learning} 29:131--163.
+    \item Fürnkranz, J. (1999). Separate-and-conquer rule learning. \emph{Artificial Intelligence Review} 13:3--54.
+    \item Hamerly, G., Elkan, C. (2003). Learning the k in k-means. \emph{NIPS} 16.
+    \item Ho, T. K. (1998). The random subspace method for constructing decision forests. \emph{IEEE Transactions on Pattern Analysis and Machine Intelligence} 20:832--844.
+    \item Jovanović, M., Delibašić, B., Vukićević, M., Suknović, M., Martić, M. (2014). Evolutionary approach for automated component-based decision tree algorithm design. \emph{Intelligent Data Analysis} 18(1):63--77, doi:10.3233/IDA-130628.
+    \item Jovanović, M. (2016). \emph{Automatic generation of decision tree algorithms} (PhD thesis, in Serbian). University of Belgrade.
+    \item Liu, W., Chawla, S., Cieslak, D. A., Chawla, N. V. (2010). A robust decision tree algorithm for imbalanced data sets. \emph{SIAM SDM}, 766--777.
+    \item Lloyd, S. (1982). Least squares quantization in PCM. \emph{IEEE Transactions on Information Theory} 28(2):129--137.
+    \item Pelleg, D., Moore, A. (2000). X-means: extending k-means with efficient estimation of the number of clusters. \emph{ICML}, 727--734.
+    \item Radovanović, S., Jovanović, M. (2026). \emph{pywhibo: component-based (white-box) machine learning algorithms for Python} (Version 0.5.1) [Computer software]. https://github.com/sandroradovanovic/pywhibo.
+    \item Rodríguez, J. J., Kuncheva, L. I., Alonso, C. J. (2006). Rotation forest: a new classifier ensemble method. \emph{IEEE Transactions on Pattern Analysis and Machine Intelligence} 28:1619--1630.
+    \item Sahami, M. (1996). Learning limited dependence Bayesian classifiers. \emph{KDD}, 335--338.
+    \item Vukićević, M., Jovanović, M., Delibašić, B., Išljamović, S., Suknović, M. (2012). Reusable component-based architecture for decision tree algorithm design. \emph{International Journal on Artificial Intelligence Tools}, doi:10.1142/S0218213012500224.
+    \item Vukićević, M., Delibašić, B., Jovanović, M., Suknović, M., Obradović, Z. (2012). A method for design of data-tailored partitioning algorithms for optimizing the number of clusters in microarray analysis. \emph{IEEE CIBCB}.
+    \item Webb, G. I., Boughton, J. R., Wang, Z. (2005). Not so naive Bayes: aggregating one-dependence estimators. \emph{Machine Learning} 58:5--24.
+    \item R package \emph{whiboclustering}, https://cran.r-project.org/package=whiboclustering.
+  \end{itemize}
+\end{frame}
+
+\end{document}

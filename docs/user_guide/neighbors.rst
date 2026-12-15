@@ -181,7 +181,7 @@ weights rescale the normalized features.
 Distance (``distance``)
 -----------------------
 
-The distance decides which training rows are "near". Ten metrics are
+The distance decides which training rows are "near". Twelve metrics are
 registered; any callable ``f(u, v) -> float`` works too (computed through
 :func:`scipy.spatial.distance.cdist`).
 
@@ -488,7 +488,11 @@ Kernels: ``gaussian``, ``epanechnikov``, ``tricube``, ``triangular``, ``biweight
 
    *Gains*: theoretically motivated, depends only on ranks (robust to the
    distance scale); a strong default with a moderate to large k. *Drawbacks*:
-   in high dimensions the weights become almost uniform.
+   the weights are derived under smoothness assumptions on the class
+   probabilities and depend on the dimension
+   :math:`d` (for fixed k they get steeper as :math:`d` grows and approach a
+   fixed profile, e.g. for k = 10 the nearest neighbour's weight rises from
+   0.15 at :math:`d = 1` to about 0.33 for large :math:`d`).
 
 .. figure:: ../_static/figures/neighbors/vote_weights.png
    :alt: Kernel weights as a function of scaled distance and vote shares by rank.
@@ -717,8 +721,8 @@ weightings = 1152 algorithms. Narrow it for a grid search:
    search = GridSearchCV(WhiBoKNNClassifier(), grid, cv=5).fit(X, y)
    print(search.best_params_)
 
-:class:`~pywhibo.ComponentSearchCV` explores the whole catalogue (12
-normalizations, 10 distances, 11 vote weightings, generation, and component
+:class:`~pywhibo.ComponentSearchCV` explores the whole catalogue (14
+normalizations, 12 distances, 11 vote weightings, generation, and component
 parameters such as ``n_neighbors``, ``p`` or ``editing_neighbors``):
 
 .. code-block:: python

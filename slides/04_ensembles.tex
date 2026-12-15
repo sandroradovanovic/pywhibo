@@ -1,0 +1,1368 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+\usepackage{whibo-slides}
+
+\title{Component-Based Ensembles}
+\subtitle{Sampling, reweighting, combining and pruning many classifiers}
+\author{Sandro Radovanović \and Miloš Jovanović}
+\institute{Faculty of Organizational Sciences, University of Belgrade}
+\date{}
+
+% deck-specific helpers
+\newcommand{\ind}[1]{[\,#1\,]}                 % Iverson bracket
+\newcommand{\miss}{\textcolor{wbRed}{$\times$}}  % misclassified mark
+\newcommand{\hit}{\textcolor{wbGreen}{$\checkmark$}}
+
+\begin{document}
+
+\maketitle
+
+\begin{frame}{Outline}
+  \setbeamertemplate{section in toc}[sections numbered]
+  \small
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \tableofcontents[sections={1-5}]
+    \column{0.48\textwidth}
+    \tableofcontents[sections={6-10}]
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{The idea}
+% =====================================================================
+
+\begin{frame}{Why combine classifiers?}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \begin{itemize}\small
+      \item An \alert{ensemble} trains many classifiers (the \emph{members}) and
+            combines their predictions into one.
+      \item Bagging, Random Forest, AdaBoost, the Random Subspace Method,
+            Rotation Forest, balanced bagging, stacking, \dots\ are usually
+            presented as separate \alert{black boxes}.
+      \item Yet all of them answer the same few questions: \emph{what} does each
+            member see, \emph{how} do members depend on each other, \emph{how}
+            are they combined, and \emph{which} are kept?
+    \end{itemize}
+    \column{0.44\textwidth}
+    \begin{idea}[White-box view]
+      Cut ensemble learning into \textbf{five sub-problems}. Solve each by an
+      interchangeable \textbf{reusable component}. A known ensemble is one
+      assignment of components; every other assignment is a valid ensemble too.
+    \end{idea}
+    \begin{intuition}
+      Members default to component-based trees, so the ensemble \emph{and} its
+      base algorithm are designed from components together.
+    \end{intuition}
+  \end{columns}
+  \vfill
+  \src{Component-based view as in Delibašić, Jovanović, Vukićević, Suknović \& Obradović (2011) for trees.}
+\end{frame}
+
+\begin{frame}{Accuracy and diversity: the majority-vote argument}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small
+    $M$ members (odd), each wrong with probability $\varepsilon < \tfrac12$,
+    \alert{independently} of each other. The majority vote is wrong when more
+    than half are wrong:
+    \begin{formula}
+      \[ P(\text{vote wrong}) = \sum_{j > M/2} \binom{M}{j} \varepsilon^{j}(1-\varepsilon)^{M-j} \]
+    \end{formula}
+    \footnotesize
+    \begin{tabular}{@{}lcccc@{}}
+      \toprule
+      $\varepsilon$ & 0.3 & 0.3 & 0.4 & 0.4 \\
+      $M$ & 11 & 21 & 21 & 101 \\
+      \midrule
+      vote error & 0.078 & 0.026 & 0.174 & 0.021 \\
+      \bottomrule
+    \end{tabular}
+    \column{0.46\textwidth}
+    \begin{idea}[Two conditions]
+      \textbf{Accuracy}: members better than chance.\\
+      \textbf{Diversity}: members that make \emph{different} errors.
+    \end{idea}
+    \begin{pitfall}[The catch]
+      Members trained on the same data are \emph{not} independent: their errors
+      are correlated, and identical members give no gain at all. Every ensemble
+      method is a way to buy diversity without losing too much accuracy.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Bias, variance and what averaging can do}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small
+    The error of a learner splits into \alert{bias} (systematic error of the
+    average model) and \alert{variance} (how much the model changes with the
+    training sample).\\[3pt]
+    Average $M$ member outputs, each with variance $\sigma^2$ and pairwise
+    correlation $\rho$:
+    \begin{formula}
+      \[ \operatorname{Var}\Big(\frac1M \sum_m h_m\Big) = \rho\,\sigma^2 + \frac{1-\rho}{M}\,\sigma^2 \]
+    \end{formula}
+    \footnotesize
+    \begin{tabular}{@{}lccc@{}}
+      \toprule
+      & $\rho=0$ & $\rho=0.3$ & $\rho=0.6$ \\
+      \midrule
+      $M=10$ & $0.10\,\sigma^2$ & $0.37\,\sigma^2$ & $0.64\,\sigma^2$ \\
+      $M=100$ & $0.01\,\sigma^2$ & $0.31\,\sigma^2$ & $0.60\,\sigma^2$ \\
+      \bottomrule
+    \end{tabular}
+    \column{0.44\textwidth}
+    \begin{intuition}
+      More members shrink only the second term; the first, $\rho\sigma^2$, is a
+      floor. To go lower, \emph{decorrelate} the members.
+    \end{intuition}
+    \small
+    \begin{itemize}
+      \item \textbf{Averaging} (bagging, forests): reduces variance; needs
+            \emph{unstable}, low-bias members (deep trees).
+      \item \textbf{Boosting}: reduces bias \emph{and} variance; needs
+            \emph{weak} members (stumps, shallow trees).
+    \end{itemize}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Where diversity comes from}
+  \centering
+  \begin{tikzpicture}[node distance=4mm and 6mm]
+    \node[gbox, minimum width=2.4cm] (d) {training set $D$\\$n$ cases, $d$ features};
+    \node[box, right=12mm of d, yshift=9mm, minimum width=3.2cm] (s) {\textbf{cases}: bootstrap,\\subsample, balance classes};
+    \node[box, right=12mm of d, minimum width=3.2cm] (f) {\textbf{features}: random\\subspace, rotation};
+    \node[box, right=12mm of d, yshift=-9mm, minimum width=3.2cm] (r) {\textbf{weights}: boosting\\up-weights errors};
+    \node[gbox, right=12mm of f, minimum width=2.2cm] (m) {diverse\\members};
+    \node[obox, right=of m] (c) {combine};
+    \node[obox, above=4mm of c] (p) {prune};
+    \draw[arr] (d.east) -- (s.west);
+    \draw[arr] (d) -- (f);
+    \draw[arr] (d.east) -- (r.west);
+    \draw[arr] (s.east) -- (m.west);
+    \draw[arr] (f) -- (m);
+    \draw[arr] (r.east) -- (m.west);
+    \draw[arr] (m.north) |- (p.west);
+    \draw[arr] (p) -- (c);
+  \end{tikzpicture}
+  \vspace{3mm}
+  \begin{itemize}\small
+    \item Three \textcolor{wbBlue}{independent} ways to make members differ: change the
+          \emph{cases} a member sees, the \emph{features} it sees, or the
+          \emph{weights} of the cases. They can be combined freely.
+    \item Two \textcolor{wbOrange}{downstream} decisions turn members into a classifier:
+          \emph{which} members to keep and \emph{how} to combine their outputs.
+  \end{itemize}
+\end{frame}
+
+% =====================================================================
+\section{The generic ensemble}
+% =====================================================================
+
+\begin{frame}{The generic ensemble algorithm}
+  \centering
+  \begin{tikzpicture}[node distance=3.5mm and 4.5mm]
+    \node[gbox] (start) {weights $w$\\uniform};
+    \node[box, right=of start] (si) {Sample\\instances\\$S_m$};
+    \node[box, right=of si] (sf) {Sample\\features\\$F_m$};
+    \node[gbox, right=of sf] (fit) {train member\\$h_m$ on\\$(S_m, F_m, w)$};
+    \node[box, right=of fit] (rw) {Reweight\\instances\\$w,\ \alpha_m$};
+    \node[gbox, right=of rw] (loop) {$m<M$\,?};
+    \node[obox, below=9mm of fit] (pr) {Prune\\ensemble};
+    \node[obox, right=of pr] (cb) {Combine\\(fit combiner)};
+    \node[gbox, right=of cb] (pred) {$\hat P(k\mid x)$};
+    \draw[arr] (start) -- (si);
+    \draw[arr] (si) -- (sf);
+    \draw[arr] (sf) -- (fit);
+    \draw[arr] (fit) -- (rw);
+    \draw[arr] (rw) -- (loop);
+    \draw[arr] (loop.north) -- ++(0,4mm) -| (si.north) node[pos=0.25, above, font=\tiny] {next member $m+1$};
+    \draw[arr] (loop.south) -- ++(0,-5mm) node[midway, right, font=\tiny] {done} -| (pr.north);
+    \draw[arr] (pr) -- (cb);
+    \draw[arr] (cb) -- (pred);
+  \end{tikzpicture}
+  \vspace{4mm}
+  \begin{itemize}\small
+    \item \textcolor{wbBlue}{Blue}: run once per member. \textcolor{wbOrange}{Orange}: run once on the
+          trained members. Prediction: $\hat P(k\mid x) = \text{combine}\big(h_1(x),\dots,h_M(x);\ \text{weights}\big)$.
+    \item \emph{Without} reweighting the members are independent and can be trained in
+          parallel; \emph{with} reweighting (boosting) they are trained one after the other.
+    \item Boosting may stop early: a perfect member, or one no better than chance.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Sub-problems and their components}
+  \scriptsize
+  \begin{tabularx}{\textwidth}{@{}p{2.7cm}p{2.6cm}L@{}}
+    \toprule
+    Sub-problem & Parameter & Components \\
+    \midrule
+    Sample instances & \param{sampling} & none, bootstrap (bagging), subsample (subagging), balanced bootstrap \\
+    Sample features & \param{feature\_sampling} & none, random subspace, rotation (PCA per feature group) \\
+    Reweight instances & \param{reweighting} & none, AdaBoost (SAMME), real AdaBoost (SAMME.R) \\
+    Combine members & \param{combination} & auto, majority vote, weighted vote, average probabilities,
+      sum of log-probabilities, stacking (or any user-supplied function) \\
+    Prune ensemble & \param{ensemble\_pruning} & none, accuracy ordering, kappa, reduce-error \\
+    \midrule
+    Base learner & --- & any classifier; by default a component-based decision tree \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{3mm}
+  \normalsize
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \begin{intuition}
+      $4 \times 3 \times 3 \times 5 \times 4 = \mathbf{720}$ ensemble algorithms,
+      before the base learner and the numeric parameters are chosen.
+    \end{intuition}
+    \column{0.48\textwidth}
+    \begin{idea}[Default]
+      Bagging of 10 unpruned Gini trees: bootstrap, all features, no boosting,
+      averaged probabilities.
+    \end{idea}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Notation used throughout}
+  \begin{columns}[c]
+    \column{0.56\textwidth}
+    \small
+    \begin{itemize}
+      \item Training set $D = \{(x_i, y_i)\}_{i=1}^n$, $d$ features, $K$ classes.
+      \item Members $h_1,\dots,h_M$ ($M$ = number of members).
+      \item Member $m$ sees cases $S_m \subseteq D$ (a multiset) and a feature
+            view $F_m$ (a subset or a rotation of the features).
+      \item Case weights $w_i \ge 0$, $\sum_i w_i = 1$ (boosting).
+      \item $p_{mk}(x)$: probability of class $k$ given by member $m$;
+            one-hot for members without probabilities.
+      \item $\alpha_m$: vote weight of member $m$.
+      \item $\ind{\cdot}$: 1 if the condition holds, else 0.
+    \end{itemize}
+    \column{0.40\textwidth}
+    \centering
+    \begin{tikzpicture}[scale=0.9]
+      \node[gbox, minimum width=2.6cm] (x) {case $x$};
+      \foreach \i/\lab in {1/h_1,2/h_2,3/\cdots,4/h_M} {
+        \node[box, minimum width=0.9cm] (h\i) at ({(\i-2.5)*1.25}, -1.4) {$\lab$};
+        \draw[arr] (x.south) -- (h\i.north);
+      }
+      \node[obox, minimum width=2.6cm] (c) at (0,-2.9) {combine};
+      \foreach \i in {1,2,4} \draw[arr] (h\i.south) -- (c.north);
+      \node[font=\scriptsize, wbGrey, anchor=west] at (1.4,-2.15) {$p_{mk}(x)$};
+      \node[gbox] (o) at (0,-4.0) {$\hat P(k\mid x)$};
+      \draw[arr] (c) -- (o);
+      \node[font=\scriptsize, wbGrey, anchor=west] at (1.4,-2.9) {weights $\alpha_m$};
+    \end{tikzpicture}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Known algorithms as component assignments}
+  \scriptsize\renewcommand{\arraystretch}{1.1}
+  \begin{tabularx}{\textwidth}{@{}l l L l l c@{}}
+    \toprule
+    Algorithm & Sample instances & Sample features & Reweight & Combine & Acc. \\
+    \midrule
+    Bagging \src{(Breiman 1996)} & bootstrap & --- & --- & majority vote & 0.958 \\
+    Random Forest \src{(Breiman 2001)} & bootstrap & random subspace, $\sqrt d$ per tree$^\ast$ & --- & average proba & 0.961 \\
+    AdaBoost \src{(Freund \& Schapire 1997)} & none & --- & SAMME & weighted vote & 0.967 \\
+    Random Subspace \src{(Ho 1998)} & none & random subspace, $0.5\,d$ & --- & majority vote & 0.946 \\
+    Rotation Forest \src{(Rodriguez et al.\ 2006)} & none & rotation, groups of 3 & --- & average proba & 0.944 \\
+    Balanced bagging \src{(Chen et al.\ 2004)} & balanced bootstrap & --- & --- & majority vote & 0.951 \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{1mm}
+  {\color{wbGrey}\tiny Acc.: 5-fold cross-validation on the breast cancer data, 10 members (AdaBoost: 50 decision stumps).
+  $^\ast$Breiman samples features per \emph{node}; see the random forest slide.}
+  \vspace{3mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \begin{idea}
+      Each row is a point of one design space. Changing a single cell, e.g.\
+      AdaBoost with bootstrap samples, is a new, equally valid ensemble.
+    \end{idea}
+    \column{0.48\textwidth}
+    \begin{intuition}
+      With default settings the six ensembles lie within about 2 points of each
+      other here; which one wins depends on the data.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Decision boundaries of a single tree and four ensembles}
+  \includegraphics[width=\linewidth]{ensembles/decision_boundaries.png}
+  \figcaption{Noisy two-moons data; black: decision boundary, shading: predicted probability.}
+  \vspace{1mm}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small
+    \begin{itemize}
+      \item \textbf{Bagging} smooths the jagged boundary of the single tree.
+      \item \textbf{Rotation forest} produces oblique boundaries from axis-parallel trees.
+    \end{itemize}
+    \column{0.46\textwidth}
+    \small
+    \begin{itemize}
+      \item \textbf{AdaBoost} builds a staircase from many one-split stumps.
+      \item \textbf{Random subspace} fails: with 2 features and half of them per
+            member, each member sees one feature only.
+    \end{itemize}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Instance sampling}
+% =====================================================================
+
+\begin{frame}{Bootstrap sampling (bagging)}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small
+    Each member gets $n$ cases drawn \alert{with replacement}
+    \src{(Breiman 1996)}. A given case is missed by one draw with probability
+    $1 - 1/n$, by all $n$ draws with probability $(1-1/n)^n$:
+    \begin{formula}
+      \[ P(i \in S_m) = 1 - \Big(1 - \frac1n\Big)^{n} \;\longrightarrow\; 1 - e^{-1} \approx 0.632 \]
+    \end{formula}
+    \footnotesize
+    $n = 10$: 0.651, \quad $n = 100$: 0.634, \quad limit: 0.632.\\[3pt]
+    \small The other $\approx 36.8\%$ are \alert{out-of-bag} (OOB) for member $m$: a
+    free validation set.
+    \column{0.44\textwidth}
+    \begin{intuition}
+      Every member sees a perturbed copy of the data. For an \emph{unstable}
+      learner (unpruned tree) a small perturbation changes the model a lot ---
+      exactly the variance that averaging then removes.
+    \end{intuition}
+    \gain reduces variance, rarely hurts, OOB estimates for free\\
+    \loss little effect on stable learners (naive Bayes, $k$-NN, linear models);
+    each member sees fewer distinct cases
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Out-of-bag estimates}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small
+    For case $i$, combine only the members $O_i = \{ m : i \notin S_m \}$ that did \emph{not} train on it:
+    \begin{formula}
+      \[ \hat P_{\text{OOB}}(k \mid x_i) = \frac{1}{|O_i|} \sum_{m \in O_i} p_{mk}(x_i) \]
+    \end{formula}
+    The OOB accuracy compares $\arg\max_k \hat P_{\text{OOB}}(k\mid x_i)$ with $y_i$
+    over all cases: an honest estimate of the ensemble's accuracy, \emph{without}
+    a hold-out set or cross-validation.\\[3pt]
+    The same idea gives an OOB accuracy for \emph{each member}, used for member
+    weights and for accuracy ordering.
+    \column{0.44\textwidth}
+    \begin{pitfall}[Availability]
+      OOB estimates exist only if every member has OOB cases (bootstrap,
+      balanced bootstrap, subsample with fraction $<1$), with no boosting and no
+      ensemble pruning.
+    \end{pitfall}
+    \begin{intuition}
+      Each case is OOB for about $0.368\,M$ members, so with few members some
+      cases get no OOB prediction at all.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Subsampling and balanced bootstrap}
+  \begin{columns}[T]
+    \column{0.49\textwidth}
+    \textbf{Subsample} (subagging) \src{(Bühlmann \& Yu 2002)}\\[2pt]
+    \small A fraction $f$ of the cases \alert{without replacement}, for example
+    $f = 0.632$: the expected share of distinct cases in a bootstrap sample
+    (searched over 0.5, 0.632, 0.8; $f = 1$ gives every member all cases).\\[2pt]
+    \gain like bagging, without duplicated cases; faster with small $f$; OOB estimates\\
+    \loss one more parameter
+    \column{0.47\textwidth}
+    \textbf{Balanced bootstrap} \src{(Chen, Liaw \& Breiman 2004)}\\[2pt]
+    \small Bootstrap the \emph{same} number of cases from every class:
+    \begin{formula}
+      \[ |S_m \cap \text{class } k| = f \cdot \min_j n_j \quad \text{for every } k \]
+    \end{formula}
+    \gain every member trained on balanced data; minority recall rises, and the
+    ensemble as a whole still uses the majority cases\\
+    \loss each member sees few majority cases; probabilities are calibrated to
+    \emph{balanced} priors
+  \end{columns}
+  \vfill
+  \begin{pitfall}[No sampling]
+    With \emph{none}, every member sees all cases: fine when diversity comes from
+    boosting, subspaces or rotations --- but alone, a deterministic base learner
+    gives $M$ identical members.
+  \end{pitfall}
+\end{frame}
+
+\begin{frame}{Instance sampling compared}
+  \small
+  \begin{tabularx}{\textwidth}{@{}l l l L@{}}
+    \toprule
+    Component & Replacement & Out-of-bag cases & Typical use \\
+    \midrule
+    none & --- & no & boosting, random subspace, rotation forest \\
+    bootstrap & yes & yes & bagging, random forest \\
+    subsample & no & if fraction $< 1$ & subagging, large data \\
+    balanced bootstrap & yes, per class & yes & imbalanced classes \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{4mm}
+  \begin{usewhen}[How to choose]
+    \emph{bootstrap} for unstable base learners; \emph{none} for boosting and
+    feature-based ensembles; \emph{balanced bootstrap} for imbalanced data;
+    \emph{subsample} with a small fraction to speed up large data.
+  \end{usewhen}
+  \begin{intuition}
+    The sample size $f$ trades member accuracy (large $f$) against diversity and
+    speed (small $f$); searched values are 0.5--1.0.
+  \end{intuition}
+\end{frame}
+
+% =====================================================================
+\section{Feature sampling}
+% =====================================================================
+
+\begin{frame}{The Random Subspace Method}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small
+    Member $m$ is trained, and later predicts, on a random subset
+    $F_m$ of the features \src{(Ho 1998)}:
+    \begin{formula}
+      \[ |F_m| = \text{a number, a fraction of } d,\ \sqrt d \text{ or } \log_2 d \]
+    \end{formula}
+    Default fraction 0.5; searched over 0.3, 0.5, 0.7, $\sqrt d$.\\[3pt]
+    \gain strong diversity, faster members, robust when many features are
+    redundant or noisy (wide data, few cases)\\
+    \loss if only a few features matter, many members miss them all; if the class
+    depends on an \emph{interaction}, members that see part of it are useless
+    \column{0.44\textwidth}
+    \centering
+    \begin{tikzpicture}[scale=0.42]
+      \foreach \r in {0,...,3} {
+        \foreach \c in {0,...,7} \draw[wbGrey!60, fill=white] (\c,-\r) rectangle ++(0.9,-0.8);
+      }
+      \foreach \c in {0,2,3,6} \fill[wbBlue!60] (\c,0) rectangle ++(0.9,-0.8);
+      \foreach \c in {1,2,5,7} \fill[wbBlue!60] (\c,-1) rectangle ++(0.9,-0.8);
+      \foreach \c in {0,4,5,6} \fill[wbBlue!60] (\c,-2) rectangle ++(0.9,-0.8);
+      \foreach \c in {1,3,4,7} \fill[wbBlue!60] (\c,-3) rectangle ++(0.9,-0.8);
+      \foreach \r/\l in {0/1,1/2,2/3,3/4} \node[font=\tiny, anchor=east] at (-0.1,-\r-0.4) {$h_\l$};
+      \node[font=\tiny] at (4,0.6) {features $1,\dots,8$};
+    \end{tikzpicture}
+    \figcaption{Each member sees half of the features (blue).}
+    \begin{pitfall}[Few features]
+      With $d = 2$ and fraction 0.5 every member sees one feature: on two
+      moons the CV accuracy drops to 0.707 (single tree 0.913).
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Rotation Forest}
+  \begin{columns}[T]
+    \column{0.56\textwidth}
+    \small
+    For each member \src{(Rodriguez, Kuncheva \& Alonso 2006)}:
+    \begin{enumerate}\footnotesize
+      \item split the $d$ features at random into $G$ groups of size $g$ (default 3);
+      \item for each group, run PCA on a bootstrap of 75\% of the member's cases;
+            keep \emph{all} components $V_j$;
+      \item train the member on the rotated features
+    \end{enumerate}
+    \begin{formula}
+      \[ z = (x - \bar x)\,R, \qquad R = \operatorname{blockdiag}(V_1,\dots,V_G) \]
+    \end{formula}
+    \footnotesize (features permuted to their groups); the same $R$ is applied at prediction.\\[3pt]
+    \gain often more accurate than bagging and random forest with fewer members\\
+    \loss members not interpretable in the original features; PCA depends on
+    scales: standardise first
+    \column{0.40\textwidth}
+    \centering
+    \begin{tikzpicture}[scale=0.26]
+      \draw[wbGrey] (0,0) rectangle (9,-9);
+      \fill[wbBlue!45] (0,0) rectangle (3,-3);
+      \fill[wbOrange!45] (3,-3) rectangle (6,-6);
+      \fill[wbGreen!45] (6,-6) rectangle (9,-9);
+      \node[font=\scriptsize] at (1.5,-1.5) {$V_1$}; \node[font=\scriptsize] at (4.5,-4.5) {$V_2$}; \node[font=\scriptsize] at (7.5,-7.5) {$V_3$};
+      \node[font=\scriptsize] at (6.5,-2) {$0$}; \node[font=\scriptsize] at (2,-6.5) {$0$};
+      \node[font=\tiny, above] at (4.5,0) {$R$ for $d = 9$, $g = 3$};
+    \end{tikzpicture}
+    \begin{intuition}
+      Axis-parallel splits on rotated axes are \emph{oblique} splits on the
+      original ones. Keeping every component keeps all the information; random
+      groups and bootstraps make the rotations differ.
+    \end{intuition}
+  \end{columns}
+  \vfill
+  {\color{wbGrey}\scriptsize Simplification: all classes are kept in the PCA sample (the
+  original also draws a random subset of classes).}
+\end{frame}
+
+\begin{frame}{Random forest: per tree or per node?}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small
+    Breiman's Random Forest samples features \alert{at every node}: a property of
+    the \emph{base tree} (random attribute selection), not of the ensemble
+    \src{(Breiman 2001)}.
+    \begin{itemize}\footnotesize
+      \item \textbf{per node}: bagging + trees with a random subset of $\sqrt d$
+            candidate attributes at each split.
+      \item \textbf{per tree}: bagging + random subspace with $\sqrt d$ features:
+            one subset for the whole tree (the library preset).
+    \end{itemize}
+    With $d = 3$, $\sqrt d$ gives \emph{one} feature per tree: prefer the per-node
+    version on narrow data.
+    \column{0.44\textwidth}
+    \textbf{Strength and correlation} \src{(Breiman 2001)}\\[2pt]
+    \small With $s$ the strength (expected margin) of the members and
+    $\bar\rho$ the mean correlation between them, the generalisation error is bounded by
+    \begin{formula}
+      \[ PE^\ast \le \frac{\bar\rho\,(1 - s^2)}{s^2} \]
+    \end{formula}
+    \begin{intuition}
+      Fewer candidate features lower $\bar\rho$ but also $s$: the subset size
+      trades one against the other.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Feature sampling: how to choose}
+  \small
+  \begin{tabularx}{\textwidth}{@{}l L L@{}}
+    \toprule
+    Component & Diversity from & Best for \\
+    \midrule
+    none & --- & bagging and boosting \\
+    random subspace & which features a member sees & wide data with redundant features \\
+    rotation & how the features are rotated & numerical data with an oblique class boundary \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{3mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \begin{pitfall}[Check the subset size]
+      A fraction of the features is a fraction of the \emph{information}. With few
+      features or an interaction between them, random subspaces can be worse than
+      one tree.
+    \end{pitfall}
+    \column{0.48\textwidth}
+    \begin{usewhen}[Combine]
+      Feature sampling usually goes with no instance sampling (Random Subspace,
+      Rotation Forest) or with bootstrap (Random Forest); every member's view is
+      stored and re-applied at prediction.
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Instance reweighting (boosting)}
+% =====================================================================
+
+\begin{frame}{Boosting: members that learn from each other's errors}
+  \centering
+  \begin{tikzpicture}[node distance=3mm and 6mm]
+    \node[gbox] (w1) {$w^{(1)}$\\uniform};
+    \node[box, right=of w1] (h1) {train $h_1$};
+    \node[gbox, right=of h1] (w2) {$w^{(2)}$};
+    \node[box, right=of w2] (h2) {train $h_2$};
+    \node[gbox, right=of h2] (w3) {$w^{(3)}$};
+    \node[right=of w3] (dots) {$\cdots$};
+    \node[box, right=of dots] (hM) {train $h_M$};
+    \node[obox, below=7mm of h2, minimum width=5cm] (v) {weighted vote $\sum_m \alpha_m h_m(x)$};
+    \draw[arr] (w1) -- (h1); \draw[arr] (h1) -- (w2);
+    \draw[arr] (w2) -- (h2); \draw[arr] (h2) -- (w3);
+    \node[font=\tiny, wbGrey, above=1mm of w2] {errors of $h_1$ up-weighted};
+    \node[font=\tiny, wbGrey, above=1mm of w3] {errors of $h_2$ up-weighted};
+    \draw[arr] (w3) -- (dots); \draw[arr] (dots) -- (hM);
+    \draw[arr] (h1.south) -- (v); \draw[arr] (h2.south) -- (v); \draw[arr] (hM.south) |- (v.east);
+  \end{tikzpicture}
+  \vspace{3mm}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small
+    \begin{itemize}
+      \item After each member, the cases it got wrong get \alert{larger weights}:
+            the next member concentrates on them.
+      \item Members are sequential, not parallel.
+      \item Members receive the weights as case weights; learners without case
+            weights get a weighted resample.
+    \end{itemize}
+    \column{0.44\textwidth}
+    \begin{pitfall}[Sampling is applied too]
+      Reweighting combines with the instance sampling component: with bootstrap every
+      round also draws a bootstrap sample. Classic AdaBoost uses \emph{no} sampling.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Discrete AdaBoost (SAMME)}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \small
+    Weighted error of member $m$ (weights summing to 1):
+    $\ \mathrm{err}_m = \sum_i w_i\,\ind{h_m(x_i) \ne y_i}$
+    \begin{formula}
+      \begin{align*}
+        \alpha_m &= \eta \Big( \log\frac{1 - \mathrm{err}_m}{\mathrm{err}_m} + \log(K-1) \Big) \\
+        w_i &\leftarrow w_i\, e^{\alpha_m \ind{h_m(x_i) \ne y_i}}, \quad \text{then normalise} \\
+        \hat y(x) &= \arg\max_k \textstyle\sum_m \alpha_m\, \ind{h_m(x) = k}
+      \end{align*}
+    \end{formula}
+    $\eta$: learning rate (default 1; searched 0.1, 0.5, 1).
+    \src{Freund \& Schapire (1997); Zhu, Zou, Rosset \& Hastie (2009)}
+    \column{0.41\textwidth}
+    \begin{intuition}
+      $\alpha_m$ is the \emph{log-odds} of the member being right: accurate members
+      get a large vote, and their errors get a large boost.
+    \end{intuition}
+    \small\textbf{Stopping}
+    \begin{itemize}\footnotesize
+      \item $\mathrm{err}_m = 0$: a perfect member, stop.
+      \item $\mathrm{err}_m \ge 1 - 1/K$: no better than guessing; discard the member
+            (unless it is the first) and stop.
+    \end{itemize}
+    \footnotesize For $K = 2$, SAMME is Freund \& Schapire's AdaBoost.M1.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Why the update works: errors get half the weight}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \small
+    Take $K = 2$, $\eta = 1$, so $e^{\alpha_m} = (1-\mathrm{err}_m)/\mathrm{err}_m$.
+    Before normalisation:
+    \begin{formula}
+      \vspace{-4pt}
+      \begin{align*}
+        \text{wrong cases:}\quad & \mathrm{err}_m \cdot \frac{1-\mathrm{err}_m}{\mathrm{err}_m} = 1 - \mathrm{err}_m \\
+        \text{right cases:}\quad & 1 - \mathrm{err}_m
+      \end{align*}
+    \end{formula}
+    After normalisation the misclassified cases hold \alert{exactly half} of
+    the weight, so $h_m$ has error $\tfrac12$ on the new weights.
+    \column{0.41\textwidth}
+    \begin{idea}
+      The next member cannot simply repeat $h_m$: on the new weights $h_m$ is a
+      coin flip. Boosting forces members to be different --- diversity by
+      construction.
+    \end{idea}
+    \begin{intuition}
+      With $\eta < 1$ the errors get less than half the weight: smaller, more
+      cautious steps.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example: round 1}
+  \small
+  10 cases, two classes, uniform weights $0.1$. Each stump (one-split tree) misclassifies three cases.
+  \vspace{2mm}
+
+  \footnotesize\setlength{\tabcolsep}{4.2pt}
+  \begin{tabular}{@{}lcccccccccc@{}}
+    \toprule
+    case & 1 & 2 & 3 & 4 & 5 & 6 & 7 & 8 & 9 & 10 \\
+    \midrule
+    $w^{(1)}$ & 0.1 & 0.1 & 0.1 & 0.1 & 0.1 & 0.1 & 0.1 & 0.1 & 0.1 & 0.1 \\
+    $h_1$ & \hit & \hit & \hit & \hit & \hit & \hit & \miss & \miss & \miss & \hit \\
+    $w^{(1)} e^{\alpha_1 [\text{miss}]}$ & 0.1 & 0.1 & 0.1 & 0.1 & 0.1 & 0.1 & 0.233 & 0.233 & 0.233 & 0.1 \\
+    $w^{(2)}$ (normalised) & 0.071 & 0.071 & 0.071 & 0.071 & 0.071 & 0.071 & \textbf{0.167} & \textbf{0.167} & \textbf{0.167} & 0.071 \\
+    \bottomrule
+  \end{tabular}
+  \vspace{2mm}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \begin{formula}
+      \vspace{-4pt}
+      \begin{align*}
+        \mathrm{err}_1 &= 3 \times 0.1 = 0.3 \\
+        \alpha_1 &= \log\tfrac{0.7}{0.3} = \log 2.333 = 0.847 \\
+        \text{sum} &= 7 \times 0.1 + 3 \times 0.233 = 1.4
+      \end{align*}
+    \end{formula}
+    \column{0.46\textwidth}
+    \begin{intuition}
+      The three errors now hold $3 \times 0.167 = 0.5$ of the weight, as the
+      previous slide promised. With $\eta = 0.5$: $\alpha_1 = 0.424$ and the
+      factor is only $\sqrt{2.333} = 1.528$.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example: rounds 2 and 3}
+  \footnotesize\setlength{\tabcolsep}{3.6pt}
+  \begin{tabular}{@{}lcccccccccc@{}}
+    \toprule
+    case & 1 & 2 & 3 & 4 & 5 & 6 & 7 & 8 & 9 & 10 \\
+    \midrule
+    $w^{(2)}$ & 0.071 & 0.071 & 0.071 & 0.071 & 0.071 & 0.071 & 0.167 & 0.167 & 0.167 & 0.071 \\
+    $h_2$ & \miss & \miss & \miss & \hit & \hit & \hit & \hit & \hit & \hit & \hit \\
+    $w^{(3)}$ & \textbf{0.167} & \textbf{0.167} & \textbf{0.167} & 0.045 & 0.045 & 0.045 & 0.106 & 0.106 & 0.106 & 0.045 \\
+    $h_3$ & \hit & \hit & \hit & \miss & \miss & \miss & \hit & \hit & \hit & \hit \\
+    $w^{(4)}$ & 0.096 & 0.096 & 0.096 & \textbf{0.167} & \textbf{0.167} & \textbf{0.167} & 0.061 & 0.061 & 0.061 & 0.026 \\
+    \bottomrule
+  \end{tabular}
+  \vspace{2mm}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \footnotesize
+    \begin{formula}
+      \vspace{-4pt}
+      \begin{align*}
+        \mathrm{err}_2 &= 3 \times 0.071 = 0.214, \quad \alpha_2 = \log 3.667 = 1.299 \\
+        \mathrm{err}_3 &= 3 \times 0.045 = 0.136, \quad \alpha_3 = \log 6.333 = 1.846
+      \end{align*}
+    \end{formula}
+    \footnotesize Unnormalised sums: 1.571 (round 2), 1.727 (round 3).
+    \column{0.44\textwidth}
+    \begin{intuition}
+      All three stumps make 3 errors out of 10, but on the \emph{current} weights
+      the later ones look better (0.3, 0.214, 0.136): they were chosen to fit the
+      cases still weighted lightly. Hence growing $\alpha_m$.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example: the weighted vote}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small
+    Every case is misclassified by at most one stump. Votes for the true class
+    against the wrong class, with $\alpha = (0.847, 1.299, 1.846)$, total 3.992:
+    \vspace{1mm}
+
+    \footnotesize
+    \begin{tabular}{@{}lccc@{}}
+      \toprule
+      cases & right & wrong & margin \\
+      \midrule
+      1--3 ($h_2$ wrong) & 2.693 & 1.299 & 0.349 \\
+      4--6 ($h_3$ wrong) & 2.147 & 1.846 & 0.075 \\
+      7--9 ($h_1$ wrong) & 3.145 & 0.847 & 0.576 \\
+      10 & 3.992 & 0 & 1.000 \\
+      \bottomrule
+    \end{tabular}
+    \vspace{1mm}
+
+    \small margin $= (\text{right} - \text{wrong}) / \sum_m \alpha_m$.
+    \column{0.44\textwidth}
+    \begin{idea}[Result]
+      Three stumps with 30\% training error each; their weighted vote has
+      \alert{zero} training error.
+    \end{idea}
+    \begin{intuition}
+      Cases 4--6 win only narrowly: they were wrong for the strongest member.
+      A fourth round would put their weight up again --- boosting keeps working
+      on the \emph{smallest margins}.
+    \end{intuition}
+  \end{columns}
+  \vfill
+  \src{All numbers computed with the SAMME update above and checked in double precision.}
+\end{frame}
+
+\begin{frame}{More than two classes, and the learning rate}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \textbf{The $\log(K-1)$ term} \src{(Zhu et al.\ 2009)}\\[2pt]
+    \small Random guessing among $K$ classes has error $1 - 1/K$, not $\tfrac12$.
+    SAMME's $\alpha_m > 0$ as long as $\mathrm{err}_m < 1 - 1/K$:
+    \begin{formula}
+      \vspace{-4pt}
+      \begin{align*}
+        K = 3,\ \mathrm{err} = 0.5:\quad & \alpha = 0 + \log 2 = 0.693 \\
+        K = 3,\ \mathrm{err} = 0.6:\quad & \alpha = \log\tfrac{0.4}{0.6} + \log 2 = 0.288
+      \end{align*}
+    \end{formula}
+    AdaBoost.M1 would stop at $\mathrm{err} \ge 0.5$, which is hard to reach with weak
+    members on many classes.
+    \column{0.46\textwidth}
+    \textbf{Learning rate $\eta$}\\[2pt]
+    \small Multiplies every $\alpha_m$: smaller vote weights \emph{and} smaller
+    weight updates.
+    \begin{usewhen}
+      Lower $\eta$ and raise the number of members together: 50--500 stumps with
+      $\eta$ between 0.1 and 1. Slower learning usually generalises better.
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{AdaBoost in practice}
+  \centering
+  \includegraphics[width=0.86\linewidth]{ensembles/adaboost_weights.png}
+  \vspace{-1mm}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \figcaption{Left: vote weights $\alpha_m$ of 50 decision stumps on the breast cancer
+    data. The first stumps have low error and large weights; later stumps fit the
+    hard cases and get smaller weights. $\eta = 0.5$ shrinks all weights.}
+    \column{0.46\textwidth}
+    \figcaption{Right: case weights after 30 rounds on two-moons data (marker area
+    $\propto$ weight). The weight concentrates on cases near the class boundary
+    and on mislabelled cases.}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Real AdaBoost (SAMME.R)}
+  \begin{columns}[T]
+    \column{0.56\textwidth}
+    \small
+    Uses the members' class probabilities $p_m(x)$ instead of hard predictions
+    \src{(Friedman, Hastie \& Tibshirani 2000; Zhu et al.\ 2009)}. Code the label of case
+    $i$ as $y_{ik} = 1$ for the true class and $-1/(K-1)$ otherwise:
+    \begin{formula}
+      \vspace{-4pt}
+      \begin{align*}
+        w_i &\leftarrow w_i \exp\!\Big( -\eta\, \frac{K-1}{K}\, \textstyle\sum_k y_{ik} \log p_{mk}(x_i) \Big) \\
+        h_{mk}(x) &= (K-1)\Big( \log p_{mk}(x) - \tfrac1K \textstyle\sum_j \log p_{mj}(x) \Big)
+      \end{align*}
+    \end{formula}
+    Every member has vote weight $\eta$; the votes $h_{mk}$ are summed by the
+    log-probability combiner. Stops when a member makes no training error.
+    \column{0.40\textwidth}
+    \begin{intuition}
+      A confident correct member lowers a case's weight a lot; a confident wrong
+      one raises it a lot. Confidence, not just right/wrong, steers the next member.
+    \end{intuition}
+    \gain uses confidence; usually fewer rounds than discrete AdaBoost\\
+    \loss needs reasonably calibrated probabilities: pure leaves give 0/1
+    probabilities, which are clipped and give extreme weights --- use shallow trees
+    with smoothed (e.g.\ Laplace) leaves
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Boosting needs a weak learner}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \begin{pitfall}[A strong member ends boosting]
+      A fully grown tree has \emph{zero} training error, so $\mathrm{err}_1 = 0$ and
+      SAMME stops after one member: the ``ensemble'' is a single tree. The AdaBoost
+      preset therefore uses a decision stump (depth 1) by default.
+    \end{pitfall}
+    \begin{pitfall}[Label noise]
+      Mislabelled cases are misclassified again and again and gain ever larger
+      weights (right panel of the previous figure): later members fit the noise.
+    \end{pitfall}
+    \column{0.46\textwidth}
+    \small
+    \gain reduces bias as well as variance: stumps and shallow trees become strong
+    classifiers; often the most accurate ensemble on clean data\\
+    \loss sensitive to noise and outliers; sequential; needs a \emph{weak} base learner\\[4pt]
+    \begin{usewhen}[How to choose]
+      No reweighting with bagging or feature sampling for robust, parallel
+      ensembles; AdaBoost with depth 1--3 trees on clean data; SAMME.R with a
+      probabilistic base learner.
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Combination}
+% =====================================================================
+
+\begin{frame}{Voting}
+  Each member outputs a probability vector $p_m(x)$ (one-hot if it has none).
+  \vspace{2mm}
+  \begin{columns}[T]
+    \column{0.49\textwidth}
+    \textbf{Majority vote} \src{(Breiman 1996)}
+    \begin{formula}
+      \[ \hat P(k\mid x) = \frac1M \sum_m \ind{\arg\max_j p_{mj}(x) = k} \]
+    \end{formula}
+    \small\gain simple, robust\\
+    \loss ignores confidence; probabilities are multiples of $1/M$; ties with even $M$
+    \column{0.47\textwidth}
+    \textbf{Weighted vote} (AdaBoost)
+    \begin{formula}
+      \[ \hat P(k\mid x) \propto \sum_m \alpha_m\, \ind{\arg\max_j p_{mj}(x) = k} \]
+    \end{formula}
+    \small $\alpha_m$: the boosting weight; without boosting, the member's OOB
+    (else training) accuracy.\\
+    \gain the correct combiner for discrete AdaBoost\\
+    \loss without boosting accuracies are similar, so it behaves like majority voting
+  \end{columns}
+  \vspace{2mm}
+  \begin{pitfall}
+    Without OOB cases the training accuracies of unpruned trees are all 1: the
+    weights carry no information.
+  \end{pitfall}
+\end{frame}
+
+\begin{frame}{Averaging probabilities and summing log-probabilities}
+  \begin{columns}[T]
+    \column{0.49\textwidth}
+    \textbf{Average probabilities} (soft voting)
+    \begin{formula}
+      \[ \hat P(k\mid x) = \frac1M \sum_m p_{mk}(x) \]
+    \end{formula}
+    \small\gain uses the members' confidence; smoother, better-calibrated
+    probabilities than voting\\
+    \loss with 0/1 probabilities (unpruned trees) it equals majority voting
+    \column{0.47\textwidth}
+    \textbf{Sum of log-probabilities} (SAMME.R)
+    \begin{formula}
+      \[ \hat P(k\mid x) \propto \exp\Big( \frac{1}{K-1} \sum_m \alpha_m\, h_{mk}(x) \Big) \]
+    \end{formula}
+    \small with $h_{mk}$ the centred log-probabilities of SAMME.R.\\
+    \gain the correct combiner for real AdaBoost\\
+    \loss a 0/1 probability becomes a huge log vote: extreme probabilities, poor log loss
+  \end{columns}
+  \vspace{3mm}
+  \begin{idea}[Automatic choice]
+    \emph{auto} picks average probabilities without boosting, the weighted vote with
+    AdaBoost and the sum of log-probabilities with SAMME.R.
+  \end{idea}
+\end{frame}
+
+\begin{frame}{Worked example: one case, three members, $K = 3$}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \footnotesize
+    \begin{tabular}{@{}lccc@{}}
+      \toprule
+      & class A & class B & class C \\
+      \midrule
+      $p_1$ & \textbf{0.60} & 0.30 & 0.10 \\
+      $p_2$ & 0.25 & \textbf{0.45} & 0.30 \\
+      $p_3$ & 0.20 & \textbf{0.50} & 0.30 \\
+      \midrule
+      majority vote & 0.333 & \textbf{0.667} & 0 \\
+      average proba & 0.350 & \textbf{0.417} & 0.233 \\
+      log-proba sum & 0.282 & \textbf{0.634} & 0.085 \\
+      \midrule
+      \multicolumn{4}{@{}l}{\emph{with vote weights $\alpha = (2, 0.5, 0.5)$}} \\
+      weighted vote & \textbf{0.667} & 0.333 & 0 \\
+      log-proba sum & \textbf{0.638} & 0.338 & 0.024 \\
+      \bottomrule
+    \end{tabular}
+    \column{0.46\textwidth}
+    \small
+    Log-proba sum, equal weights: $h_{mk} = 2(\log p_{mk} - \overline{\log p_m})$,
+    \[ \tfrac12 \textstyle\sum_m h_{m\cdot} = (0.131,\ 0.942,\ -1.073) \]
+    and the softmax gives $(0.282, 0.634, 0.085)$.
+    \begin{intuition}
+      Same members, same case: the combiner decides \emph{how sure} the ensemble is
+      (0.42 to 0.67 for B), and member weights can even change the class.
+    \end{intuition}
+  \end{columns}
+  \vfill
+  \src{Numbers computed with the library's combiners and checked by hand.}
+\end{frame}
+
+\begin{frame}{One over-confident member}
+  \begin{columns}[c]
+    \column{0.5\textwidth}
+    \small
+    Replace member 1 by an unpruned tree with a pure leaf: $p_1 = (1, 0, 0)$.
+    \vspace{2mm}
+
+    \footnotesize
+    \begin{tabular}{@{}lccc@{}}
+      \toprule
+      & A & B & C \\
+      \midrule
+      average proba & \textbf{0.483} & 0.317 & 0.200 \\
+      log-proba sum & \textbf{1.000} & 0.000 & 0.000 \\
+      \bottomrule
+    \end{tabular}
+    \vspace{2mm}
+
+    \small $\log 0$ is clipped at $\log 10^{-12} \approx -27.6$, which dominates the sum.
+    \column{0.46\textwidth}
+    \begin{pitfall}[Do not mix]
+      The log-probability combiner belongs to SAMME.R members. With ordinary
+      members, a single 0/1 probability decides the prediction with certainty, and
+      one confident mistake costs a huge log loss.
+    \end{pitfall}
+    \begin{intuition}
+      Averaging is bounded: one member can move a probability by at most $1/M$.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Stacking: learn the combination}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \centering
+    \begin{tikzpicture}[node distance=3mm and 4mm]
+      \node[gbox] (d) {$D$};
+      \node[box, right=of d] (cv) {$c$-fold CV:\\refit each member\\on $c-1$ folds};
+      \node[gbox, right=of cv] (z) {out-of-fold\\probabilities\\$n \times MK$};
+      \node[obox, below=6mm of z] (lr) {multinomial\\logistic regression};
+      \node[gbox, left=of lr] (o) {$\hat P(k\mid x)$};
+      \draw[arr] (d) -- (cv); \draw[arr] (cv) -- (z); \draw[arr] (z) -- (lr); \draw[arr] (lr) -- (o);
+    \end{tikzpicture}
+    \vspace{2mm}
+    \small
+    \begin{itemize}\footnotesize
+      \item Meta-features: the members' concatenated class probabilities.
+      \item \emph{Out-of-fold}: a member never predicts cases it was trained on
+            ($c = 3$ by default; searched 3, 5).
+      \item At prediction: the members trained on all of $D$ feed the meta-model.
+    \end{itemize}
+    \src{Wolpert (1992); Ting \& Witten (1999)}
+    \column{0.41\textwidth}
+    \begin{idea}
+      Learns how much to trust each member, and each member's probability for
+      each class.
+    \end{idea}
+    \gain the best-calibrated probabilities in the comparison that follows\\
+    \loss $c$ times more member fits
+    \begin{pitfall}[Not with boosting]
+      The out-of-fold refits use the whole training set, without boosting
+      weights or bootstrap samples: the meta-model learns from members that
+      differ from the ones it combines.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Combination methods compared}
+  \centering
+  \includegraphics[width=0.74\linewidth]{ensembles/combination_methods.png}
+  \figcaption{Five combinations of the same 25 members on three-class data with 10\% flipped
+  labels (5-fold CV). Left: accuracy; right: log loss (the log-proba bar for bagging is cut at 2; its value is 5.4).}
+  \raggedright
+  \vspace{1mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \footnotesize\textbf{Bagging}: accuracy barely depends on the combiner, the
+    probabilities do: stacking and averaging give the lowest log loss, log-proba sum the highest.
+    \column{0.48\textwidth}
+    \footnotesize\textbf{AdaBoost}: its own combiner, the weighted vote, is clearly best;
+    stacking is worst, because its refits ignore the boosting weights.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Combination: how to choose}
+  \small
+  \begin{tabularx}{\textwidth}{@{}l l L@{}}
+    \toprule
+    Component & Uses & Best with \\
+    \midrule
+    majority vote & predicted classes & bagging, random subspace \\
+    weighted vote & classes and member weights & AdaBoost (SAMME) \\
+    average proba & probabilities & bagging and forests of smoothed trees, rotation forest \\
+    log-proba sum & log-probabilities and weights & SAMME.R \\
+    stacking & out-of-fold probabilities & independent, diverse members when calibrated probabilities matter \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{3mm}
+  \begin{usewhen}[Rules of thumb]
+    Keep the automatic choice. Choose stacking when you need good probabilities from
+    independent members and can afford the extra fits. Any function of the member
+    probabilities and weights can serve as a custom combiner.
+  \end{usewhen}
+  \begin{intuition}
+    Accuracy depends mostly on the members; the \emph{probabilities} depend on the combiner.
+  \end{intuition}
+\end{frame}
+
+% =====================================================================
+\section{Ensemble pruning}
+% =====================================================================
+
+\begin{frame}{Why prune an ensemble?}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small
+    Train $M$ members, keep $\operatorname{round}(\phi M)$ of them
+    ($\phi$ default 0.5; searched 0.25, 0.5, 0.75).
+    \begin{itemize}
+      \item smaller model, faster prediction (time grows linearly with the kept members);
+      \item sometimes \emph{more} accurate: members that add only noise or
+            repeat others are dropped.
+    \end{itemize}
+    \textbf{Accuracy ordering} (ordered aggregation)
+    \src{(Martínez-Muñoz, Hernández-Lobato \& Suárez 2009)}: keep the members with
+    the best OOB accuracy (else training accuracy).\\
+    \gain cheap; honest OOB estimates with bagging\\
+    \loss ignores diversity: the kept members may make the same errors
+    \column{0.44\textwidth}
+    \begin{idea}[Selection of members]
+      Pruning chooses a \emph{subset} of members that were trained independently;
+      the best subset is not the first $\phi M$ members.
+    \end{idea}
+    \begin{pitfall}
+      Without OOB cases unpruned trees all have training accuracy 1: the
+      ordering is arbitrary. Pruning disables the OOB score.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Kappa pruning: keep the most diverse pairs}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small
+    Agreement of two members on the training set, corrected for chance
+    \src{(Margineantu \& Dietterich 1997)}:
+    \begin{formula}
+      \[ \kappa = \frac{\theta_{\text{obs}} - \theta_{\text{chance}}}{1 - \theta_{\text{chance}}} \]
+    \end{formula}
+    $\theta_{\text{obs}}$: share of cases where they agree; $\theta_{\text{chance}} =
+    \sum_k q_k q'_k$ from their predicted class shares. Pairs are taken by
+    increasing $\kappa$; both members join until enough are kept.\\[3pt]
+    \gain maximises diversity\\
+    \loss ignores accuracy (poor members that disagree with everyone are favoured);
+    $M(M-1)/2$ pairs
+    \column{0.46\textwidth}
+    \textbf{Same agreement, different $\kappa$} (10 cases)\\[2pt]
+    \footnotesize
+    \begin{tabular}{@{}lcc@{}}
+      \toprule
+      & pair 1 & pair 2 \\
+      \midrule
+      agreement table & $\begin{pmatrix} 4 & 1 \\ 1 & 4 \end{pmatrix}$ & $\begin{pmatrix} 8 & 1 \\ 1 & 0 \end{pmatrix}$ \\[6pt]
+      class shares $q = q'$ & $(0.5, 0.5)$ & $(0.9, 0.1)$ \\
+      $\theta_{\text{obs}}$ & 0.80 & 0.80 \\
+      $\theta_{\text{chance}} = \sum_k q_k q'_k$ & 0.50 & 0.82 \\
+      $\kappa$ & \textbf{0.60} & $\mathbf{-0.11}$ \\
+      \bottomrule
+    \end{tabular}
+    \begin{intuition}
+      Pair 2 agrees only because both almost always predict the majority class:
+      kappa sees that it is in fact a \emph{diverse} pair.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Reduce-error pruning}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small
+    Greedy forward selection \src{(Margineantu \& Dietterich 1997)}:
+    \begin{enumerate}\footnotesize
+      \item start from the most accurate member;
+      \item add the member that most improves the \alert{majority-vote accuracy}
+            of the kept set;
+      \item repeat until $\operatorname{round}(\phi M)$ members are kept
+            (no back-fitting).
+    \end{enumerate}
+    \gain directly optimises the vote; balances accuracy and diversity\\
+    \loss cost grows with $M^2 \times n$
+    \column{0.44\textwidth}
+    \begin{intuition}
+      A member is added when it fixes cases on which the current vote is wrong
+      --- a member that is merely accurate but agrees with the others adds nothing.
+    \end{intuition}
+    \begin{pitfall}[Training-set estimates]
+      Kappa and reduce-error measure agreement and accuracy on the training set,
+      which is optimistic for members that saw those cases: the effect of pruning
+      is modest and data-dependent.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Pruned sub-ensembles against small ensembles}
+  \centering
+  \includegraphics[width=0.7\linewidth]{ensembles/ensemble_pruning.png}
+  \figcaption{Bagging of 40 trees pruned to 4--40 members (5-fold CV), against ensembles
+  \emph{trained} with that many members (dashed).}
+  \raggedright
+  \vspace{1mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \footnotesize
+    \textbf{Fully grown trees} (left): pruned sub-ensembles beat equally small
+    ensembles and match or slightly exceed all 40 members with 20--30 kept.
+    \textbf{Depth-3 trees} (right): differences within noise.
+    \column{0.48\textwidth}
+    \begin{usewhen}[How to choose]
+      Prune when prediction time or model size matters, keeping 25--50\% of a
+      large ensemble; reduce-error or accuracy ordering with bagging.
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{How many members?}
+% =====================================================================
+
+\begin{frame}{Accuracy as members are added}
+  \begin{columns}[c]
+    \column{0.56\textwidth}
+    \includegraphics[width=\linewidth]{ensembles/n_estimators.png}
+    \figcaption{Five ensembles on the breast cancer data (5-fold CV); dashed: one tree.}
+    \column{0.42\textwidth}
+    \small
+    \begin{itemize}
+      \item Tree ensembles beat the single tree from about 3 members on.
+      \item Most of the gain comes with 10--30 members.
+      \item AdaBoost with stumps starts low (one stump is weak) and is the best
+            ensemble after 50 members.
+    \end{itemize}
+  \end{columns}
+  \vspace{1mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \begin{intuition}
+      Independent ensembles do not overfit as members are added, but returns
+      diminish quickly (the $\rho\sigma^2$ floor).
+    \end{intuition}
+    \column{0.48\textwidth}
+    \begin{usewhen}[Typical values]
+      50--200 members for bagging and forests; 50--500 for boosting with stumps.
+      Boosting can eventually overfit noisy data.
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Interactions}
+% =====================================================================
+
+\begin{frame}{Components interact}
+  \footnotesize
+  \begin{description}[No sampling, no diversity]
+    \item[Boosting $\times$ base learner] AdaBoost with a fully grown tree stops after
+      one member: use depth 1--3.
+    \item[Boosting $\times$ sampling] reweighting is applied on top of the sampling
+      component; classic AdaBoost uses no sampling.
+    \item[Boosting $\times$ combination] weighted vote for SAMME, log-proba sum for
+      SAMME.R; never stacking with boosting.
+    \item[No sampling, no diversity] no sampling, no feature sampling and no reweighting
+      train $M$ identical members (deterministic base learner).
+    \item[Subspace $\times$ few features] each member keeps a fraction of the information:
+      check the subset size against $d$.
+    \item[Rotation $\times$ scaling] PCA depends on scales: standardise first.
+    \item[Log-proba $\times$ pure leaves] 0/1 probabilities give extreme votes.
+  \end{description}
+  \begin{idea}
+    The white-box view makes these interactions explicit --- and makes them
+    measurable in experiments that vary one component at a time.
+  \end{idea}
+\end{frame}
+
+\begin{frame}{Out-of-bag estimates and member weights}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small
+    \textbf{OOB score and OOB probabilities} exist only when
+    \begin{itemize}\footnotesize
+      \item every member has OOB cases: bootstrap, balanced bootstrap, or
+            subsample with fraction $< 1$;
+      \item there is no reweighting;
+      \item there is no ensemble pruning.
+    \end{itemize}
+    With stacking they are computed with averaged probabilities.\\[4pt]
+    \textbf{Member accuracies} (weighted vote without boosting, accuracy ordering)
+    are OOB when possible, training accuracies otherwise.
+    \column{0.46\textwidth}
+    \textbf{Data and members}
+    \begin{itemize}\footnotesize
+      \item The ensemble passes a numeric matrix to its members: it \alert{rejects
+            missing values and string columns}, even when the base tree could handle
+            them --- impute and encode first.
+      \item Scaling does not matter for tree members, except with rotation.
+      \item Members are copies of the base learner with their own random seed; case
+            weights are passed on when the member supports them.
+    \end{itemize}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{The design space}
+% =====================================================================
+
+\begin{frame}{Searching the 720-ensemble space}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small
+    \begin{tabular}{@{}lc@{}}
+      \toprule
+      Sub-problem & Components \\
+      \midrule
+      Sample instances & 4 \\
+      Sample features & 3 \\
+      Reweight instances & 3 \\
+      Combine & 5 \\
+      Prune ensemble & 4 \\
+      \midrule
+      Ensemble algorithms & $\mathbf{720}$ \\
+      \bottomrule
+    \end{tabular}
+    \vspace{2mm}
+
+    Each component brings its own parameters: sample fraction, number of
+    features, group size, learning rate, pruning fraction, CV folds.
+    \column{0.46\textwidth}
+    \begin{idea}[Grid search]
+      Fix the sub-problems that are settled (e.g.\ no boosting, averaging, no
+      pruning) and enumerate the rest: 12 instead of 720 combinations.
+    \end{idea}
+    \begin{idea}[Evolutionary search]
+      Search components \emph{and} their parameters with an evolutionary algorithm,
+      as for trees \src{(Jovanović et al.\ 2014)}.
+    \end{idea}
+    \begin{intuition}
+      Ensemble and members can be designed together: e.g.\ boosting with the tree
+      depth and split measure searched alongside the learning rate.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Approximations and equivalences}
+  \small
+  \begin{itemize}
+    \item \textbf{Random forest preset} samples features per \emph{tree}, not per
+          node; Breiman's per-node version is bagging + random attribute selection in
+          the base tree.
+    \item \textbf{Rotation} keeps all classes in the PCA sample (the original also
+          draws a random subset of classes).
+    \item \textbf{Kappa and reduce-error pruning} measure on the training set;
+          reduce-error pruning does not back-fit.
+    \item \textbf{AdaBoost} follows SAMME, which equals Freund \& Schapire's
+          AdaBoost.M1 for two classes; real AdaBoost follows SAMME.R. The weight
+          updates are those of the reference implementations, but the members are
+          component-based trees, so results are not identical.
+  \end{itemize}
+  \vspace{2mm}
+  \begin{pitfall}[Reading published results]
+    A difference between ``our Random Forest'' and ``theirs'' may come from a single
+    component (per-tree vs per-node features, the combiner) --- name the components
+    when you compare.
+  \end{pitfall}
+\end{frame}
+
+\begin{frame}{Summary}
+  \begin{itemize}
+    \item An ensemble algorithm is a choice of components for \textbf{five
+          sub-problems}: sample instances, sample features, reweight instances,
+          combine members, prune the ensemble. Bagging, Random Forest, AdaBoost,
+          Random Subspace, Rotation Forest and balanced bagging are particular choices.
+    \item Ensembles work by \textbf{accuracy + diversity}:
+      \begin{itemize}\small
+        \item averaging decorrelated members removes \emph{variance} (down to $\rho\sigma^2$);
+        \item boosting fits the errors of previous members and removes \emph{bias};
+              with two classes and $\eta = 1$ the misclassified cases get half of the new weight;
+        \item the combiner decides how good the \emph{probabilities} are;
+        \item pruning trades a little accuracy, or none, for a much smaller model.
+      \end{itemize}
+    \item Components interact (boosting needs weak members and its own combiner;
+          subspaces need enough features); the white-box view makes the interactions
+          explicit and the 720-ensemble space searchable.
+  \end{itemize}
+\end{frame}
+
+\appendix
+
+\begin{frame}[allowframebreaks]{References}
+  \refsize
+  \begin{itemize}
+    \item Breiman, L. (1996). Bagging predictors. \emph{Machine Learning} 24:123--140.
+    \item Breiman, L. (2001). Random forests. \emph{Machine Learning} 45:5--32.
+    \item Bühlmann, P., Yu, B. (2002). Analyzing bagging. \emph{Annals of Statistics} 30:927--961.
+    \item Chen, C., Liaw, A., Breiman, L. (2004). Using random forest to learn imbalanced data. Technical Report 666, Department of Statistics, UC Berkeley.
+    \item Delibašić, B., Jovanović, M., Vukićević, M., Suknović, M., Obradović, Z. (2011). Component-based decision trees for classification. \emph{Intelligent Data Analysis} 15(5).
+    \item Freund, Y., Schapire, R. E. (1997). A decision-theoretic generalization of on-line learning and an application to boosting. \emph{Journal of Computer and System Sciences} 55:119--139.
+    \item Friedman, J., Hastie, T., Tibshirani, R. (2000). Additive logistic regression: a statistical view of boosting. \emph{Annals of Statistics} 28:337--407.
+    \item Ho, T. K. (1998). The random subspace method for constructing decision forests. \emph{IEEE Transactions on Pattern Analysis and Machine Intelligence} 20:832--844.
+    \item Jovanović, M., Delibašić, B., Vukićević, M., Suknović, M., Martić, M. (2014). Evolutionary approach for automated component-based decision tree algorithm design. \emph{Intelligent Data Analysis} 18(1):63--77.
+    \item Margineantu, D. D., Dietterich, T. G. (1997). Pruning adaptive boosting. \emph{ICML}, 211--218.
+    \item Martínez-Muñoz, G., Hernández-Lobato, D., Suárez, A. (2009). An analysis of ensemble pruning techniques based on ordered aggregation. \emph{IEEE Transactions on Pattern Analysis and Machine Intelligence} 31:245--259.
+    \item Rodriguez, J. J., Kuncheva, L. I., Alonso, C. J. (2006). Rotation forest: a new classifier ensemble method. \emph{IEEE Transactions on Pattern Analysis and Machine Intelligence} 28:1619--1630.
+    \item Ting, K. M., Witten, I. H. (1999). Issues in stacked generalization. \emph{Journal of Artificial Intelligence Research} 10:271--289.
+    \item Wolpert, D. H. (1992). Stacked generalization. \emph{Neural Networks} 5:241--259.
+    \item Zhu, J., Zou, H., Rosset, S., Hastie, T. (2009). Multi-class AdaBoost. \emph{Statistics and Its Interface} 2:349--360.
+  \end{itemize}
+\end{frame}
+
+\end{document}

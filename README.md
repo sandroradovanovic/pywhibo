@@ -10,21 +10,24 @@ White-box, component-based machine learning for scikit-learn: a Python port and
 extension of the [WhiBo](https://whibo.fon.bg.ac.rs) framework (Faculty of
 Organizational Sciences, University of Belgrade).
 
-Authors: Sandro Radovanović, Miloš Jovanović · [Documentation](https://pywhibo.readthedocs.io) · [Source](https://github.com/sandroradovanovic/pywhibo) · [Changelog](https://github.com/sandroradovanovic/pywhibo/blob/main/CHANGELOG.md) · [Contributing](https://github.com/sandroradovanovic/pywhibo/blob/main/CONTRIBUTING.md)
+Authors: Sandro Radovanović, Miloš Jovanović · [Documentation](https://pywhibo.readthedocs.io) · [Source](https://github.com/sandroradovanovic/pywhibo) · [Slides](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/) · [Changelog](https://github.com/sandroradovanovic/pywhibo/blob/main/CHANGELOG.md) · [Contributing](https://github.com/sandroradovanovic/pywhibo/blob/main/CONTRIBUTING.md)
 
 In WhiBo an algorithm is not a black box but an assembly of *reusable components*, one
 per sub-problem. Classic algorithms (ID3, C4.5, CART, CHAID, k-means, X-means, CN2,
 RIPPER, Random Forest, AdaBoost, TAN, ...) are particular component choices, and new
 algorithms are one parameter away. Every estimator is a regular scikit-learn estimator.
 
-| Family | Estimators |
-|---|---|
-| Decision trees | `WhiBoTreeClassifier`, `WhiBoTreeRegressor` |
-| Clustering | `WhiBoClustering` |
-| Rule induction (separate-and-conquer) | `WhiBoRuleClassifier` |
-| Ensembles | `WhiBoEnsembleClassifier` |
-| Nearest neighbours | `WhiBoKNNClassifier`, `WhiBoKNNRegressor` |
-| Bayesian network classifiers | `WhiBoBayesClassifier` |
+| Family | Estimators | Slides |
+|---|---|---|
+| Decision trees | `WhiBoTreeClassifier`, `WhiBoTreeRegressor` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/01_trees.pdf) |
+| Clustering | `WhiBoClustering` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/02_clustering.pdf) |
+| Rule induction (separate-and-conquer) | `WhiBoRuleClassifier` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/03_rules.pdf) |
+| Ensembles | `WhiBoEnsembleClassifier` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/04_ensembles.pdf) |
+| Nearest neighbours | `WhiBoKNNClassifier`, `WhiBoKNNRegressor` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/05_neighbors.pdf) |
+| Bayesian network classifiers | `WhiBoBayesClassifier` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/06_bayes.pdf) |
+
+Each family has a slide deck that explains its idea, components and mathematics, with
+figures and worked examples; the [overview deck](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/00_overview.pdf) introduces the framework as a whole.
 
 On top of the families:
 
@@ -304,7 +307,7 @@ WhiBoTreeClassifier(split_evaluation=purity_gain)
 If you use pywhibo in your research, please cite it as:
 
 > Radovanović, S., & Jovanović, M. (2026). *pywhibo: component-based (white-box) machine learning
-> algorithms for Python* (Version 0.5.1) [Computer software].
+> algorithms for Python* (Version 0.5.2) [Computer software].
 > https://github.com/sandroradovanovic/pywhibo
 
 ```bibtex
@@ -312,7 +315,7 @@ If you use pywhibo in your research, please cite it as:
   author  = {Radovanović, Sandro and Jovanović, Miloš},
   title   = {pywhibo: component-based (white-box) machine learning algorithms for Python},
   year    = {2026},
-  version = {0.5.1},
+  version = {0.5.2},
   license = {GPL-3.0-or-later},
   url     = {https://github.com/sandroradovanovic/pywhibo}
 }

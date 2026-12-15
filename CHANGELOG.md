@@ -9,12 +9,27 @@ listed under **Changed**.
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-15
+
 ### Added
 
 - Miloš Jovanović as an author (package metadata, `CITATION.cff`, README and documentation).
 
 - `CHANGELOG.md`, contributing guidelines, issue and pull request templates, and a test
   workflow that runs on every push and pull request.
+
+- Beamer lecture decks in `slides/`: an overview, plus one deck per family (trees, clustering,
+  rules, ensembles, nearest neighbours, Bayesian networks). Each explains the idea, the
+  components, the mathematics and worked examples.
+
+### Fixed
+
+- `ComponentSearchCV(WhiBoClustering())` and `search_space_from_catalogue(WhiBoClustering())`
+  failed with `AttributeError` when no search space was given.
+
+- Nearest-neighbours guide: corrected the number of metrics and the size of the default search
+  space (14 normalizations, 12 distances). Also corrected the description of Samworth's
+  weights, which get steeper as the dimension grows; they are not almost uniform.
 
 ## [0.5.1] - 2026-12-15
 
@@ -116,7 +131,8 @@ First public release. It includes:
 - The component catalogue, automatic algorithm design with `ComponentSearchCV`, and the
   experiments module.
 
-[Unreleased]: https://github.com/sandroradovanovic/pywhibo/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/sandroradovanovic/pywhibo/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/sandroradovanovic/pywhibo/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/sandroradovanovic/pywhibo/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/sandroradovanovic/pywhibo/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/sandroradovanovic/pywhibo/compare/v0.3.0...v0.4.0

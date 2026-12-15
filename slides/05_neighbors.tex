@@ -1,0 +1,1341 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+\usepackage{whibo-slides}
+
+\title{Component-Based Nearest Neighbours}
+\subtitle{Sub-problems, components and the $k$-NN algorithms they form}
+\author{Sandro Radovanović \and Miloš Jovanović}
+\institute{Faculty of Organizational Sciences, University of Belgrade}
+\date{}
+
+\DeclareMathOperator*{\argmin}{arg\,min}
+\newcommand{\Ind}[1]{\mathbf{1}[#1]}
+
+\begin{document}
+
+\maketitle
+
+\begin{frame}{Outline}
+  \setbeamertemplate{section in toc}[sections numbered]
+  \small
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \tableofcontents[sections={1-6}]
+    \column{0.48\textwidth}
+    \tableofcontents[sections={7-12}]
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{The idea}
+% =====================================================================
+
+\begin{frame}{Why decompose nearest-neighbour methods?}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \begin{itemize}\small
+      \item $k$-NN, distance-weighted $k$-NN, edited and condensed NN, prototype NN,
+            LVQ, radius neighbours, kknn, \dots\ are usually compared as
+            \alert{black boxes}.
+      \item They share one skeleton: \emph{store examples, find the nearest ones,
+            let them vote}. They differ in a few \alert{design decisions}: the scale
+            of the features, the distance, which examples are stored, who votes and
+            how much.
+      \item A black-box comparison cannot tell \emph{which} decision made the
+            difference, nor propose a better combination.
+    \end{itemize}
+    \column{0.44\textwidth}
+    \begin{idea}[White-box view]
+      Cut $k$-NN into \textbf{seven sub-problems}. Solve each one by an
+      interchangeable \textbf{reusable component}. An algorithm is an
+      assignment of components to sub-problems.
+    \end{idea}
+    \begin{intuition}
+      With the default components the method is the textbook $k$-NN
+      \src{(Cover \& Hart 1967)}: every component can be studied as
+      \emph{one change} to a familiar baseline.
+    \end{intuition}
+  \end{columns}
+  \vfill
+  \src{The WhiBo idea: Delibašić et al.\ (2011), component-based decision trees; Delibašić et al.\ (2012), component-based clustering.}
+\end{frame}
+
+\begin{frame}{The generic nearest-neighbour algorithm}
+  \centering
+  \begin{tikzpicture}[node distance=3.5mm and 3.2mm, box/.append style={font=\footnotesize}, gbox/.append style={font=\footnotesize}, obox/.append style={font=\footnotesize}]
+    \node[gbox] (train) {training\\rows $(x_i, y_i)$};
+    \node[box, right=of train] (norm) {Normalize};
+    \node[box, right=of norm] (fw) {Weight\\features};
+    \node[box, right=of fw] (dist) {Build the\\distance};
+    \node[box, right=of dist] (sel) {Select\\prototypes};
+    \node[box, right=of sel] (gen) {Generate\\prototypes};
+    \node[box, right=of gen] (ak) {(adaptive $k$\\per prototype)};
+    \node[gbox, below=9mm of train] (q) {query $x$};
+    \node[obox, right=of q] (qz) {same normalization\\and weights};
+    \node[obox, right=of qz] (nb) {Neighbourhood:\\who votes};
+    \node[obox, right=of nb] (vw) {Vote weighting:\\how much};
+    \node[obox, right=of vw] (pred) {class shares /\\weighted mean};
+    \draw[arr] (train) -- (norm);
+    \draw[arr] (norm) -- (fw);
+    \draw[arr] (fw) -- (dist);
+    \draw[arr] (dist) -- (sel);
+    \draw[arr] (sel) -- (gen);
+    \draw[arr] (gen) -- (ak);
+    \draw[arr] (q) -- (qz);
+    \draw[arr] (qz) -- (nb);
+    \draw[arr] (nb) -- (vw);
+    \draw[arr] (vw) -- (pred);
+    \draw[arr, dashed] (ak.south) |- ($(nb.north)+(0,3mm)$) -- (nb.north);
+    \node[font=\tiny, wbGrey, anchor=south west] at ($(nb.north)+(0.6,3mm)$) {prototypes, metric, $k$};
+  \end{tikzpicture}
+  \vspace{4mm}
+  \begin{itemize}\small
+    \item \textcolor{wbBlue}{Blue}: run once at fit time.
+          \textcolor{wbOrange}{Orange}: run for every query.
+    \item Everything after normalization lives in the \alert{normalized,
+          feature-weighted space}: the distance, the editing rules, the generated
+          prototypes, the radius and the kernel bandwidths.
+    \item Classification and regression share the skeleton; only the last step
+          (class shares vs.\ mean target) differs.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Sub-problems and their components}
+  \scriptsize
+  \begin{tabularx}{\textwidth}{@{}p{2.9cm}p{3.0cm}L@{}}
+    \toprule
+    Sub-problem & Parameter & Components \\
+    \midrule
+    Normalize data & \param{normalization} & none, z, min-max, mean, $L_1$, $L_2$, $L_\infty$, decimal scaling, sigmoid, softmax, non-monotonic, comprehensive \\
+    Weight features & \param{feature\_weighting} & none, mutual information, ReliefF \\
+    Measure distance & \param{distance} & Euclidean, squared Euclidean, Manhattan, Chebyshev, Minkowski, Mahalanobis, Ivanović I, Jeremić I$^2$, Canberra, cosine, correlation, Sørensen \\
+    Select prototypes & \param{prototype\_selection} & none, ENN, RENN, All-$k$-NN (editing); CNN (condensing) \\
+    Generate prototypes & \param{prototype\_generation} & none, cluster centres, LVQ1 \\
+    Define neighbourhood & \param{neighbourhood} & $k$ nearest, radius, locally adaptive $k$ \\
+    Weight votes & \param{vote\_weighting} & uniform, $1/d$, $1/d^2$, six kernels, Dudani, Samworth's optimal weights \\
+    \bottomrule
+  \end{tabularx}
+  \vfill
+  \normalsize
+  \begin{intuition}
+    Each line is an independent choice: $12 \times 3 \times 12 \times 5 \times 3
+    \times 3 \times 11$ combinations before any numerical parameter ($k$, $p$,
+    radius, \dots) is set. Prototype selection and generation are classifier-only.
+  \end{intuition}
+\end{frame}
+
+\begin{frame}{Notation used throughout}
+  \begin{columns}[c]
+    \column{0.58\textwidth}
+    \small
+    Training rows $x_1,\dots,x_n \in \mathbb{R}^m$ with labels $y_i$ (class or number);
+    after normalization and feature weighting they are the \alert{prototypes}.\\[4pt]
+    For a query $x$, sort the prototypes by distance:
+    $d_{(1)} \le d_{(2)} \le \dots$, with labels $y_{(1)}, y_{(2)},\dots$\\[4pt]
+    The neighbourhood $N(x)$ is the set of voters; each voter has a weight $w_i \ge 0$:
+    \begin{formula}
+      \vspace{-4pt}
+      \begin{align*}
+        \text{classifier}\quad & \hat P(c\mid x) = \frac{\sum_{i\in N(x)} w_i\,\Ind{y_{(i)} = c}}{\sum_{i\in N(x)} w_i} \\
+        \text{regressor}\quad & \hat y(x) = \frac{\sum_{i\in N(x)} w_i\, y_{(i)}}{\sum_{i\in N(x)} w_i}
+      \end{align*}
+    \end{formula}
+    \footnotesize Feature weights are written $a_j$, vote weights $w_i$; $m$ is the
+    number of features.
+    \column{0.38\textwidth}
+    \centering
+    \begin{tikzpicture}[scale=0.9]
+      \draw[wbOrange, dashed, thick] (0,0) circle (1.25);
+      \foreach \x/\y in {0.5/0.4,-0.6/0.5,0.3/-0.8,-1.6/-0.9,1.6/1.1,1.9/-0.4}
+        \fill[wbBlue] (\x,\y) circle (2.5pt);
+      \foreach \x/\y in {-0.4/-0.6,0.9/0.1,-1.7/0.9,1.3/-1.6}
+        \fill[wbOrange] (\x,\y) circle (2.5pt);
+      \node[star, star points=5, fill=wbDark, inner sep=1.6pt] at (0,0) {};
+      \draw[wbGrey, -{Stealth[length=3pt]}] (0,0) -- node[above, font=\tiny, sloped] {$d_{(1)}$} (0.5,0.4);
+      \node[font=\tiny, wbGrey] at (0,-1.95) {$k=5$: the five points inside vote};
+    \end{tikzpicture}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The most important parameter: the number of neighbours}
+  \begin{columns}[c]
+    \column{0.62\textwidth}
+    \includegraphics[width=\linewidth]{neighbors/k_boundaries.png}
+    \figcaption{Decision regions of uniform-vote $k$-NN on noisy two-moons data.}
+    \column{0.35\textwidth}
+    \small
+    \begin{itemize}
+      \item $k=1$ follows every training point: islands around noisy points,
+            \alert{low bias, high variance}.
+      \item Large $k$ averages over a wider region: a smooth boundary, more bias.
+      \item Odd $k$ avoids two-class ties.
+    \end{itemize}
+    \begin{intuition}
+      Every other component changes \emph{which} points are near and \emph{how much}
+      they count --- and so changes the best $k$.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Known algorithms as component assignments}
+  \scriptsize\renewcommand{\arraystretch}{0.95}
+  \begin{tabularx}{\textwidth}{@{}p{4.6cm}p{2.3cm}LLL@{}}
+    \toprule
+    Algorithm & Normalize / distance & Prototypes & Neighbourhood & Votes \\
+    \midrule
+    $k$-NN \src{(Cover \& Hart 1967)} & none / Euclidean & all rows & $k$ & uniform \\
+    Radius neighbours \src{(Fix \& Hodges 1951)} & any & all rows & radius & uniform \\
+    Distance-weighted $k$-NN \src{(Dudani 1976)} & any & all rows & $k$ & $1/d$ or Dudani \\
+    Shepard's interpolation \src{(Shepard 1968)} & any & all rows & $k$ & $1/d^2$ \\
+    kknn \src{(Hechenbichler \& Schliep 2004)} & z / Minkowski $p=2$ & all rows & $k=7$ & optimal \src{(Samworth 2012)} \\
+    Edited NN \src{(Wilson 1972)} & any & ENN & $k$ & uniform \\
+    Condensed NN \src{(Hart 1968)} & any & CNN & $k=1$ & uniform \\
+    Prototype NN \src{(Hastie et al.\ 2009)} & any & $k$-means centres & $k=1$ & uniform \\
+    LVQ1 \src{(Kohonen 1990)} & any & LVQ1 prototypes & $k=1$ & uniform \\
+    Locally adaptive $k$-NN \src{(Wettschereck \& Dietterich 1994)} & any & all rows & adaptive & uniform \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{1mm}
+  \begin{idea}
+    With the defaults the predictions and probabilities equal the textbook
+    $k$-NN of scikit-learn. Each row is one point of the design space; changing a
+    single cell isolates exactly one decision.
+  \end{idea}
+\end{frame}
+
+% =====================================================================
+\section{Normalization}
+% =====================================================================
+
+\begin{frame}{Why normalize?}
+  \begin{columns}[c]
+    \column{0.6\textwidth}
+    \includegraphics[width=\linewidth]{neighbors/normalization.png}
+    \figcaption{Feature 2 is measured in units 1000 times smaller. Without
+    normalization it decides every distance and $k$-NN ignores feature 1
+    (horizontal bands, 5-fold CV accuracy 0.57); after z normalization both
+    features count (0.94).}
+    \column{0.37\textwidth}
+    \small
+    A distance adds up differences over features, so the feature with the
+    \alert{largest units dominates}.
+    \begin{idea}
+      Normalization puts features on comparable scales. Its parameters are
+      learnt on the training data and applied to every query.
+    \end{idea}
+    \footnotesize On the wine data the default $k$-NN reaches 0.691 (5-fold CV);
+    z normalization with $k=7$ and optimal votes reaches 0.950 --- almost all of
+    the jump comes from normalization.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Linear normalizations}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \begin{formula}
+      \vspace{-4pt}\small
+      \begin{align*}
+        \text{z}\quad & z_j = \frac{x_j - \bar x_j}{s_j} \\
+        \text{min-max}\quad & z_j = \frac{x_j - \min\nolimits_j}{\max\nolimits_j - \min\nolimits_j} \\
+        \text{mean}\quad & z_j = \frac{x_j - \bar x_j}{\max\nolimits_j - \min\nolimits_j} \\
+        L_1,\ L_2,\ L_\infty\quad & z_j = \frac{x_j}{\lVert x_{\cdot j}\rVert_{1,\,2,\,\infty}} \\
+        \text{decimal scaling}\quad & z_j = x_j / 10^{\lceil \log_{10} \max |x_{\cdot j}| \rceil}
+      \end{align*}
+    \end{formula}
+    \src{Jain, Nandakumar \& Ross (2005); shared with WhiBo clustering, Delibašić et al.\ (2012)}
+    \column{0.47\textwidth}
+    \footnotesize
+    \begin{description}[min-max]\footnotesize
+      \item[z] mean 0, standard deviation 1. \gain the standard choice \quad
+        \loss heavy tails still give large $z$.
+      \item[min-max] every feature in $[0,1]$. \gain bounded, as ReliefF scales \quad
+        \loss one outlier compresses all other values; queries may leave $[0,1]$.
+      \item[mean] same trade-off as min-max.
+      \item[$L_p$, decimal] no centring. \gain zeros stay zeros (sparse,
+        ratio-scaled data) \quad \loss $L_1$, $L_2$ depend on the number of rows.
+      \item[none] the default; right only when all features share a unit and
+        their spread reflects their importance.
+    \end{description}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Non-linear normalizations}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small With $z$ the z-score of $x_j$:
+    \begin{formula}
+      \vspace{-4pt}\small
+      \begin{align*}
+        \text{sigmoid}\quad & \tanh(z/2) \in (-1, 1) \\
+        \text{softmax}\quad & 1/(1 + e^{-z}) \in (0, 1) \\
+        \text{non-monotonic}\quad & \exp\!\big(-(x_j - \max\nolimits_j)^2 / s_j^2\big) \\
+        \text{comprehensive}\quad & 1 - \exp\!\big(-|x_j - \min\nolimits_j| / R_j\big)
+      \end{align*}
+    \end{formula}
+    \vspace{-2pt}{\footnotesize $s_j$: standard deviation, $R_j = \max\nolimits_j - \min\nolimits_j$: range.}\\[2pt]
+    \footnotesize
+    Sigmoid and softmax \gain bound the influence of outliers and keep the order
+    of values \quad \loss compress differences in the tails, where they may matter.
+    Non-monotonic and comprehensive change the order or spacing of values; they come
+    from the WhiBo clustering framework and are mainly of interest in automated
+    component search.
+    \column{0.46\textwidth}
+    \begin{usewhen}[How to choose]
+      z by default; min-max for bounded features; sigmoid when there are
+      outliers; none only for commensurable features.
+    \end{usewhen}
+    \begin{pitfall}[Interaction]
+      With the Mahalanobis or Ivanović distances, \emph{linear} normalizations
+      (and feature weights) have no effect: these distances standardize by the
+      training covariance themselves. Non-linear ones still do.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Feature weighting}
+% =====================================================================
+
+\begin{frame}{Feature weighting: not every feature should count equally}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small After normalization every feature counts equally. Feature weighting
+    multiplies normalized feature $j$ by a learnt relevance $a_j \ge 0$, rescaled to
+    mean 1, so a Minkowski distance becomes
+    \begin{formula}
+      \[ d(u, v) = \Big(\sum_{j=1}^m a_j^{\,p}\, |u_j - v_j|^p\Big)^{1/p},
+         \qquad \tfrac1m \textstyle\sum_j a_j = 1. \]
+    \end{formula}
+    \textbf{Mutual information} \src{(Wettschereck, Aha \& Mohri 1997)}:
+    $a_j \propto \hat I(x_j; y)$, the $k$-NN based estimate of mutual
+    information, for classification and regression.\\[2pt]
+    \footnotesize\gain cheap, detects non-linear relevance \quad
+    \loss univariate: features relevant only \emph{together} get low weights;
+    the estimate is random.
+    \column{0.44\textwidth}
+    \begin{intuition}[Curse of dimensionality]
+      Every irrelevant feature adds noise to \emph{every} distance. With many of
+      them, the nearest neighbours are nearly random and $k$-NN collapses to the
+      class prior.
+    \end{intuition}
+    \begin{pitfall}
+      Normalize first: the weights rescale the \emph{normalized} features, so
+      the two choices interact.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{ReliefF: weights from nearest hits and misses}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \small \src{Kononenko (1994)}\\
+    On min-max scaled features, for up to 500 random rows $x$ with class $y$:
+    find the 10 nearest \alert{hits} $h$ (same class) and the 10 nearest
+    \alert{misses} $m_c$ of every other class $c$, and update
+    \begin{formula}
+      \[ a_j \mathrel{-}= \overline{|x_j - h_j|}, \qquad
+         a_j \mathrel{+}= \sum_{c \ne y} \frac{P(c)}{1 - P(y)}\, \overline{|x_j - m_{c,j}|} \]
+    \end{formula}
+    Negative weights are clipped to 0; the result is rescaled to mean 1.
+    \begin{intuition}
+      A relevant feature has \emph{small} differences to neighbours of the same
+      class and \emph{large} ones to neighbours of other classes.
+    \end{intuition}
+    \column{0.42\textwidth}
+    \footnotesize
+    \gain hits and misses are found in the \emph{full} feature space, so
+    features relevant only in interaction are detected; the classic weighting for
+    nearest-neighbour methods.\\[3pt]
+    \loss classification only; cost grows with rows $\times$ sampled rows; many
+    irrelevant features blur the initial hits and misses.
+    \vspace{2mm}
+    \begin{usewhen}[How to choose]
+      Many features of mixed relevance. ReliefF for classification with
+      interactions; mutual information for regression or very large data.
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Distance}
+% =====================================================================
+
+\begin{frame}{The Minkowski family}
+  \begin{columns}[c]
+    \column{0.45\textwidth}
+    \begin{formula}
+      \[ d_p(u, v) = \Big( \sum_j |u_j - v_j|^p \Big)^{1/p} \]
+    \end{formula}
+    \small
+    \begin{itemize}
+      \item $p=2$ Euclidean (default), $p=1$ Manhattan, $p\to\infty$ Chebyshev
+            $\max\nolimits_j |u_j - v_j|$, or any $p$.
+      \item Squared Euclidean: same neighbours, but distance-based weights, kernel
+            scales and the radius change meaning.
+    \end{itemize}
+    \footnotesize \gain fast (tree-based search) \quad \loss all need normalized features.
+    \column{0.52\textwidth}
+    \includegraphics[width=\linewidth]{neighbors/unit_balls.png}
+    \figcaption{Points at distance at most 1 from the origin.}
+    \vspace{2mm}
+    \begin{intuition}
+      Small $p$: many small differences add up and one large difference is
+      tolerated (often better in high dimensions). Large $p$: only the
+      \emph{worst} feature matters (``all features must be close'').
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Mahalanobis distance: correlations and scales at once}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \src{Mahalanobis (1936)}
+    \begin{formula}
+      \[ d(u, v) = \sqrt{(u - v)^\top S^{+} (u - v)} \]
+    \end{formula}
+    \small $S^{+}$: pseudo-inverse of the training covariance matrix.
+    \begin{itemize}\small
+      \item A difference along a direction of large variance counts little.
+      \item Two strongly correlated features count roughly as one.
+      \item Invariant to linear rescaling of the features.
+    \end{itemize}
+    \column{0.46\textwidth}
+    \centering
+    \begin{tikzpicture}[scale=0.85]
+      \draw[wbGrey!60, ->] (-2,0) -- (2.1,0) node[right, font=\tiny] {$x_1$};
+      \draw[wbGrey!60, ->] (0,-1.4) -- (0,1.5) node[above, font=\tiny] {$x_2$};
+      \draw[wbBlue, thick, rotate=30] (0,0) ellipse (1.8 and 0.6);
+      \draw[wbOrange, thick, dashed] (0,0) circle (0.95);
+      \fill[wbDark] (0,0) circle (1.5pt);
+      \fill[wbGreen] (1.56,0.9) circle (2pt) node[right, font=\tiny] {near};
+      \fill[wbRed] (-0.45,0.78) circle (2pt) node[left, font=\tiny] {far};
+      \node[font=\tiny, wbBlue] at (1.4,-1.0) {Mahalanobis ball};
+      \node[font=\tiny, wbOrange] at (-1.3,-1.0) {Euclidean ball};
+    \end{tikzpicture}
+    \par\vspace{1mm}
+    \raggedright\footnotesize\gain correlated features are not counted twice\\
+    \loss a matrix product per pair (slower); the covariance is poorly estimated
+    with few rows or many features; one global metric for all classes.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Ivanović's I-distance}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \src{Ivanović (1973)}, developed for ranking by many socio-economic indicators.
+    \begin{formula}
+      \[ d_I(u, v) = \sum_{i=1}^m \frac{|u_i - v_i|}{\sigma_i}
+         \prod_{j<i} \big(1 - r_{ji \cdot 12 \ldots j-1}\big) \]
+    \end{formula}
+    \small
+    \begin{itemize}
+      \item $\sigma_i$: standard deviation of feature $i$;
+      \item $r_{ji\cdot 12\ldots j-1}$: \alert{partial correlation} of features $j$ and $i$
+            given features $1,\dots,j-1$;
+      \item all estimated on the training data, in a fixed \alert{order} of the features.
+    \end{itemize}
+    \column{0.42\textwidth}
+    \begin{idea}
+      Feature 1 counts fully. Every later feature counts only with the share of its
+      information that the features \emph{before it} do not already carry.
+    \end{idea}
+    \begin{intuition}
+      The weights depend only on the training data, so the I-distance is a
+      \emph{weighted Manhattan distance} with transparent per-feature weights
+      $\prod_{j<i}(1-r_{ji\cdot\ldots})/\sigma_i$: fast, and readable.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Jeremić's I$^2$-distance}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \src{Jeremić, Bulajić, Martić \& Radojičić (2011)}
+    \begin{formula}
+      \[ d_{I^2}(u, v) = \sum_{i=1}^m \frac{(u_i - v_i)^2}{\sigma_i^2}
+         \prod_{j<i} \big(1 - r^2_{ji \cdot 12 \ldots j-1}\big) \]
+    \end{formula}
+    \small A weighted \emph{squared Euclidean} distance.
+    \begin{itemize}
+      \item $1 - r^2 \in [0, 1]$ for any sign of the correlation, so a feature's
+            weight can only \alert{shrink}.
+      \item In the original I-distance a negative correlation gives
+            $1 - r > 1$: the redundant feature gets a \alert{larger} weight.
+    \end{itemize}
+    \column{0.42\textwidth}
+    \begin{idea}[What a partial correlation measures]
+      $r_{ji\cdot 1\ldots j-1}$ is the correlation of features $j$ and $i$ after
+      the linear effect of features $1,\dots,j-1$ is removed from both: the
+      overlap of $i$ with what feature $j$ adds \emph{new}.
+    \end{idea}
+    \footnotesize\gain correlated features are not counted twice, like Mahalanobis,
+    but with an explicit weight per feature.\\
+    \loss the distance depends on the order of the features, and the first feature
+    always counts fully.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example: I- and I$^2$-distance of two objects}
+  \small
+  Three features with $\sigma = (2,\ 1,\ 4)$ and correlations
+  $r_{12} = 0.6$, $r_{13} = 0.5$, $r_{23} = 0.7$; order $1, 2, 3$.\\[2pt]
+  \footnotesize
+  Partial correlation:
+  $r_{23\cdot 1} = \dfrac{r_{23} - r_{12} r_{13}}{\sqrt{(1-r_{12}^2)(1-r_{13}^2)}}
+   = \dfrac{0.7 - 0.30}{\sqrt{0.64 \cdot 0.75}} = 0.577$.
+  \vspace{1mm}
+  \begin{columns}[T]
+    \column{0.58\textwidth}
+    \footnotesize
+    \begin{tabular}{@{}lccc@{}}
+      \toprule
+      Factor of feature & 1 & 2 & 3 \\
+      \midrule
+      I: $\prod (1 - r)$ & 1 & $1 - 0.6 = 0.4$ & $0.5 \cdot 0.423 = 0.211$ \\
+      I$^2$: $\prod (1 - r^2)$ & 1 & $1 - 0.36 = 0.64$ & $0.75 \cdot 0.667 = 0.5$ \\
+      \bottomrule
+    \end{tabular}
+    \vspace{2mm}
+
+    Objects differing by $u - v = (1,\ 1,\ 2)$; standardized differences
+    $|u_i - v_i|/\sigma_i = (0.5,\ 1,\ 0.5)$.
+    \column{0.38\textwidth}
+    \footnotesize
+    \begin{tabular}{lc}
+      \toprule
+      Distance & value \\
+      \midrule
+      standardized $L_1$ (no factors) & 2.000 \\
+      I-distance & \textbf{1.006} \\
+      squared Euclidean on z-scores & 1.500 \\
+      I$^2$-distance & \textbf{1.015} \\
+      squared Mahalanobis & 1.086 \\
+      \bottomrule
+    \end{tabular}
+  \end{columns}
+  \vspace{1mm}
+  \footnotesize
+  $d_I = 0.5\cdot 1 + 1\cdot 0.4 + 0.5\cdot 0.211 = 1.006$, \quad
+  $d_{I^2} = 0.25\cdot 1 + 1\cdot 0.64 + 0.25\cdot 0.5 = 1.015$.
+  \begin{intuition}
+    Features 2 and 3 largely repeat feature 1, so the redundant differences are
+    discounted --- like Mahalanobis, but feature by feature. With $r_{12} = -0.6$
+    instead, the I factor of feature 2 would be $1.6$, the I$^2$ factor still $0.64$.
+  \end{intuition}
+\end{frame}
+
+\begin{frame}{The order of the features matters}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small Same two objects and correlations, other orders:
+    \vspace{1mm}
+
+    \footnotesize
+    \begin{tabular}{lccc}
+      \toprule
+      Order & factors (I) & $d_I$ & $d_{I^2}$ \\
+      \midrule
+      $1, 2, 3$ & $1,\ 0.40,\ 0.21$ & 1.006 & 1.015 \\
+      $2, 1, 3$ & $0.40,\ 1,\ 0.26$ & 1.329 & 1.285 \\
+      $3, 2, 1$ & $0.30,\ 0.30,\ 1$ & 0.949 & 0.917 \\
+      $3, 1, 2$ & $0.50,\ 0.18,\ 1$ & 0.929 & 0.864 \\
+      \bottomrule
+    \end{tabular}
+    \figcaption{Factors listed for features 1, 2, 3; the feature that enters first
+    has factor 1.}
+    \vspace{1mm}
+    \small Over all six orders $d_I$ ranges from 0.919 to 1.329. Feature 2 has the
+    largest standardized difference (1.0): the two orders that put it first give
+    the largest distances.
+    \column{0.46\textwidth}
+    \begin{pitfall}
+      The I-distance is \emph{not} invariant to the order of the features. The
+      first feature always counts fully; later ones are discounted by everything
+      before them.
+    \end{pitfall}
+    \begin{idea}[Three ways to fix the order]
+      \begin{itemize}\small
+        \item from the data (correlation order, the default; next slide),
+        \item the column order as given,
+        \item an order from domain knowledge, most important feature first.
+      \end{itemize}
+    \end{idea}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Jeremić's feature ordering}
+  \begin{columns}[c]
+    \column{0.5\textwidth}
+    \centering
+    \begin{tikzpicture}[node distance=4mm]
+      \node[gbox, text width=4.1cm] (s) {start: standardized distance\\without correlation factors\\(no order needed)};
+      \node[box, below=of s, text width=4.1cm] (d) {distance of every object to the\\\alert{referent object} (minimum of every feature)};
+      \node[box, below=of d, text width=4.1cm] (c) {correlate each feature with these distances;\\order by decreasing $|\text{correlation}|$};
+      \node[box, below=of c, text width=4.1cm] (i) {recompute the I-distance in the new order};
+      \node[obox, right=5mm of i, text width=1.6cm] (stop) {order stable\\or repeated:\\stop};
+      \draw[arr] (s) -- (d);
+      \draw[arr] (d) -- (c);
+      \draw[arr] (c) -- (i);
+      \draw[arr] (i.west) -- ++(-3mm,0) |- (d.west);
+      \draw[arr] (i) -- (stop);
+    \end{tikzpicture}
+    \column{0.47\textwidth}
+    \small \src{Jeremić et al.\ (2011)}: the features that drive the distance enter first.
+    \begin{itemize}\footnotesize
+      \item pywhibo starts from an order-free distance and \alert{repeats} the
+            reordering until the order is stable, so the result does not depend
+            on the column order of the data.
+      \item The feature that enters first dominates the distance and so correlates
+            most with it: the iteration can \alert{alternate}; it stops at the
+            first order that repeats.
+    \end{itemize}
+    \begin{pitfall}
+      The order is \emph{unsupervised}: it finds the features that drive the
+      distance, not those that predict the target.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{I-distances in $k$-NN}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small 5-fold CV accuracy of 5-NN with the correlation order:
+    \vspace{1mm}
+
+    \begin{tabular}{lccc}
+      \toprule
+      Data & I & I$^2$ & Euclidean (z) \\
+      \midrule
+      iris & 0.81 & 0.91 & 0.96 \\
+      wine & 0.93 & 0.95 & 0.95 \\
+      breast cancer & 0.95 & 0.95 & 0.97 \\
+      \bottomrule
+    \end{tabular}
+    \vspace{2mm}
+
+    \footnotesize On these data the I-distances do not beat Euclidean on
+    z-scores; I$^2$ is consistently at least as good as I.
+    \column{0.46\textwidth}
+    \begin{usewhen}
+      Correlated indicators, where counting the same information twice distorts
+      the neighbourhood, and where a transparent per-feature weight is wanted.
+      Prefer I$^2$ when some correlations are negative.
+    \end{usewhen}
+    \begin{pitfall}[Interaction]
+      Each feature is divided by its own $\sigma_i$: linear normalizations and
+      linear feature weights have no effect.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Distances for profiles, counts and abundances}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \begin{formula}
+      \vspace{-4pt}\small
+      \begin{align*}
+        \text{cosine}\quad & 1 - \frac{u^\top v}{\lVert u\rVert\,\lVert v\rVert} \\
+        \text{correlation}\quad & 1 - \frac{(u-\bar u)^\top (v - \bar v)}{\lVert u-\bar u\rVert\,\lVert v-\bar v\rVert} \\
+        \text{Canberra}\quad & \sum_j \frac{|u_j - v_j|}{|u_j| + |v_j|} \\
+        \text{Sørensen}\quad & \frac{\sum_j |u_j - v_j|}{\sum_j |u_j + v_j|}
+      \end{align*}
+    \end{formula}
+    \src{Salton \& McGill (1983); Eisen et al.\ (1998); Lance \& Williams (1966); Bray \& Curtis (1957)}
+    \column{0.45\textwidth}
+    \footnotesize
+    \begin{description}[Canberra]\footnotesize
+      \item[cosine] compares \emph{profiles}, ignores overall magnitude: text
+        term vectors, spectra; \emph{correlation} centres each vector first
+        (gene expression profiles). \loss meaningless for a few heterogeneous
+        features; zero vectors undefined.
+      \item[Canberra] a relative $L_1$: differences near zero count more; suits
+        non-negative counts. \loss unstable when values change sign --- use raw or
+        $L_1$/$L_\infty$-scaled data, not z-scores.
+      \item[Sørensen] Bray--Curtis, the ecology standard for abundances.
+        \loss non-negative data only.
+    \end{description}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Choosing a distance}
+  \small
+  \begin{tabularx}{\textwidth}{@{}l l L@{}}
+    \toprule
+    Distance & Speed & Use it for \\
+    \midrule
+    Euclidean / Minkowski & fast & normalized numerical data (default) \\
+    Manhattan & fast & many features; robustness to single large differences \\
+    Chebyshev & fast & ``all features must be close'' problems \\
+    Mahalanobis & slower & correlated features, few features relative to rows \\
+    Ivanović I / Jeremić I$^2$ & slower & correlated features (indicators); order matters \\
+    cosine / correlation & slower & profiles: text, expression data, spectra \\
+    Canberra / Sørensen & slower & non-negative counts and abundances \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{3mm}
+  \begin{intuition}
+    The Minkowski family uses a tree-based neighbour search; the others compute
+    blocks of distances, which is slower for large data. The I-distances are
+    weighted Manhattan / squared Euclidean distances, so they stay cheap per pair.
+  \end{intuition}
+\end{frame}
+
+% =====================================================================
+\section{Prototype selection}
+% =====================================================================
+
+\begin{frame}{Prototype selection: editing and condensing}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small $k$-NN stores every training row. Selection keeps a subset as
+    \alert{prototypes}:
+    \begin{itemize}
+      \item \textbf{Editing} removes \emph{noisy} rows (label noise, class overlap)
+            to smooth the decision boundary.
+      \item \textbf{Condensing} removes \emph{redundant} rows deep inside the
+            classes to make prediction faster.
+    \end{itemize}
+    Editing judges each row by its $k_e$ \alert{leave-one-out} neighbours
+    ($k_e = 3$ by default). Classifier only.
+    \column{0.46\textwidth}
+    \centering
+    \begin{tikzpicture}[scale=1.05]
+      \draw[wbGrey, dashed] (2,-0.2) -- (2,3.2);
+      \foreach \x/\y in {0.3/0.5,0.6/1.6,1.0/2.6,0.4/2.2,1.2/0.9,1.6/1.8,0.9/1.3}
+        \fill[wbBlue] (\x,\y) circle (2.5pt);
+      \foreach \x/\y in {2.4/0.4,2.8/1.5,3.3/2.6,3.6/0.9,2.5/2.4,3.1/1.9,3.7/1.6}
+        \fill[wbOrange] (\x,\y) circle (2.5pt);
+      \fill[wbOrange] (1.1,2.0) circle (2.5pt);
+      \draw[wbRed, thick] (1.1,2.0) circle (5pt);
+      \node[font=\tiny, wbRed, right] at (1.22,2.12) {edited};
+      \foreach \x/\y in {0.3/0.5,0.4/2.2,3.6/0.9,3.3/2.6}
+        \draw[wbGrey, thick] (\x-0.13,\y-0.13) -- (\x+0.13,\y+0.13) (\x-0.13,\y+0.13) -- (\x+0.13,\y-0.13);
+      \node[font=\tiny, wbGrey] at (2,-0.6) {$\times$: condensing drops interior rows};
+    \end{tikzpicture}
+    \begin{intuition}
+      Editing changes the \emph{boundary}; condensing should leave it unchanged
+      and only remove work.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Editing: ENN, RENN and All-$k$-NN}
+  \small
+  Let $n_c(i;k)$ be the number of the $k$ leave-one-out nearest neighbours of row $i$
+  with class $c$. Row $i$ is \alert{misclassified} if
+  \begin{formula}
+    \[ n_{y_i}(i;k) < \max_c\, n_c(i;k). \]
+  \end{formula}
+  \footnotesize
+  \begin{description}[All-$k$-NN]\footnotesize
+    \item[ENN] \src{(Wilson 1972)} remove every row misclassified with $k = k_e$, in one pass.\\
+      \gain removes label noise and overlap; 1-NN on the edited set behaves like a
+      larger $k$ \quad \loss also removes correct rows of small classes and narrow regions.
+    \item[RENN] \src{(Tomek 1976)} repeat ENN until no row is removed (at most 100 passes).\\
+      \gain cleaner class regions \quad \loss removes more, including minority classes.
+    \item[All-$k$-NN] \src{(Tomek 1976)} remove a row misclassified for \emph{any}
+      $k = 1, \dots, k_e$.\\
+      \gain the strongest editing in one pass \quad \loss the most aggressive.
+  \end{description}
+  \begin{usewhen}
+    ENN for noisy labels with small $k$; All-$k$-NN / RENN for very noisy data ---
+    watch minority-class recall.
+  \end{usewhen}
+\end{frame}
+
+\begin{frame}{Condensing: Hart's CNN}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \src{Hart (1968)}
+    \begin{enumerate}\small
+      \item Start the store with one random row per class.
+      \item Pass over the rows in random order; add every row that 1-NN on the
+            current store \alert{misclassifies}.
+      \item Repeat passes until a full pass adds nothing.
+    \end{enumerate}
+    \begin{idea}[Consistency]
+      At the end, 1-NN on the store classifies \emph{every} training row
+      correctly: the store reproduces the training decisions of 1-NN.
+    \end{idea}
+    \column{0.45\textwidth}
+    \footnotesize
+    \gain large reduction (often 60--90\,\%), faster prediction.\\[3pt]
+    \loss keeps noisy rows and rows near the boundary --- exactly the ones
+    1-NN gets wrong --- so it is sensitive to noise; depends on the random order;
+    designed for 1-NN.
+    \vspace{2mm}
+    \begin{pitfall}[Interaction]
+      Consistency holds for 1-NN only: use CNN with $k = 1$. On noisy data,
+      edit first and condense afterwards, or generate prototypes instead.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Selected and generated prototypes compared}
+  \begin{columns}[c]
+    \column{0.64\textwidth}
+    \includegraphics[width=\linewidth]{neighbors/prototypes.png}
+    \column{0.34\textwidth}
+    \footnotesize Prototypes (large markers) and the resulting 1-NN regions;
+    300 training rows.
+    \begin{itemize}\footnotesize
+      \item \textbf{All rows}: islands around every overlapping point.
+      \item \textbf{ENN} (260) and \textbf{All-$k$-NN} (241) remove the points in the
+            overlap: a smoother boundary.
+      \item \textbf{CNN} (94) keeps the points near the boundary, including the
+            noisy ones: the islands remain.
+      \item \textbf{Cluster centres} and \textbf{LVQ1}: 10 prototypes (5 per class)
+            replace 300 rows; LVQ1 moves them towards the boundary.
+    \end{itemize}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Prototype generation}
+% =====================================================================
+
+\begin{frame}{Prototype generation: cluster centres}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small Instead of choosing rows, \alert{create} new points: $P$ prototypes per
+    class ($P = 5$ by default), on the rows kept by selection. Classifier only.\\[4pt]
+    \textbf{Prototype nearest neighbour} \src{(Hastie, Tibshirani \& Friedman 2009, sec.\ 13.2)}:
+    run $k$-means with $P$ clusters \emph{within every class} and use the centres,
+    labelled with their class.
+    \vspace{1mm}
+
+    \footnotesize
+    \gain a tiny model ($P \times$ number of classes points), very fast
+    prediction, robust to noise; prototypes are inspectable ``typical cases''.\\
+    \loss centres are placed to \emph{summarise} each class, not to
+    \emph{separate} classes, so boundaries between close classes are poor; too
+    few prototypes underfit multi-modal classes.
+    \column{0.44\textwidth}
+    \begin{pitfall}[Use 1-NN]
+      With 5 prototypes per class, $k = 5$ votes span several prototypes of
+      \emph{every} class. Use $k = 1$ (or at most $P$) with generated prototypes.
+    \end{pitfall}
+    \begin{usewhen}
+      The model must be small or fast, or ``typical cases'' are wanted for
+      interpretation. Increase $P$ for multi-modal classes.
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Learning vector quantization (LVQ1)}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \src{Kohonen (1990)}\\[2pt]
+    \small Start from the per-class $k$-means centres. For 30 passes over the rows
+    in random order, find the nearest prototype $p$ of row $x$ and move it:
+    \begin{formula}
+      \[ p \leftarrow p \pm \eta_t\, (x - p), \qquad \eta_t = 0.3\,\big(1 - t/T\big) \]
+    \end{formula}
+    \alert{towards} $x$ ($+$) when the labels agree, \alert{away} ($-$) otherwise;
+    $t$ counts the updates, $T$ = 30 $\times$ number of rows.
+    \vspace{1mm}
+
+    \footnotesize
+    \gain prototypes move towards the class boundary: the same budget gives better
+    boundaries than cluster centres.\\
+    \loss slower; nearest prototypes are found with the Euclidean distance whatever
+    the distance component says; may be unstable with very noisy data.
+    \column{0.44\textwidth}
+    \centering
+    \begin{tikzpicture}[scale=1.15, every label/.style={font=\scriptsize}]
+      \draw[wbGrey, dashed] (2,-0.3) -- (2,2.2);
+      \node[circle, fill=wbBlue, inner sep=2.5pt, label={[font=\scriptsize]left:$p$}] (p) at (0.8,1.2) {};
+      \fill[wbBlue] (1.5,1.6) circle (2pt) node[above, font=\scriptsize] {$x$, same class};
+      \draw[arr, wbGreen] (p) -- (1.15,1.4);
+      \node[circle, fill=wbOrange, inner sep=2.5pt, label={[font=\scriptsize]right:$p'$}] (q) at (3.0,0.7) {};
+      \fill[wbBlue] (2.4,0.4) circle (2pt) node[below, font=\scriptsize] {$x$, other class};
+      \draw[arr, wbRed] (q) -- (3.45,0.93);
+    \end{tikzpicture}
+    \begin{intuition}
+      Attraction by own-class rows and repulsion by other-class rows push each
+      class's prototypes to where the classes meet --- where 1-NN needs them.
+    \end{intuition}
+    \begin{usewhen}[How to choose]
+      LVQ1 for accuracy, cluster centres for simplicity.
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Neighbourhood}
+% =====================================================================
+
+\begin{frame}{Who votes: $k$ nearest or a fixed radius}
+  \begin{columns}[T]
+    \column{0.49\textwidth}
+    \textbf{$k$ nearest} (default, $k=5$)
+    \begin{formula}
+      \[ N_k(x) = \{(1), \dots, (k)\} \]
+    \end{formula}
+    \footnotesize
+    \gain predictable; every query gets the same number of votes.\\
+    \loss one $k$ for the whole space: in dense regions the neighbours are very
+    close, in sparse regions they come from far away.
+    \column{0.49\textwidth}
+    \textbf{Radius} \src{(Fix \& Hodges 1951)}
+    \begin{formula}
+      \[ N_r(x) = \{ i : d(x, x_i) \le r \}, \ \text{else } N_k(x) \]
+    \end{formula}
+    \footnotesize Every prototype within $r$ (default 1, in the normalized space)
+    votes; a query with none inside falls back to its $k$ nearest.\\
+    \gain adapts the number of voters to the local density; many votes average out
+    noise in dense regions.\\
+    \loss $r$ depends on normalization, distance and dimension; in high dimensions
+    most queries have no or very many neighbours; all distances are computed.
+  \end{columns}
+  \vspace{2mm}
+  \begin{pitfall}
+    ``Radius behaves like $k$-NN'': the radius is too small for the normalized
+    scale, so every query falls back to its $k$ nearest. Tune $r$ \emph{after}
+    choosing the normalization and the distance.
+  \end{pitfall}
+\end{frame}
+
+\begin{frame}{Fixed $k$ versus fixed radius}
+  \begin{columns}[c]
+    \column{0.64\textwidth}
+    \includegraphics[width=\linewidth]{neighbors/neighbourhoods.png}
+    \figcaption{The same two queries (stars) with a $k = 7$ neighbourhood (left)
+    and a radius of 0.8 (right).}
+    \column{0.33\textwidth}
+    \small
+    \begin{itemize}
+      \item $k = 7$: the neighbourhood is tiny in the dense cluster and wide in
+            the sparse region; both queries get 7 voters.
+      \item $r = 0.8$: 48 voters in the dense cluster, 5 in the sparse region.
+    \end{itemize}
+    \begin{intuition}
+      $k$ fixes the \emph{number} of voters, the radius fixes their
+      \emph{distance}.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Locally adaptive $k$}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \src{Wettschereck \& Dietterich (1994)}\\[2pt]
+    \small At fit time every prototype $i$ gets its own $k_i \in \{1,\dots,K\}$.
+    With $L_j(k)$ the leave-one-out loss of prototype $j$ with $k$ neighbours
+    (0/1 error; squared error for the regressor):
+    \begin{formula}
+      \[ k_i = \argmin_{1\le k\le K} \Big[ L_i(k) + \sum_{j \in N_K(i)} L_j(k) \Big] \]
+    \end{formula}
+    the loss summed over the prototype and its $K$ neighbours; ties go to the
+    smaller $k$. A query uses the $k$ of its \alert{nearest prototype}.
+    \column{0.42\textwidth}
+    \begin{intuition}
+      Small $k$ near class boundaries and in sparse regions, large $k$ in noisy,
+      homogeneous regions.
+    \end{intuition}
+    \footnotesize
+    \gain adapts to a noise level that varies across the space.\\
+    \loss fit needs a leave-one-out search; on clean, separable data most
+    prototypes get $k = 1$, so it behaves like 1-NN.
+    \begin{pitfall}[Interaction]
+      Editing removes the noisy points that make a large $k$ useful: after ENN the
+      adaptive neighbourhood mostly picks $k = 1$.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Vote weighting}
+% =====================================================================
+
+\begin{frame}{How much each vote counts: distance-based weights}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small The classifier predicts the weighted share of each class, the regressor
+    the weighted mean target (notation slide).
+    \begin{formula}
+      \vspace{-4pt}
+      \begin{align*}
+        \text{uniform}\quad & w_i = 1 \\
+        \text{inverse distance}\quad & w_i = 1 / d_{(i)} \\
+        \text{inverse squared}\quad & w_i = 1 / d_{(i)}^2
+      \end{align*}
+    \end{formula}
+    \src{Cover \& Hart (1967); Dudani (1976); Shepard (1968)}
+    \column{0.46\textwidth}
+    \footnotesize
+    \begin{itemize}
+      \item Uniform: one vote each, the textbook $k$-NN.
+      \item A neighbour at distance 0 takes the \emph{whole} vote.
+      \item \gain nearer neighbours count more, so a larger $k$ is safe.
+      \item \loss duplicates and near-duplicates dominate; $1/d^2$ is close to 1-NN.
+    \end{itemize}
+    \begin{intuition}
+      $1/d$ is scale-free in the sense that multiplying all distances by a constant
+      does not change the shares --- but the \emph{ratio} between the nearest and
+      the other voters becomes extreme when $d_{(1)}$ is tiny.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Kernel weights}
+  \begin{columns}[T]
+    \column{0.54\textwidth}
+    \src{Hechenbichler \& Schliep (2004), as in the R package kknn}\\[2pt]
+    \small Scale by the distance of the $(k{+}1)$-th neighbour (or the radius):
+    \[ u_i = d_{(i)} / d_{(k+1)} \ \text{ clipped to } (0, 1), \qquad w_i = K(u_i). \]
+    \begin{formula}
+      \vspace{-4pt}\footnotesize
+      \begin{align*}
+        \text{Gaussian}\quad & \tfrac{1}{\sqrt{2\pi}}\, e^{-u^2/2} &
+        \text{triangular}\quad & 1 - u \\
+        \text{Epanechnikov}\quad & \tfrac34 (1 - u^2) &
+        \text{biweight}\quad & \tfrac{15}{16}(1 - u^2)^2 \\
+        \text{tricube}\quad & \tfrac{70}{81}(1 - u^3)^3 &
+        \text{cosine}\quad & \tfrac{\pi}{4}\cos\!\big(\tfrac{\pi u}{2}\big)
+      \end{align*}
+    \end{formula}
+    \column{0.43\textwidth}
+    \footnotesize
+    \gain smooth weights that \alert{adapt to the local scale}: the bandwidth is
+    set by the $(k{+}1)$-th neighbour. The Gaussian is the gentlest; triangular and
+    Epanechnikov the strongest.\\[3pt]
+    \loss the farthest voters get almost no weight, so the \emph{effective} $k$ is
+    smaller than the nominal one.
+    \begin{pitfall}[Interaction]
+      ``Kernel weights make $k$ irrelevant'': increase $k$ when you use a kernel.
+    \end{pitfall}
+    \begin{usewhen}
+      You tune $k$ anyway and want smooth probabilities.
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Rank-based weights: Dudani and Samworth}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \textbf{Dudani} \src{(Dudani 1976)}
+    \begin{formula}
+      \[ w_i = \frac{d_{(k)} - d_{(i)}}{d_{(k)} - d_{(1)}} \quad (1 \text{ if all equal}) \]
+    \end{formula}
+    \footnotesize Linear from 1 (nearest) to 0 (farthest voter).
+    \gain parameter-free, scale-free \quad \loss the $k$-th voter is ignored.\\[4pt]
+    \normalsize\textbf{Optimal} \src{(Samworth 2012)}, kknn's default: for the $i$-th
+    nearest of $k$ voters in $m$ dimensions
+    \begin{formula}
+      \small\[ w_i = \frac1k\Big[1 + \frac m2 - \frac{m}{2k^{2/m}}
+         \big(i^{1+2/m} - (i-1)^{1+2/m}\big)\Big]_+ \]
+    \end{formula}
+    \column{0.46\textwidth}
+    \footnotesize
+    Asymptotically optimal for the excess risk. The bracket telescopes: when all
+    weights are positive they sum to 1. They depend only on \alert{ranks}, so they
+    are robust to the distance scale. For $m=2$:
+    $w_i = \frac1k\big(2 - \frac{2i-1}{k}\big)$.
+    \vspace{1mm}
+
+    \begin{tabular}{lccc}
+      \toprule
+      $k=10$ & $w_1$ & $w_5$ & $w_{10}$ \\
+      \midrule
+      $m=1$ & 0.150 & 0.120 & 0.015 \\
+      $m=2$ & 0.190 & 0.110 & 0.010 \\
+      $m=13$ & 0.294 & 0.087 & 0.006 \\
+      \bottomrule
+    \end{tabular}
+    \begin{usewhen}
+      A strong default with a moderate to large $k$ (about 7--15).
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Vote weights side by side}
+  \begin{columns}[c]
+    \column{0.64\textwidth}
+    \includegraphics[width=\linewidth]{neighbors/vote_weights.png}
+    \figcaption{Left: kernel weights (relative to $u=0$) as a function of the
+    scaled distance $u = d/d_{(k+1)}$. Right: share of the vote of each of
+    $k = 10$ neighbours under the distance- and rank-based weightings (2 features).}
+    \column{0.33\textwidth}
+    \small
+    \begin{itemize}
+      \item The Gaussian keeps 0.6 of the weight at $u = 1$; all other kernels
+            fall to 0.
+      \item $1/d^2$ gives the two nearest neighbours about 70\% of the vote.
+      \item Dudani and optimal decrease smoothly by rank.
+    \end{itemize}
+    \begin{intuition}
+      All weightings agree on \emph{nearer counts more}; they differ in how fast
+      the weight decays.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example: one query, eight weightings}
+  \small
+  $k = 5$ voters at distances $0.2, 0.5, 0.6, 0.9, 1.0$ with classes
+  $A, B, B, B, A$; the 6th neighbour is at $d_{(6)} = 1.2$; $m = 2$ features.\\
+  Kernel inputs $u = d/1.2 = 0.167, 0.417, 0.5, 0.75, 0.833$.
+  \vspace{1mm}
+
+  \footnotesize\renewcommand{\arraystretch}{0.95}
+  \begin{tabular}{lccccc|cc}
+    \toprule
+    Weighting & $A$ (0.2) & $B$ (0.5) & $B$ (0.6) & $B$ (0.9) & $A$ (1.0) & share $A$ & predicted \\
+    \midrule
+    uniform & 1 & 1 & 1 & 1 & 1 & 0.400 & $B$ \\
+    inverse distance $1/d$ & 5.000 & 2.000 & 1.667 & 1.111 & 1.000 & 0.557 & \textbf{$A$} \\
+    inverse squared $1/d^2$ & 25.000 & 4.000 & 2.778 & 1.235 & 1.000 & 0.764 & \textbf{$A$} \\
+    Dudani & 1.000 & 0.625 & 0.500 & 0.125 & 0 & 0.444 & $B$ \\
+    Gaussian & 0.393 & 0.366 & 0.352 & 0.301 & 0.282 & 0.399 & $B$ \\
+    Epanechnikov & 0.729 & 0.620 & 0.562 & 0.328 & 0.229 & 0.388 & $B$ \\
+    triangular & 0.833 & 0.583 & 0.500 & 0.250 & 0.167 & 0.429 & $B$ \\
+    optimal ($m=2$) & 0.36 & 0.28 & 0.20 & 0.12 & 0.04 & 0.400 & $B$ \\
+    \bottomrule
+  \end{tabular}
+  \vspace{1mm}
+  \begin{intuition}
+    One very close neighbour of class $A$ flips the decision under $1/d$ and $1/d^2$.
+    Dudani and the kernels mostly take weight from the far $A$ voter, so $B$ keeps
+    its majority; the optimal weights happen to give exactly the uniform share here.
+  \end{intuition}
+\end{frame}
+
+\begin{frame}{Choosing a vote weighting}
+  \scriptsize\renewcommand{\arraystretch}{1.15}
+  \begin{tabularx}{\textwidth}{@{}l l L L@{}}
+    \toprule
+    Weighting & Depends on & Strength of decay & Notes \\
+    \midrule
+    uniform & --- & none & textbook $k$-NN baseline \\
+    $1/d$, $1/d^2$ & distances & strong / very strong & exact matches take the whole vote \\
+    Gaussian & scaled distance & gentle & weight at $u=1$ stays $\approx 0.6$ of the maximum \\
+    Epanechnikov, triangular & scaled distance & strong & farthest voters near 0: raise $k$ \\
+    tricube, biweight, cosine & scaled distance & strong & smooth at $u=0$ \\
+    Dudani & distances (linear) & linear & $k$-th voter gets 0 \\
+    optimal & ranks and $m$ & by rank & theoretically motivated; sums to 1 \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{2mm}
+  \normalsize
+  \begin{usewhen}[Rules of thumb]
+    Uniform for a scikit-learn baseline; inverse distance or optimal with $k$ around
+    7--15 for accuracy; a kernel when you tune $k$ anyway and want smooth
+    probabilities. If all weights of a query are zero, the votes fall back to uniform.
+  \end{usewhen}
+\end{frame}
+
+% =====================================================================
+\section{Regression}
+% =====================================================================
+
+\begin{frame}{Nearest-neighbour regression: the same skeleton}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small The regressor predicts the vote-weighted mean target
+    \[ \hat y(x) = \frac{\sum_{i\in N(x)} w_i\, y_{(i)}}{\sum_{i\in N(x)} w_i}. \]
+    Shared with the classifier:
+    \begin{itemize}\small
+      \item all normalizations and distances,
+      \item mutual-information feature weighting,
+      \item the $k$, radius and adaptive neighbourhoods (adaptive $k$ minimises the
+            leave-one-out \emph{squared} error),
+      \item all vote weightings.
+    \end{itemize}
+    \column{0.45\textwidth}
+    \begin{pitfall}[Not available for regression]
+      Prototype selection and generation (they rely on class labels), and ReliefF
+      feature weighting (hits and misses need classes): use mutual information.
+    \end{pitfall}
+    \begin{intuition}
+      Weighted votes matter even more in regression: the prediction is a weighted
+      average, so the decay of the weights acts like the bandwidth of a kernel
+      smoother. On the diabetes data, z normalization + mutual information + Gaussian
+      votes give a 5-fold CV $R^2$ of 0.38.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Interactions}
+% =====================================================================
+
+\begin{frame}{Components interact}
+  \footnotesize
+  \begin{description}[Generation $\times$ $k$]
+    \item[Normalization first] distances, ReliefF hits and misses, editing, $k$-means
+      prototypes, the radius and kernel bandwidths are all computed in the normalized
+      space: tune the radius after choosing the normalization.
+    \item[Mahalanobis, I, I$^2$] absorb linear scaling: linear normalizations and
+      feature weights have no effect; non-linear ones still do.
+    \item[Selection $\to$ generation] can be chained: generation runs on the rows kept
+      by selection (e.g.\ ENN, then LVQ1).
+    \item[Generation $\times$ $k$] generated prototypes need $k = 1$ (or at most $P$).
+    \item[CNN $\times$ $k$] condensing guarantees consistency for 1-NN only.
+    \item[Kernels $\times$ $k$] kernels down-weight far voters: use a larger $k$ than
+      with uniform votes.
+    \item[Adaptive $\times$ editing] after ENN the adaptive neighbourhood mostly picks $k=1$.
+  \end{description}
+  \begin{idea}
+    The white-box view makes these interactions explicit and measurable: each one
+    is a pair of cells in the component table.
+  \end{idea}
+\end{frame}
+
+\begin{frame}{Common surprises}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small
+    \begin{itemize}
+      \item \textbf{Accuracy far below other methods}: the features are not
+            normalized.
+      \item \textbf{Kernel weights make $k$ irrelevant}: the far voters get almost
+            no weight; increase $k$.
+      \item \textbf{Radius behaves like $k$-NN}: the radius is too small for the
+            normalized scale.
+      \item \textbf{Generated prototypes give poor accuracy}: too few prototypes
+            for multi-modal classes, or $k > 1$.
+    \end{itemize}
+    \column{0.46\textwidth}
+    \begin{usewhen}[Data preparation]
+      $k$-NN needs numerical data without missing values: impute and encode
+      categorical features first (one-hot with none or min-max normalization keeps
+      categorical differences at 1). Remove or down-weight irrelevant features.
+    \end{usewhen}
+    \begin{pitfall}[Cost]
+      Prediction cost grows with the number of prototypes. Editing, adaptive $k$ and
+      ReliefF need a leave-one-out search at fit time: keep them for up to a few
+      tens of thousands of rows.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Known algorithms}
+% =====================================================================
+
+\begin{frame}{Classic variants on the wine data}
+  \small Five presets; 5-fold CV, no normalization unless stated:
+  \vspace{1mm}
+
+  \footnotesize
+  \begin{tabularx}{\textwidth}{@{}l L c c@{}}
+    \toprule
+    Variant & Components & Accuracy & Prototypes \\
+    \midrule
+    $k$-NN & the defaults ($k=5$, Euclidean, uniform) & 0.691 & 178 \\
+    weighted $k$-NN (kknn) & $k = 7$, z, Minkowski $p = 2$, optimal votes & \textbf{0.950} & 178 \\
+    ENN + $k$-NN & ENN editing & 0.686 & 135 \\
+    CNN + 1-NN & $k = 1$, CNN condensing & 0.714 & 67 \\
+    prototype NN & $k = 1$, cluster centres & 0.612 & 15 \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{2mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \begin{intuition}
+      The variants other than weighted $k$-NN do not normalize; on wine they are
+      held back by the feature scales. Add z normalization to any of them.
+    \end{intuition}
+    \column{0.48\textwidth}
+    \begin{idea}
+      CNN keeps 67 of 178 rows and prototype NN only 15 --- the model shrinks by an
+      order of magnitude.
+    \end{idea}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Searching the component space}
+  \begin{columns}[c]
+    \column{0.5\textwidth}
+    \small A compact grid of components:
+    \vspace{1mm}
+
+    \footnotesize
+    \begin{tabular}{@{}lr@{}}
+      \toprule
+      Sub-problem & choices \\
+      \midrule
+      normalization & 3 \\
+      distance & 4 \\
+      neighbourhood & 2 \\
+      vote weighting & 4 \\
+      prototype selection & 4 \\
+      feature weighting & 3 \\
+      \midrule
+      algorithms & $3\cdot4\cdot2\cdot4\cdot4\cdot3 = 1152$ \\
+      \bottomrule
+    \end{tabular}
+    \vspace{1mm}
+
+    \small Without selection and feature weighting: 96 combinations, small enough for a
+    cross-validated grid search.
+    \column{0.46\textwidth}
+    \begin{idea}[Experimental use]
+      Run all algorithms on many data sets and compare them component by component,
+      as in the WhiBo papers \src{(Delibašić et al.\ 2011)}.
+    \end{idea}
+    \begin{idea}[Automatic design]
+      Search the whole catalogue (12 normalizations, the distances, 11 vote
+      weightings, generation, and $k$, $p$, $k_e$, \dots) with an evolutionary
+      algorithm instead of enumerating it \src{(Jovanović et al.\ 2014)}.
+    \end{idea}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Summary}
+  \begin{itemize}
+    \item A nearest-neighbour algorithm is a choice of components for
+          \textbf{seven sub-problems}; $k$-NN, distance-weighted $k$-NN, kknn, ENN,
+          CNN, prototype NN, LVQ1, radius and locally adaptive neighbours are
+          particular choices.
+    \item Key design questions the components answer:
+      \begin{itemize}\small
+        \item on \emph{which scale} and with \emph{which relevance} features enter
+              (normalization, mutual information, ReliefF),
+        \item \emph{what} ``near'' means (Minkowski, Mahalanobis, the I- and
+              I$^2$-distances with their feature order, profile distances),
+        \item \emph{which examples} are kept or created (editing, condensing,
+              cluster centres, LVQ1),
+        \item \emph{who votes} and \emph{how much} ($k$, radius, adaptive $k$;
+              distance, kernel and rank weights).
+      \end{itemize}
+    \item Normalization comes first and changes the meaning of everything after it;
+          components interact, and the white-box view makes the interactions
+          measurable and the design space searchable.
+  \end{itemize}
+\end{frame}
+
+\appendix
+
+\begin{frame}[allowframebreaks]{References}
+  \refsize
+  \begin{itemize}
+    \item Bray, J. R., Curtis, J. T. (1957). An ordination of the upland forest communities of southern Wisconsin. \emph{Ecological Monographs} 27:325--349.
+    \item Cover, T., Hart, P. (1967). Nearest neighbor pattern classification. \emph{IEEE Transactions on Information Theory} 13:21--27.
+    \item Delibašić, B., Jovanović, M., Vukićević, M., Suknović, M., Obradović, Z. (2011). Component-based decision trees for classification. \emph{Intelligent Data Analysis} 15(5).
+    \item Delibašić, B., Vukićević, M., Jovanović, M., Kirchner, K., Ruhland, J., Suknović, M. (2012). An architecture for component-based design of representative-based clustering algorithms. \emph{Data \& Knowledge Engineering} 75:78--98.
+    \item Dudani, S. A. (1976). The distance-weighted k-nearest-neighbor rule. \emph{IEEE Transactions on Systems, Man, and Cybernetics} 6:325--327.
+    \item Eisen, M. B., Spellman, P. T., Brown, P. O., Botstein, D. (1998). Cluster analysis and display of genome-wide expression patterns. \emph{PNAS} 95:14863--14868.
+    \item Fix, E., Hodges, J. L. (1951). Discriminatory analysis: nonparametric discrimination. USAF School of Aviation Medicine, Report 4.
+    \item Hart, P. (1968). The condensed nearest neighbor rule. \emph{IEEE Transactions on Information Theory} 14:515--516.
+    \item Hastie, T., Tibshirani, R., Friedman, J. (2009). \emph{The Elements of Statistical Learning}, 2nd ed., Springer, section 13.2.
+    \item Hechenbichler, K., Schliep, K. (2004). Weighted k-nearest-neighbor techniques and ordinal classification. LMU, SFB 386 Discussion Paper 399.
+    \item Ivanović, B. (1973). \emph{A method of establishing a list of development indicators}. UNESCO, Paris.
+    \item Jain, A., Nandakumar, K., Ross, A. (2005). Score normalization in multimodal biometric systems. \emph{Pattern Recognition} 38:2270--2285.
+    \item Jeremić, V., Bulajić, M., Martić, M., Radojičić, Z. (2011). A fresh approach to evaluating the academic ranking of world universities. \emph{Scientometrics} 87(3):587--596.
+    \item Jovanović, M., Delibašić, B., Vukićević, M., Suknović, M., Martić, M. (2014). Evolutionary approach for automated component-based decision tree algorithm design. \emph{Intelligent Data Analysis} 18(1):63--77.
+    \item Kohonen, T. (1990). The self-organizing map. \emph{Proceedings of the IEEE} 78:1464--1480.
+    \item Kononenko, I. (1994). Estimating attributes: analysis and extensions of RELIEF. \emph{ECML}, LNCS 784:171--182.
+    \item Lance, G. N., Williams, W. T. (1966). Computer programs for hierarchical polythetic classification. \emph{Computer Journal} 9:60--64.
+    \item Mahalanobis, P. C. (1936). On the generalised distance in statistics. \emph{Proceedings of the National Institute of Sciences of India} 2:49--55.
+    \item Salton, G., McGill, M. J. (1983). \emph{Introduction to Modern Information Retrieval}. McGraw-Hill.
+    \item Samworth, R. J. (2012). Optimal weighted nearest neighbour classifiers. \emph{Annals of Statistics} 40:2733--2763.
+    \item Shepard, D. (1968). A two-dimensional interpolation function for irregularly-spaced data. \emph{Proceedings of the ACM National Conference}, 517--524.
+    \item Tomek, I. (1976). An experiment with the edited nearest-neighbor rule. \emph{IEEE Transactions on Systems, Man, and Cybernetics} 6:448--452.
+    \item Wettschereck, D., Aha, D. W., Mohri, T. (1997). A review and empirical evaluation of feature weighting methods for a class of lazy learning algorithms. \emph{Artificial Intelligence Review} 11:273--314.
+    \item Wettschereck, D., Dietterich, T. G. (1994). Locally adaptive nearest neighbor algorithms. \emph{NIPS} 6:184--191.
+    \item Wilson, D. L. (1972). Asymptotic properties of nearest neighbor rules using edited data. \emph{IEEE Transactions on Systems, Man, and Cybernetics} 2:408--421.
+  \end{itemize}
+\end{frame}
+
+\end{document}

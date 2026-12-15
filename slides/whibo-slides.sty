@@ -1,0 +1,79 @@
+% Shared style of the pywhibo / WhiBo slide decks.
+% Compile every deck with:  latexmk -pdf <deck>.tex   (pdfLaTeX)
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{whibo-slides}[2026/12/15 WhiBo slide style]
+
+\usetheme[progressbar=frametitle, numbering=fraction, sectionpage=progressbar,
+          block=fill]{metropolis}
+\usepackage[T1]{fontenc}
+\usepackage[sfdefault, lining]{FiraSans}
+\usepackage{amsmath, amssymb, mathtools, bm}
+\usepackage{booktabs, tabularx, array, multirow, makecell}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, positioning, shapes.geometric, shapes.misc, calc, fit,
+                backgrounds, decorations.pathreplacing, matrix}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage[most]{tcolorbox}
+\usepackage{appendixnumberbeamer}
+\usepackage{ragged2e}
+
+\graphicspath{{../docs/_static/figures/}}
+
+% ---------------------------------------------------------------- colours
+\definecolor{wbDark}{HTML}{23373B}
+\definecolor{wbBlue}{HTML}{1F6FB2}
+\definecolor{wbOrange}{HTML}{E0782B}
+\definecolor{wbGreen}{HTML}{2E8B57}
+\definecolor{wbRed}{HTML}{C0392B}
+\definecolor{wbGrey}{HTML}{6B7B83}
+\definecolor{wbLight}{HTML}{F2F5F7}
+\setbeamercolor{progress bar}{fg=wbOrange, bg=wbLight}
+\setbeamercolor{alerted text}{fg=wbOrange}
+\setbeamercolor{example text}{fg=wbGreen}
+\setbeamercolor{block title}{bg=wbLight}
+\setbeamercolor{block body}{bg=wbLight!50}
+\setbeamertemplate{footline}[text line]{%
+  \parbox{\linewidth}{\vspace*{-8pt}\color{wbGrey}\scriptsize
+  \insertshorttitle\hfill\insertframenumber/\inserttotalframenumber}}
+
+% ---------------------------------------------------------------- boxes
+\tcbset{wbbase/.style={enhanced, boxrule=0pt, arc=2pt, left=5pt, right=5pt,
+        top=3pt, bottom=3pt, fonttitle=\bfseries\small, fontupper=\small,
+        coltitle=white, attach title to upper={\ \ }}}
+\newtcolorbox{idea}[1][Idea]{wbbase, colback=wbBlue!8, colframe=wbBlue,
+  borderline west={3pt}{0pt}{wbBlue}, title=#1, coltitle=wbBlue}
+\newtcolorbox{intuition}[1][Intuition]{wbbase, colback=wbGreen!8, colframe=wbGreen,
+  borderline west={3pt}{0pt}{wbGreen}, title=#1, coltitle=wbGreen}
+\newtcolorbox{pitfall}[1][Pitfall]{wbbase, colback=wbRed!7, colframe=wbRed,
+  borderline west={3pt}{0pt}{wbRed}, title=#1, coltitle=wbRed}
+\newtcolorbox{usewhen}[1][Use it when]{wbbase, colback=wbOrange!9, colframe=wbOrange,
+  borderline west={3pt}{0pt}{wbOrange}, title=#1, coltitle=wbOrange}
+\newtcolorbox{formula}{enhanced, boxrule=0.4pt, arc=2pt, colback=white,
+  colframe=wbGrey!50, left=4pt, right=4pt, top=0pt, bottom=2pt}
+
+% ---------------------------------------------------------------- helpers
+\newcommand{\comp}[1]{\textcolor{wbBlue}{\texttt{#1}}}        % component name
+\newcommand{\param}[1]{\textcolor{wbDark}{\texttt{#1}}}       % parameter name
+\newcommand{\src}[1]{{\color{wbGrey}\footnotesize #1}}        % source / citation
+\newcommand{\gain}{\textcolor{wbGreen}{\textbf{+}}\,}
+\newcommand{\loss}{\textcolor{wbRed}{\textbf{--}}\,}
+\newcommand{\figcaption}[1]{\par\vspace{2pt}{\color{wbGrey}\scriptsize #1}\par}
+\newcommand{\refsize}{\fontsize{7.5}{8.8}\selectfont}
+\newcolumntype{L}{>{\RaggedRight\arraybackslash}X}
+
+\tikzset{
+  box/.style={draw=wbBlue, fill=wbBlue!8, rounded corners=2pt, align=center,
+              font=\scriptsize, inner sep=3pt, minimum height=0.6cm},
+  obox/.style={box, draw=wbOrange, fill=wbOrange!10},
+  gbox/.style={box, draw=wbGrey, fill=wbLight},
+  arr/.style={-{Stealth[length=4pt]}, thick, wbDark!70},
+  node circle/.style={circle, draw=wbDark, fill=wbLight, minimum size=6mm,
+                      inner sep=1pt, font=\scriptsize},
+  leaf/.style={rectangle, rounded corners=1.5pt, draw=wbGreen, fill=wbGreen!12,
+               minimum size=5mm, inner sep=1.5pt, font=\scriptsize},
+}
+
+\endinput

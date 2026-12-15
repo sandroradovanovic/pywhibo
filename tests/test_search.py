@@ -48,6 +48,15 @@ def test_catalogue_space_is_generic():
     assert all(not c for g in bare for c in g.conditional)
 
 
+def test_catalogue_space_for_clustering():
+    # WhiBoClustering defines _search_parameters as a classmethod, not a dict.
+    genes = search_space_from_catalogue(WhiBoClustering())
+    names = [g.name for g in genes]
+    assert len(names) == len(set(names))
+    params = WhiBoClustering().get_params()
+    assert set(names) <= set(params)
+
+
 def test_ga_finds_exhaustive_optimum(data):
     X, y = data
     common = dict(search_space=SPACE, cv=_fixed_cv(), resample_cv=False, refit=False)

@@ -1,0 +1,1654 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+\usepackage{whibo-slides}
+
+% deck-specific helpers
+\newcommand{\argmin}{\operatorname*{arg\,min}}
+
+\title{Component-Based Representative Clustering}
+\subtitle{Sub-problems, components and the algorithms they form}
+\author{Sandro Radovanović \and Miloš Jovanović}
+\institute{Faculty of Organizational Sciences, University of Belgrade}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+\begin{frame}{Outline}
+  \setbeamertemplate{section in toc}[sections numbered]
+  \small
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \tableofcontents[sections={1-6}]
+    \column{0.48\textwidth}
+    \tableofcontents[sections={7-12}]
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{The idea}
+% =====================================================================
+
+\begin{frame}{Why decompose clustering algorithms?}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \begin{itemize}\small
+      \item k-means, k-medians, k-medoids, fuzzy c-means, X-means, G-means,
+            bisecting k-means, ISODATA, \dots\ are usually compared as
+            \alert{black boxes}.
+      \item All of them describe every cluster by one \alert{representative}
+            (centroid, median, medoid, \dots) and alternate between
+            \emph{assigning} objects and \emph{updating} representatives.
+      \item They differ in a few \alert{design decisions}: the distance, the
+            start, the kind of assignment, the representative, and how the
+            number of clusters is chosen.
+    \end{itemize}
+    \column{0.44\textwidth}
+    \begin{idea}[White-box view]
+      Cut representative-based clustering into \textbf{sub-problems}. Solve each
+      by an interchangeable \textbf{reusable component}. An algorithm is an
+      assignment of components to sub-problems.
+    \end{idea}
+    \begin{intuition}
+      k-medians is k-means with two components changed: Manhattan distance
+      and the median update. Every other combination is just as valid.
+    \end{intuition}
+  \end{columns}
+  \vfill
+  \src{Delibašić, Vukićević, Jovanović, Kirchner, Ruhland \& Suknović (2012), \emph{Data \& Knowledge Engineering} 75; Vukićević et al.\ (2012), \emph{IEEE CIBCB}.}
+\end{frame}
+
+\begin{frame}{The generic clustering algorithm (GC)}
+  \centering
+  \begin{tikzpicture}[node distance=3.5mm and 4mm,
+      box/.append style={font=\footnotesize, minimum height=0.8cm, inner sep=4pt}]
+    \node[gbox] (data) {data $X$};
+    \node[box, right=of data] (norm) {Normalize\\data};
+    \node[box, right=of norm] (dist) {Measure\\distance};
+    \node[box, right=of dist] (init) {Initialize $k$\\representatives};
+    \node[box, right=of init] (asg) {Assign\\objects};
+    \node[box, right=of asg] (upd) {Update\\representatives};
+    \node[obox, below=9mm of upd] (sel) {Choose cluster\\to split};
+    \node[obox, left=of sel] (split) {Split in two\\(initialize + refine)};
+    \node[obox, left=of split] (ref) {Refine\\local / global};
+    \node[obox, left=of ref] (dec) {Decide on split\\(evaluate)};
+    \node[gbox, below=7mm of dec] (merge) {Merge\\clusters};
+    \node[gbox, right=of merge] (final) {Final assignment;\\best of $n_\text{init}$ runs};
+    \draw[arr] (data) -- (norm);
+    \draw[arr] (norm) -- (dist);
+    \draw[arr] (dist) -- (init);
+    \draw[arr] (init) -- (asg);
+    \draw[arr] ([yshift=1.5mm]asg.east) -- ([yshift=1.5mm]upd.west);
+    \draw[arr] ([yshift=-1.5mm]upd.west) -- ([yshift=-1.5mm]asg.east);
+    \node[font=\tiny, wbGrey, above=1mm of asg.north east, xshift=2mm] {until stable};
+    \draw[arr] (upd) -- (sel);
+    \draw[arr] (sel) -- (split);
+    \draw[arr] (split) -- (ref);
+    \draw[arr] (ref) -- (dec);
+    \draw[arr] (dec.north) -- ++(0,3.5mm) -| node[pos=0.25, above, font=\tiny] {accepted: divide again} (sel.north);
+    \draw[arr] (dec) -- node[right, font=\tiny] {rejected / $k_\text{max}$} (merge);
+    \draw[arr] (merge) -- (final);
+  \end{tikzpicture}
+  \vspace{1mm}
+  \begin{itemize}\footnotesize
+    \item \textcolor{wbBlue}{Blue}: the partitional core (k-means and its variants).
+          \textcolor{wbOrange}{Orange}: the optional divisive phase, only when a
+          maximum number of clusters $k_\text{max} > k$ is given.
+          Grey: optional merging and the choice of the best run.
+    \item With the default components (no normalization, Euclidean distance,
+          k-means++, hard assignment, mean update, no division, no merge) GC
+          \alert{is} k-means.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{The same flow, with the parameters that select each component}
+  \begin{columns}[c]
+    \column{0.60\textwidth}
+    \includegraphics[height=0.86\textheight, width=\linewidth, keepaspectratio]{clustering/gc_flow.png}
+    \column{0.38\textwidth}
+    \small
+    \begin{itemize}
+      \item Green: partitional core. Orange: divisive phase. Purple: merging
+            and the best of several runs.
+      \item The bracket of each step names the parameter that selects its component.
+      \item \param{initialization} is used twice: for the first $k$
+            representatives and to cut a cluster in two during division.
+      \item The divisive and merge phases always work with hard assignments;
+            the configured assignment is applied again at the end.
+    \end{itemize}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Sub-problems and their components}
+  \scriptsize\renewcommand{\arraystretch}{0.9}
+  \begin{tabularx}{\textwidth}{@{}p{2.2cm}p{2.55cm}L@{}}
+    \toprule
+    Sub-problem & Parameter & Components \\
+    \midrule
+    Normalize & \param{normalization} & none, z, min-max, mean, $L_1/L_2/L_\infty$, decimal scaling, sigmoid, softmax, non-monotonic, comprehensive, robust, Yeo--Johnson \\
+    Distance & \param{distance} & Euclidean, squared Euclidean, Manhattan, Chebyshev, Minkowski, Mahalanobis, cosine, correlation, Canberra, Sørensen, Jensen--Shannon, I-divergence, Itakura--Saito, I-distance, I2-distance \\
+    Mixed data & \param{categorical\_distance} & k-prototypes, matching, Gower \\
+    Initialize & \param{initialization} & random, Forgy, k-means++, greedy k-means++, KKZ, quantile, CCIA, PCA, Var-Part, X-means, G-means, AGNES, Ward, DIANA, Kaufman, anomalous pattern \\
+    Assign & \param{assignment} & hard, fuzzy, entropy, trimmed, balanced, noise cluster \\
+    Update & \param{update} & mean, median, medoid, geometric median, $L_p$ centre, trimmed mean, trimean, midhinge, midrange, quadratic / geometric / harmonic mean, spherical, online, mini-batch \\
+    Empty clusters & \param{empty\_cluster} & keep, farthest, drop \\
+    Cluster to split & \param{cluster\_selection} & all, largest SSE, largest size, largest diameter \\
+    Refine after split & \param{refinement} & local, global \\
+    Split decision & \param{split\_decision} & global evaluation, X-means BIC, G-means, Duda--Hart, pseudo $t^2$, Beale \\
+    Evaluate & \param{evaluation} & 17 indices: compactness, BIC, AIC, silhouette, Calinski--Harabasz, Davies--Bouldin, Dunn, gap, stability, \dots \\
+    Merge & \param{merge} & none, closest, Ward, threshold \\
+    \bottomrule
+  \end{tabularx}
+  \par\vspace{1mm}
+  {\footnotesize\color{wbGreen}\textbf{Intuition}\ \ \color{wbDark}Each line is an independent choice: millions of valid algorithms, a few of them famous.}
+\end{frame}
+
+\begin{frame}{Notation used throughout}
+  \begin{columns}[c]
+    \column{0.56\textwidth}
+    \small
+    $n$ objects $x_1,\dots,x_n \in \mathbb{R}^p$ ($p$ features), $k$ clusters.
+    \begin{itemize}\small
+      \item representatives $c_1,\dots,c_k$; label $l(i)$ of object $i$;
+      \item cluster $C_j = \{i : l(i) = j\}$ with $n_j$ objects;
+      \item $d_{ij} = d(x_i, c_j)$ under the configured distance;
+      \item soft memberships $u_{ij} \ge 0$, $\sum_j u_{ij} = 1$.
+    \end{itemize}
+    Assignment and update both decrease
+    \begin{formula}
+      \[ J = \sum_{j=1}^{k} \sum_{i \in C_j} d(x_i, c_j), \qquad
+         c_j = \argmin_{c} \sum_{i \in C_j} d(x_i, c) \]
+    \end{formula}
+    \footnotesize The library reports $J$ as the \emph{inertia}: the sum of
+    \emph{distances}, squared only with the squared Euclidean distance.
+    \column{0.40\textwidth}
+    \centering
+    \begin{tikzpicture}[scale=0.85]
+      \foreach \x/\y in {0.3/0.5,0.8/0.2,0.6/1.0,1.1/0.7,0.2/1.1}
+        \fill[wbBlue] (\x,\y) circle (2pt);
+      \foreach \x/\y in {2.6/2.1,3.1/2.5,2.8/2.9,3.4/2.2,3.0/1.8}
+        \fill[wbOrange] (\x,\y) circle (2pt);
+      \node[draw=wbBlue, thick, cross out, minimum size=2.5mm, inner sep=0pt] (c1) at (0.6,0.7) {};
+      \node[draw=wbOrange, thick, cross out, minimum size=2.5mm, inner sep=0pt] (c2) at (2.98,2.3) {};
+      \node[font=\scriptsize, wbBlue] at (0.35,1.45) {$c_1$};
+      \node[font=\scriptsize, wbOrange] at (3.45,2.85) {$c_2$};
+      \draw[wbGrey, dashed] (1.1,0.7) -- (c1) node[midway, below, font=\tiny] {$d_{i1}$};
+      \draw[wbGrey, dashed] (1.1,0.7) -- (c2) node[pos=0.55, below right, font=\tiny] {$d_{i2}$};
+      \node[font=\tiny, wbGrey] at (1.5,-0.3) {object $x_i$ goes to the nearer $c_j$};
+    \end{tikzpicture}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Known algorithms as component assignments (1/2)}
+  \scriptsize\renewcommand{\arraystretch}{1.0}
+  \begin{tabularx}{\textwidth}{@{}lllL@{}}
+    \toprule
+    Algorithm & Distance & Update & Other \\
+    \midrule
+    k-means \src{(Lloyd 1982)} & squared Euclidean & mean & hard assignment (all defaults) \\
+    Sequential k-means \src{(MacQueen 1967)} & squared Euclidean & online & one object at a time \\
+    Mini-batch k-means \src{(Sculley 2010)} & squared Euclidean & mini-batch & random batches \\
+    k-medians & Manhattan & median & --- \\
+    k-medoids \src{(Kaufman \& Rousseeuw 1990)} & any & medoid & alternating, not PAM's swaps \\
+    Spherical k-means \src{(Dhillon \& Modha 2001)} & cosine & spherical & --- \\
+    Minkowski k-means \src{(de Amorim \& Mirkin 2012)} & Minkowski $p$ & $L_p$ centre & no feature weights \\
+    Bregman hard clustering \src{(Banerjee et al.\ 2005)} & I-div.\ / Itakura--Saito & mean & --- \\
+    k-prototypes / k-modes \src{(Huang 1998)} & k-prototypes / matching & mean + mode & categorical features \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{4mm}
+  \begin{idea}
+    Each row is a point of one design space; the rows differ in one or two cells.
+    Comparing two neighbouring rows isolates exactly one decision.
+  \end{idea}
+\end{frame}
+
+\begin{frame}{Known algorithms as component assignments (2/2)}
+  \scriptsize\renewcommand{\arraystretch}{0.95}
+  \begin{tabularx}{\textwidth}{@{}lL@{}}
+    \toprule
+    Algorithm & Components (all others at their defaults) \\
+    \midrule
+    Fuzzy c-means \src{(Bezdek 1981)} & fuzzy assignment, fuzzifier $m$ \\
+    Maximum-entropy clustering \src{(Rose, Gurewitz \& Fox 1990)} & entropy assignment at a fixed temperature $T$ \\
+    Noise clustering, hard \src{(Dave 1991)} & noise-cluster assignment, noise distance $\delta$ \\
+    Trimmed k-means \src{(Cuesta-Albertos, Gordaliza \& Matran 1997)} & trimmed assignment, trimmed fraction $\alpha$ \\
+    Balanced k-means \src{(Malinen \& Franti 2014)} & balanced assignment \\
+    k-means with iK-means seeds \src{(Chiang \& Mirkin 2010)} & anomalous-pattern initialization, fixed $k$ \\
+    \midrule
+    Bisecting k-means \src{(Steinbach, Karypis \& Kumar 2000)} & divide up to $k_\text{max}$, largest-SSE selection, any evaluation \\
+    PDDP-like division \src{(Boley 1998)} & PCA initialization, divide up to $k_\text{max}$ \\
+    X-means \src{(Pelleg \& Moore 2000)} & X-means initialization + X-means BIC split decision \\
+    G-means \src{(Hamerly \& Elkan 2003)} & G-means initialization + Anderson--Darling split decision \\
+    ISODATA-like \src{(Ball \& Hall 1965)} & drop empty clusters, threshold merge, divide up to $k_\text{max}$ \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{3mm}
+  \begin{pitfall}[Reconstructions --- not copies]
+    These are rebuilt from components, not bit-for-bit copies of the original
+    programs: e.g.\ ISODATA's splitting by standard deviation and its iteration
+    schedules are not included.
+  \end{pitfall}
+\end{frame}
+
+% =====================================================================
+\section{Normalizing data}
+% =====================================================================
+
+\begin{frame}{Why normalize?}
+  \begin{columns}[T]
+    \column{0.45\textwidth}
+    \small
+    Distances add up differences over features, so a feature with a large
+    range \alert{dominates} the clustering.
+    \begin{itemize}\footnotesize
+      \item Estimated on the training data, reused unchanged for new objects.
+      \item Only numerical features; categorical ones never.
+      \item Representatives live in the normalized space.
+    \end{itemize}
+    \begin{pitfall}
+      Normalization also decides which features matter: after z-scores every
+      feature weighs the same --- pure noise included. Meaningful, comparable
+      units (coordinates, pixels): leave the data as it is.
+    \end{pitfall}
+    \column{0.53\textwidth}
+    \vspace{2mm}
+    \includegraphics[width=\linewidth]{clustering/normalization.png}
+    \figcaption{Two groups that differ only in $x_1$, plus a noise feature $x_2$
+    with a 40 times larger spread. Without normalization the clustering follows
+    the noise (adjusted Rand index 0); with z-scores it recovers the groups (0.86).}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Normalization components}
+  \scriptsize\renewcommand{\arraystretch}{1.1}
+  \begin{tabularx}{\textwidth}{@{}l l L@{}}
+    \toprule
+    Component & Transformation of a feature $x$ & Notes \\
+    \midrule
+    z & $(x - \bar x)/s$ & standard choice; unit variance for every feature \\
+    min-max & $(x - \min)/(\max - \min)$ & values in $[0,1]$; one extreme value compresses the rest \\
+    mean & $(x - \bar x)/(\max - \min)$ & centred, range-scaled \\
+    $L_1, L_2, L_\infty$ & $x / \lVert x_{\cdot j}\rVert$ over the feature's column & per \emph{feature}: rows do not become unit-length \\
+    decimal scaling & $x / 10^{\lceil \log_{10} \max |x| \rceil}$ & keeps the shape; scales differ by powers of ten \\
+    sigmoid & $\tanh(z/2) \in (-1,1)$ & squashes outliers \\
+    softmax & $1/(1+e^{-z}) \in (0,1)$ & squashes outliers; strictly positive \\
+    non-monotonic & $\exp(-(x-\max)^2/s^2)$ & not monotone: high values near 1, low ones near 0 \\
+    comprehensive & $1 - \exp(-|x - \min|/(\max - \min))$ & values in $[0,1)$ \\
+    robust & $(x - \text{median})/(Q_3 - Q_1)$ & not moved by outliers \src{(Rousseeuw \& Croux 1993)} \\
+    Yeo--Johnson & $\psi_\lambda(x)$, then z-scores & makes skewed features symmetric \src{(Yeo \& Johnson 2000)} \\
+    \bottomrule
+  \end{tabularx}
+  \par\vspace{3mm}
+  \small $z$ denotes the z-score of $x$. Softmax output is strictly positive: useful
+  before geometric or harmonic means and divergences that need positive data.
+\end{frame}
+
+\begin{frame}{Robust scaling and the Yeo--Johnson transform}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \textbf{Yeo--Johnson} \src{(Yeo \& Johnson 2000)}
+    \begin{formula}\footnotesize
+      \[ \psi_\lambda(x) = \begin{cases}
+        ((x + 1)^\lambda - 1)/\lambda & x \ge 0,\ \lambda \ne 0 \\
+        \log(x + 1) & x \ge 0,\ \lambda = 0 \\
+        -((1 - x)^{2 - \lambda} - 1)/(2 - \lambda) & x < 0,\ \lambda \ne 2 \\
+        -\log(1 - x) & x < 0,\ \lambda = 2
+      \end{cases} \]
+    \end{formula}
+    \small $\lambda$ per feature by maximising the Gaussian likelihood of the
+    transformed training data; then z-scores. Unlike Box--Cox it accepts negative values.
+    \column{0.45\textwidth}
+    \begin{intuition}
+      Incomes, counts and durations have long right tails. A few large values
+      then dominate every distance; a power transform pulls the tail in so that
+      the bulk of the data decides the clusters.
+    \end{intuition}
+    \begin{usewhen}[Robust scaling]
+      Data with outliers: median and interquartile range are not moved by them.
+      But the outliers keep their large values, so combine it with a robust
+      assignment or update.
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Measuring distance}
+% =====================================================================
+
+\begin{frame}{Geometric distances}
+  \begin{columns}[T]
+    \column{0.47\textwidth}
+    \begin{formula}
+      \vspace{-4pt}\small
+      \begin{align*}
+        \text{Euclidean}\quad & \textstyle\sqrt{\sum_j (u_j - v_j)^2} \\
+        \text{squared Eucl.}\quad & \textstyle\sum_j (u_j - v_j)^2 \\
+        \text{Manhattan}\quad & \textstyle\sum_j |u_j - v_j| \\
+        \text{Chebyshev}\quad & \max_j |u_j - v_j| \\
+        \text{Minkowski}\quad & \textstyle\big(\sum_j |u_j - v_j|^p\big)^{1/p} \\
+        \text{Mahalanobis}\quad & \sqrt{(u - v)^\top S^{-1} (u - v)}
+      \end{align*}
+    \end{formula}
+    \footnotesize
+    $S$: covariance of the (normalized) training data, pseudo-inverse.
+    Minkowski lies between Manhattan ($p=1$) and Chebyshev ($p\to\infty$).
+    \column{0.51\textwidth}
+    \footnotesize
+    \begin{itemize}
+      \item \textbf{Euclidean}: round clusters; the default.
+      \item \textbf{Squared Euclidean}: same assignments, but the reported
+            objective is exactly the k-means objective.
+      \item \textbf{Manhattan}: less sensitive to one large difference; pairs
+            with the median.
+      \item \textbf{Chebyshev}: worst-case tolerance in every feature.
+      \item \textbf{Mahalanobis}: correlated features, elongated clusters of a
+            common shape.
+    \end{itemize}
+    \begin{intuition}
+      The distance fixes the shape of a cluster's ``territory'': balls for
+      Euclidean, diamonds for Manhattan, squares for Chebyshev, tilted ellipses
+      for Mahalanobis.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The territory of a representative}
+  \centering
+  \includegraphics[width=0.95\linewidth]{clustering/distances.png}
+  \figcaption{Regions of three fixed representatives under five distances.}
+  \vspace{2mm}
+  \begin{itemize}\small
+    \item Euclidean regions are bounded by perpendicular bisectors.
+    \item Manhattan and Chebyshev bend the boundaries along the axes.
+    \item Cosine looks only at the direction from the origin: its regions are wedges.
+    \item Mahalanobis, fitted on the correlated grey data, stretches the regions along the correlation.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Profile and composition distances}
+  \footnotesize\renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\textwidth}{@{}l l L@{}}
+    \toprule
+    Distance & Definition & Use it for \\
+    \midrule
+    cosine & $1 - u^\top v / (\lVert u\rVert\, \lVert v\rVert)$ & direction only (texts, profiles); with the spherical update \\
+    correlation & $1 - \operatorname{corr}(u, v)$ across features & shape of profiles regardless of level and scale (gene expression) \\
+    Canberra & $\sum_j |u_j - v_j| \,/\, (|u_j| + |v_j|)$ & relative differences; very sensitive near zero \\
+    Sørensen & $\sum_j |u_j - v_j| \,/\, \sum_j |u_j + v_j|$ & Bray--Curtis; non-negative abundance data \\
+    Jensen--Shannon & JS distance of rows read as distributions & histograms, compositions; non-negative data \\
+    \bottomrule
+  \end{tabularx}
+  \par\vspace{4mm}
+  \begin{pitfall}
+    Correlation and cosine ignore the level (and cosine the length) of a profile:
+    two objects with very different magnitudes can be at distance 0. That is the
+    point for gene expression or word counts, and a mistake for physical measurements.
+  \end{pitfall}
+\end{frame}
+
+\begin{frame}{Bregman divergences}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small For a strictly convex $\phi$, the Bregman divergence from object $x$ to representative $c$ is
+    \begin{formula}
+      \[ d_\phi(x, c) = \phi(x) - \phi(c) - \langle \nabla\phi(c),\, x - c\rangle \]
+    \end{formula}
+    \footnotesize\renewcommand{\arraystretch}{1.3}
+    \begin{tabular}{@{}ll@{}}
+      $\phi(x) = \lVert x\rVert^2$ & squared Euclidean \\
+      $\phi(x) = \sum_j x_j \log x_j$ & I-divergence $\sum_j x_j \log\frac{x_j}{c_j} - x_j + c_j$ \\
+      $\phi(x) = -\sum_j \log x_j$ & Itakura--Saito $\sum_j \frac{x_j}{c_j} - \log\frac{x_j}{c_j} - 1$
+    \end{tabular}
+    \par\vspace{1mm}
+    I-divergence: counts, intensities, histograms. Itakura--Saito: power spectra,
+    relative errors. \src{Banerjee, Merugu, Dhillon \& Ghosh (2005)}
+    \column{0.45\textwidth}
+    \begin{idea}[The mean is always optimal]
+      For every Bregman divergence and cluster mean $\bar x$,
+      \[ \sum_{i} d_\phi(x_i, c) = \sum_{i} d_\phi(x_i, \bar x) + n\, d_\phi(\bar x, c), \]
+      so $c = \bar x$ minimises the summed divergence: the mean update keeps
+      k-means' guarantee that each step lowers the objective.
+    \end{idea}
+    \begin{pitfall}
+      Not symmetric, not metrics: computed from object to representative.
+      I-divergence needs $x \ge 0$, Itakura--Saito $x > 0$ (softmax maps any data into $(0,1)$).
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Ivanović distances: correlated indicators}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \textbf{I-distance} \src{(Ivanović 1973, 1977)}
+    \begin{formula}
+      \[ D_I(u,v) = \sum_{i=1}^{p} \frac{|u_i - v_i|}{\sigma_i}\prod_{j<i} \big(1 - r_{ji\cdot 12\ldots j-1}\big) \]
+    \end{formula}
+    \textbf{I2-distance} \src{(Jeremić, Bulajić, Martić \& Radojičić 2011)}
+    \begin{formula}
+      \[ D_{I2}(u,v) = \sum_{i=1}^{p} \frac{(u_i - v_i)^2}{\sigma_i^2}\prod_{j<i} \big(1 - r^2_{ji\cdot 12\ldots j-1}\big) \]
+    \end{formula}
+    \footnotesize $r_{ji\cdot 12\ldots j-1}$: partial correlation of features $j$ and $i$
+    given features $1,\dots,j-1$. $\sigma_i$ and $r$ are estimated on the training
+    data and then fixed.
+    \column{0.42\textwidth}
+    \begin{intuition}
+      Built to rank countries on many correlated development indicators without
+      counting the same information twice: a feature that earlier ones already
+      explain adds little; the first feature counts fully.
+    \end{intuition}
+    \begin{pitfall}
+      With a negative partial correlation $1 - r > 1$: the I-distance
+      \emph{inflates} the feature. The I2-distance squares $r$, so any
+      correlation reduces the weight.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Ivanović distances: weights and feature order}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small
+    \textbf{Fixed weights.} Once $\sigma_i$ and $r$ are estimated,
+    \begin{itemize}\small
+      \item the I-distance is a \alert{weighted city-block} distance
+            $\Rightarrow$ pair it with the median update;
+      \item the I2-distance is a \alert{weighted squared Euclidean} distance
+            $\Rightarrow$ pair it with the mean update.
+    \end{itemize}
+    Both are invariant to rescaling single features, so linear normalizations do
+    not change them. Constant features get weight 0; under I2 so does a feature
+    that is an exact linear combination of earlier ones.
+    \column{0.47\textwidth}
+    \small
+    \textbf{Order of the features} (Jeremić and co-authors):
+    \begin{enumerate}\footnotesize
+      \item distance of every object to a referent object (the minimum of every feature);
+      \item correlate each feature with these distances;
+      \item reorder by decreasing absolute correlation; recompute.
+    \end{enumerate}
+    \footnotesize pywhibo starts from the order-free standardized distance and repeats
+    until the order is stable (stopping at the first repeated order if it
+    alternates), so the result does not depend on the column order. A domain
+    order can be given instead.
+  \end{columns}
+  \vspace{2mm}
+  \begin{pitfall}
+    The correlation order is unsupervised: it finds the features that drive the
+    distance, not those that predict a target.
+  \end{pitfall}
+\end{frame}
+
+\begin{frame}{Categorical and mixed data}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \small Categorical features are compared by matching; $\gamma$ weighs them
+    against the numerical part.
+    \begin{description}[k-prototypes]\footnotesize
+      \item[k-prototypes] \src{(Huang 1998)}
+        \[ d(x, c) = d_\text{num}(x, c) + \gamma \cdot \#\{\text{mismatches}\} \]
+        default $\gamma$ = half the mean standard deviation of the numerical
+        features; exactly Huang's algorithm with squared Euclidean $d_\text{num}$.
+      \item[matching] $\gamma = 1$; on purely categorical data this is k-modes.
+      \item[Gower] \src{(Gower 1971)} mean over \emph{all} features of the
+        range-scaled absolute difference or the mismatch.
+    \end{description}
+    \column{0.42\textwidth}
+    \begin{intuition}
+      A categorical representative is the \textbf{mode} of the cluster; with the
+      medoid update it is a real member.
+    \end{intuition}
+    \begin{pitfall}
+      Large $\gamma$ lets the categorical features dominate. Gower needs no
+      weight (each feature contributes at most 1) but scales by the training
+      range: sensitive to outliers. Do not one-hot encode categories.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Initializing representatives}
+% =====================================================================
+
+\begin{frame}{Why initialization matters}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small
+    Refinement only finds a \alert{local optimum} near its start. The
+    initialization places the first $k$ representatives --- and, in the divisive
+    phase, the two children of every split.
+    \vspace{2mm}
+
+    \textbf{Random} \quad uniform points in the bounding box of the data.\\
+    \gain cheap \quad \loss points in empty regions become empty clusters.
+    \vspace{2mm}
+
+    \textbf{Forgy} \src{(Forgy 1965)} \quad $k$ distinct random objects.\\
+    \gain every start lies in the data \quad \loss large clusters tend to get
+    several representatives, small clusters none.
+    \column{0.46\textwidth}
+    \begin{idea}[Several runs]
+      Random starts are repeated $n_\text{init}$ times and the best run is kept
+      --- by the evaluation measure if one is set, otherwise by the smallest
+      inertia. Deterministic starts are run once.
+    \end{idea}
+    \begin{intuition}
+      A good start spreads the representatives so that every real cluster gets
+      one, and no cluster gets two.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{k-means++ and greedy k-means++}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \textbf{k-means++} \src{(Arthur \& Vassilvitskii 2007)}\\[2pt]
+    \small First representative: a random object. Each next one: an object drawn with
+    \begin{formula}
+      \[ P(x) = \frac{D(x)^2}{\sum_{x'} D(x')^2}, \]
+    \end{formula}
+    $D(x)$ the distance to the nearest representative chosen so far.
+    Provable approximation guarantee for k-means; the default.
+    \vspace{2mm}
+
+    \textbf{Greedy k-means++} \src{(Celebi et al.\ 2013)}\\[2pt]
+    \footnotesize Draw $2 + \lfloor \ln k\rfloor$ candidates per step; keep the one
+    that lowers $\sum_i D(x_i)^2$ most. Fewer double representatives, a few times the cost.
+    \column{0.45\textwidth}
+    \textbf{Mini example}\quad objects $1, 2, 3, 10, 11, 30$; first pick $x = 2$:
+    \vspace{1mm}
+
+    \footnotesize
+    \begin{tabular}{@{}lcccccc@{}}
+      \toprule
+      $x$ & 1 & 2 & 3 & 10 & 11 & 30 \\
+      $D^2$ & 1 & 0 & 1 & 64 & 81 & 784 \\
+      $P$ & .001 & 0 & .001 & .069 & .087 & \textbf{.842} \\
+      \bottomrule
+    \end{tabular}
+    \vspace{1mm}
+    \begin{pitfall}
+      The squared distance favours far objects: here the outlier 30 is drawn
+      with probability $784/931 = 0.84$. Run several times, or deal with
+      outliers first.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Deterministic, spread-out starts}
+  \footnotesize
+  \begin{description}[Var-Part]\footnotesize
+    \item[KKZ] \src{(Katsavounidis, Kuo \& Zhang 1994)} the object with the largest norm, then
+      repeatedly the object farthest from all chosen ones.\\
+      \gain deterministic, well spread \quad \loss picks outliers first; depends on the origin
+      (in the mini example: 30, then 1).
+    \item[quantile] representative $i$ = vector of per-feature quantiles at $(2i-1)/2k$.\\
+      \gain very cheap \quad \loss all representatives on a monotone ``diagonal'' through the data.
+    \item[CCIA] \src{(simplified; Khan \& Ahmad 2004)} per feature $\bar x + s\,\Phi^{-1}((2i-1)/2k)$:
+      normal instead of empirical quantiles. Same diagonal limitation; \emph{the full CCIA
+      procedure of the paper is not implemented}.
+    \item[PCA] \src{(PDDP; Boley 1998)} points $\bar x \pm \sqrt{\lambda_j}\, v_j$ along the leading
+      principal axes. For $k=2$: the principal direction split of PDDP.
+    \item[Var-Part] \src{(Su \& Dy 2007)} split the cluster with the largest SSE by a hyperplane
+      perpendicular to its highest-variance feature, through its mean; repeat until $k$ parts.\\
+      \gain $O(nkd)$, deterministic \quad \loss axis cuts only: normalize first.
+  \end{description}
+\end{frame}
+
+\begin{frame}{Bisection starts: X-means and G-means}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small
+    Repeated bisection: the cluster with the largest SSE is split by two points
+    placed symmetrically around its mean $\bar x$.
+    \begin{formula}
+      \vspace{-4pt}
+      \begin{align*}
+        \text{X-means}\quad & \bar x \pm r\, w, \quad r = \sqrt{\overline{\lVert x - \bar x\rVert^2}} \\
+        \text{G-means}\quad & \bar x \pm \sqrt{2\lambda_1/\pi}\; v_1
+      \end{align*}
+    \end{formula}
+    \footnotesize $w$: random unit direction; $r$: root-mean-square radius;
+    $\lambda_1, v_1$: first principal variance and axis of the cluster.
+    \src{Pelleg \& Moore (2000); Hamerly \& Elkan (2003)}
+    \column{0.46\textwidth}
+    \centering
+    \begin{tikzpicture}[scale=0.9]
+      \draw[wbGrey, ->] (-2.3,0) -- (2.4,0) node[right, font=\tiny] {$v_1$};
+      \draw[domain=-2.2:2.2, smooth, thick, wbBlue, samples=50] plot (\x, {1.6*exp(-\x*\x/1.0)});
+      \fill[wbBlue!15, domain=-2.2:0, smooth, samples=30] plot (\x, {1.6*exp(-\x*\x/1.0)}) -- (0,0) -- (-2.2,0) -- cycle;
+      \fill[wbOrange!15, domain=0:2.2, smooth, samples=30] plot (\x, {1.6*exp(-\x*\x/1.0)}) -- (2.2,0) -- (0,0) -- cycle;
+      \draw[wbDark, dashed] (0,0) -- (0,1.75) node[above, font=\tiny] {$\bar x$};
+      \node[draw=wbDark, thick, cross out, minimum size=2mm, inner sep=0pt] at (-0.564,0) {};
+      \node[draw=wbDark, thick, cross out, minimum size=2mm, inner sep=0pt] at (0.564,0) {};
+      \node[font=\tiny, below] at (0.564,-0.1) {$+\sqrt{2\lambda/\pi}$};
+      \node[font=\tiny, below] at (-0.75,-0.1) {$-\sqrt{2\lambda/\pi}$};
+    \end{tikzpicture}
+    \figcaption{$\sqrt{2\lambda/\pi}$ is the mean of each half of a Gaussian with variance $\lambda$.}
+  \end{columns}
+  \vspace{2mm}
+  \begin{intuition}
+    If the cluster really is one Gaussian, the G-means children land exactly
+    where the two halves of that Gaussian have their centres. X-means is random
+    and is run several times; G-means is deterministic.
+  \end{intuition}
+\end{frame}
+
+\begin{frame}{Hierarchical and greedy starts}
+  \small
+  \begin{description}[anomalous pattern]
+    \item[AGNES, Ward] \src{(Kaufman \& Rousseeuw 1990; Ward 1963)} centroids of an
+      average-linkage or Ward agglomerative clustering. Ward starts close to a
+      k-means optimum and often needs only a few refinement steps.
+    \item[DIANA] \src{(Kaufman \& Rousseeuw 1990)} centroids of divisive DIANA: the cluster
+      with the largest diameter sheds a ``splinter group'' of objects closer to it than to the rest.
+    \item[Kaufman] \src{(BUILD of PAM; Kaufman \& Rousseeuw 1990)} first the most central
+      object, then the object $i$ with the largest gain
+      \[ \textstyle\sum_j \max\big(D_j - d(x_j, x_i),\, 0\big), \]
+      $D_j$ the distance of $j$ to its nearest chosen representative. Any distance.
+    \item[anomalous pattern] \src{(iK-means; Chiang \& Mirkin 2010)} next slide.
+  \end{description}
+  \begin{pitfall}
+    $O(n^2)$ memory: these work on at most 2000 objects (a random sample above).
+    AGNES and Ward use the Euclidean distance; DIANA and Kaufman the configured one.
+  \end{pitfall}
+\end{frame}
+
+\begin{frame}{Anomalous pattern initialization (iK-means)}
+  \begin{columns}[T]
+    \column{0.53\textwidth}
+    \small Reference point: the grand mean $\bar x$.
+    \begin{enumerate}\small
+      \item The object farthest from $\bar x$ seeds a tentative centre $c$.
+      \item Objects closer to $c$ than to $\bar x$ form the ``anomalous'' cluster;
+            its mean becomes the new $c$; repeat until the cluster is stable.
+      \item Remove that cluster; repeat on the remaining objects until none is left.
+    \end{enumerate}
+    The procedure finds its own number of patterns; iK-means keeps those with
+    more than one object. With a fixed $k$, the representatives are the means
+    of the $k$ \alert{largest} patterns.
+    \src{Chiang \& Mirkin (2010)}
+    \column{0.44\textwidth}
+    \begin{intuition}
+      Far, anomalous groups are found first, so small, far-away clusters get a
+      representative; isolated outliers become patterns of size one and are not used.
+    \end{intuition}
+    \begin{usewhen}
+      Cluster sizes and spreads differ a lot; you want a deterministic start and
+      an estimate of the number of clusters.
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Initializations compared}
+  \begin{columns}[c]
+    \column{0.52\textwidth}
+    \centering
+    \includegraphics[height=0.86\textheight, width=\linewidth, keepaspectratio]{clustering/initializations.png}
+    \column{0.46\textwidth}
+    \small One run of each initialization on eight clusters of unequal size
+    (crosses: initial representatives; circles: after refinement).
+    \begin{itemize}\small
+      \item KKZ and Ward reach the best solution (inertia 728).
+      \item All others --- including this single k-means++ run --- end in local
+            optima: two representatives share one cluster while another covers two.
+      \item Several runs repair much of this for the random initializations.
+    \end{itemize}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Choosing an initialization}
+  \scriptsize\renewcommand{\arraystretch}{1.0}
+  \begin{tabularx}{\textwidth}{@{}l l p{3.6cm} L@{}}
+    \toprule
+    Initialization & Deterministic & Cost & Distance used / remark \\
+    \midrule
+    random, Forgy & no & cheap & empty clusters (random), unequal coverage (Forgy) \\
+    k-means++, greedy k-means++ & no & $O(nk)$; greedy a few times more & configured; outliers attract seeds \\
+    KKZ & yes & $O(nk)$ & configured; outliers first, depends on the origin \\
+    quantile, CCIA & yes & very cheap & ``diagonal'' starts only \\
+    PCA, G-means, Var-Part & yes & cheap (Var-Part $O(nkd)$) & good splitters for the divisive phase \\
+    X-means & no & cheap & random direction; several runs \\
+    AGNES, Ward & yes & $O(n^2)$ memory & Euclidean; $\le 2000$ objects \\
+    DIANA, Kaufman & yes & $O(n^2)$ memory & configured; $\le 2000$ objects \\
+    anomalous pattern & yes & iterative & far, small groups get a seed; outliers are not used \\
+    \bottomrule
+  \end{tabularx}
+  \par\vspace{2mm}
+  \begin{usewhen}[Rules of thumb]
+    k-means++ (several runs) by default; greedy k-means++ when one run must be good;
+    Ward, DIANA, Kaufman for a strong deterministic start on a few thousand objects;
+    PCA, G-means, Var-Part for cheap starts and division; anomalous pattern for very
+    unequal clusters; KKZ only on normalized data without outliers.
+  \end{usewhen}
+\end{frame}
+
+% =====================================================================
+\section{Assigning objects}
+% =====================================================================
+
+\begin{frame}{Hard and fuzzy assignment}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \textbf{Hard} (k-means): every object goes to its nearest representative,
+    $l(i) = \argmin_j d_{ij}$.
+    \vspace{2mm}
+
+    \textbf{Fuzzy c-means} \src{(Bezdek 1981)}
+    \begin{formula}
+      \[ u_{ij} = \Big[\sum_{l} \Big(\frac{d_{ij}}{d_{il}}\Big)^{2/(m-1)}\Big]^{-1},
+         \quad c_j = \frac{\sum_i u_{ij}^m x_i}{\sum_i u_{ij}^m} \]
+    \end{formula}
+    \small fuzzifier $m > 1$ (default 2). Memberships of an object sum to 1.
+    \column{0.46\textwidth}
+    \begin{intuition}
+      Objects between clusters pull on several representatives: smoother, more
+      stable centres and a measure of ambiguity for every object.
+    \end{intuition}
+    \small
+    \begin{itemize}
+      \item $m \to 1$: approaches k-means.
+      \item large $m$: all representatives drift to the overall mean.
+      \item Memberships depend on distance \alert{ratios}: a far outlier still
+            gets a sizeable share of every cluster.
+    \end{itemize}
+    \footnotesize Requires the mean or spherical update; labels give the nearest representative.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Maximum-entropy (deterministic annealing) assignment}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small Soft memberships that maximise the entropy of the assignment at a given
+    expected distortion \src{(Rose, Gurewitz \& Fox 1990)}:
+    \begin{formula}
+      \[ u_{ij} = \frac{\exp(-d_{ij}^2/T)}{\sum_l \exp(-d_{il}^2/T)}, \qquad
+         c_j = \frac{\sum_i u_{ij} x_i}{\sum_i u_{ij}} \]
+    \end{formula}
+    \begin{itemize}\small
+      \item $T \to 0$: k-means. Large $T$: representatives pull together (above a
+            critical temperature they all coincide).
+      \item Default $T$: mean squared distance to the nearest representative divided
+            by $p$ --- roughly the within-cluster variance per feature.
+    \end{itemize}
+    \column{0.45\textwidth}
+    \begin{idea}[Fuzzy vs.\ entropy]
+      Fuzzy memberships depend on distance \emph{ratios}; entropy memberships on
+      \emph{differences} of squared distances. They fall off exponentially, so far
+      objects have practically no influence.
+    \end{idea}
+    \begin{pitfall}
+      Only a fixed temperature: the annealing schedule of Rose (1998), which lowers
+      $T$ step by step to escape poor local optima, is not implemented.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example: soft memberships}
+  \small
+  Representatives $c_1 = 2$, $c_2 = 17$ (1-D). Two objects: $x = 10$ (between) and $x = 30$ (outlier).
+  \vspace{2mm}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \footnotesize
+    \begin{tabular}{@{}lcc@{}}
+      \toprule
+       & $x = 10$ & $x = 30$ \\
+       & $d = (8, 7)$ & $d = (28, 13)$ \\
+      \midrule
+      fuzzy, $m = 1.5$ & 0.370\,/\,0.630 & 0.044\,/\,0.956 \\
+      fuzzy, $m = 2$   & 0.434\,/\,0.566 & 0.177\,/\,0.823 \\
+      fuzzy, $m = 3$   & 0.467\,/\,0.533 & 0.317\,/\,0.683 \\
+      entropy, $T = 10$  & 0.182\,/\,0.818 & $2\cdot10^{-27}$\,/\,1.000 \\
+      entropy, $T = 42.7$ & 0.413\,/\,0.587 & $5\cdot10^{-7}$\,/\,1.000 \\
+      \bottomrule
+    \end{tabular}
+    \vspace{1mm}
+
+    $u_{i1}\,/\,u_{i2}$. E.g.\ fuzzy $m=2$, $x = 10$:
+    $u_{1} = 1/(1 + (8/7)^2) = 0.434$.\\
+    Entropy: $u_1 = 1/(1 + e^{(64-49)/T})$; $T = 42.7$ is the default
+    (mean of the squared distances $1,0,1,49,36,169$ of the
+    objects $1,2,3,10,11,30$ to the nearer centre).
+    \column{0.42\textwidth}
+    \begin{intuition}
+      Fuzzy c-means gives the outlier $30$ a membership of $0.18$ in the
+      \emph{far} cluster (and more as $m$ grows), so the outlier pulls on both
+      centres. Entropy memberships of the outlier are hard: the squared-distance
+      difference $784 - 169$ is huge compared with $T$.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Robust and constrained assignments}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \textbf{Trimmed} \src{(Cuesta-Albertos, Gordaliza \& Matran 1997)}\\[2pt]
+    \small As hard, but the $\lfloor \alpha n\rfloor$ objects farthest from their
+    representative get label $-1$ and do not influence the representatives. New
+    objects beyond the largest assigned distance are also $-1$.
+    \begin{itemize}\small
+      \item[\gain] robust; flags the outliers for you
+      \item[\loss] $\alpha$ must match the outlier share: too small leaves outliers
+            in, too large trims the edges of real clusters
+    \end{itemize}
+    \column{0.48\textwidth}
+    \textbf{Balanced} \src{(Malinen \& Franti 2014)}\\[2pt]
+    \small Minimum-total-distance assignment with at most $\lceil n/k\rceil$ objects
+    per cluster: an exact linear assignment problem up to 2000 objects, greedy
+    (closest pairs first) above.
+    \begin{itemize}\small
+      \item[\gain] equal group sizes (work loads, balanced panels)
+      \item[\loss] cuts natural clusters of unequal size; the exact solver is cubic
+    \end{itemize}
+  \end{columns}
+  \vspace{3mm}
+  \begin{intuition}
+    Hard, fuzzy and entropy assignments always label every object. Trimmed and
+    noise-cluster assignments may refuse an object; balanced assignment may give it
+    to a farther representative to respect the sizes.
+  \end{intuition}
+\end{frame}
+
+\begin{frame}{Four assignments on data with outliers}
+  \centering
+  \includegraphics[width=\linewidth]{clustering/assignments.png}
+  \figcaption{Four clusters of unequal size plus 20 uniform outliers.}
+  \vspace{2mm}
+  \begin{itemize}\small
+    \item \textbf{fuzzy}: faded points have no dominant membership --- mostly between clusters and far away.
+    \item \textbf{trimmed}: the 5\% farthest objects (crosses) are left out, and mostly they are the outliers.
+    \item \textbf{balanced}: all clusters have 105 objects, so the large cluster is cut into pieces.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Noise clustering}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small A virtual \alert{noise prototype} lies at the same distance $\delta$ from
+    every object \src{(Dave 1991)}:
+    \begin{formula}
+      \[ l(i) = \begin{cases} \argmin_j d_{ij} & \min_j d_{ij} \le \delta \\ -1 \text{ (noise)} & \text{otherwise} \end{cases} \]
+    \end{formula}
+    Noise objects do not move any representative; new objects farther than
+    $\delta$ from every representative are noise too.
+    \column{0.46\textwidth}
+    \footnotesize
+    \textbf{Choosing $\delta$.} Default: a factor (3) times the mean distance of the
+    non-noise objects to their nearest representative, by a short fixed-point
+    iteration --- similar to the outlier rule of KMOR \src{(Gan \& Ng 2017)}.\\[3pt]
+    Dave scales $\delta^2$ by the mean squared distance to \emph{all}
+    representatives; that depends on how far apart the clusters are, so the
+    nearest-representative scale is used here.
+  \end{columns}
+  \vspace{2mm}
+  \begin{pitfall}
+    A seed placed on an outlier makes it a cluster of its own: use several runs.
+    The inertia ignores noise, so the best run is the one that sets the outliers aside.
+  \end{pitfall}
+\end{frame}
+
+\begin{frame}{Trimming vs.\ a noise cluster}
+  \centering
+  \includegraphics[width=0.8\linewidth]{clustering/noise_cluster.png}
+  \figcaption{Three clusters and 12 far outliers (Forgy initialization, 10 runs).
+  Trimmed removes a fixed 5\% (15 objects), including three edge points of real
+  clusters; the noise cluster flags the objects farther than $\delta$ (dashed
+  circles) from every representative: exactly the 12 outliers.}
+  \vspace{1mm}
+  \begin{intuition}
+    Trimming removes a fixed \emph{number} of objects; the noise cluster removes
+    every object beyond a \emph{distance}, however many there are --- often none.
+  \end{intuition}
+\end{frame}
+
+% =====================================================================
+\section{Updating representatives}
+% =====================================================================
+
+\begin{frame}{Update components}
+  \scriptsize\renewcommand{\arraystretch}{0.92}
+  \begin{tabularx}{\textwidth}{@{}>{\RaggedRight}p{4.4cm} >{\RaggedRight}p{4.1cm} L@{}}
+    \toprule
+    Update & Representative & Gain / pitfall \\
+    \midrule
+    mean \src{(Lloyd 1982)} & arithmetic mean & optimal for sq.\ Euclidean, Bregman; pulled by outliers \\
+    median & coordinate-wise median & optimal for Manhattan; robust \\
+    medoid \src{(Kaufman \& Rousseeuw 1990)} & member with least total distance to the others & any distance, categorical data; $O(m^2)$ per cluster \\
+    geometric median \src{(Vardi \& Zhang 2000)} & minimiser of $\sum_i \lVert x_i - c\rVert$ & optimal for Euclidean; robust, rotation-invariant \\
+    $L_p$ centre \src{(de Amorim \& Mirkin 2012)} & per feature $\argmin_c \sum_i |x_i - c|^p$ & optimal for Minkowski with the same $p$ \\
+    trimmed mean & mean without 10\% lowest and highest & robust compromise of mean and median \\
+    trimean & $(Q_1 + 2Q_2 + Q_3)/4$ & robust \\
+    midhinge & $(Q_1 + Q_3)/2$ & robust \\
+    midrange & $(\min + \max)/2$ & extremely sensitive to outliers \\
+    quadratic mean & $\sqrt{\overline{x^2}}$ & ignores signs; non-negative data \\
+    geometric / harmonic mean & geometric / harmonic mean & strictly positive data only (after softmax) \\
+    spherical \src{(Dhillon \& Modha 2001)} & mean projected on the unit sphere & with cosine: spherical k-means \\
+    online \src{(MacQueen 1967)} & $c_j \leftarrow c_j + (x - c_j)/n_j$ per object & reacts immediately \\
+    mini-batch \src{(Sculley 2010)} & $c_j \leftarrow (1-\eta)c_j + \eta\,\bar x_{\text{batch},j}$ & cheap steps on large data \\
+    \bottomrule
+  \end{tabularx}
+\end{frame}
+
+\begin{frame}{Robustness of the representative}
+  \centering
+  \includegraphics[width=0.8\linewidth]{clustering/updates.png}
+  \figcaption{The representative of one cluster with 6 outliers (of 66 objects); right: zoom on the bulk.}
+  \vspace{2mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \small The mean is pulled towards the outliers; the midrange lies
+    \emph{between} the groups, where no object is.
+    \column{0.48\textwidth}
+    \small Median, medoid, trimmed mean, trimean and geometric median stay in the
+    bulk of the cluster.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Medoid, geometric median and the $L_p$ centre}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \textbf{Medoid}
+    \begin{formula}
+      \[ c_j = \argmin_{x_m,\ m \in C_j} \sum_{i \in C_j} d(x_i, x_m) \]
+    \end{formula}
+    \small Needs only distances between members: works with any distance and with
+    categorical data. Alternating assign/medoid steps, not PAM's swap search.
+    \vspace{2mm}
+
+    \textbf{Geometric median} (Weiszfeld iterations)
+    \begin{formula}
+      \[ c \leftarrow \frac{\sum_i x_i / \lVert x_i - c\rVert}{\sum_i 1/\lVert x_i - c\rVert} \]
+    \end{formula}
+    \src{Vardi \& Zhang (2000)}
+    \column{0.47\textwidth}
+    \textbf{$L_p$ centre} \src{(de Amorim \& Mirkin 2012)}\\[2pt]
+    \small For Minkowski $p \ne 1, 2$ no other update minimises
+    $\sum_i \lVert x_i - c\rVert_p^p$. The objective separates over features:
+    \begin{itemize}\small
+      \item $p \ge 1$: convex in each coordinate; a bounded Brent search between the
+            smallest and largest member value (mean for $p = 2$, median for $p = 1$);
+      \item $p < 1$: concave between member values, so the best member value is taken.
+    \end{itemize}
+    \begin{intuition}
+      Smaller $p$ = more robust centre: $p$ moves continuously from the median
+      ($p=1$) to the mean ($p=2$) and beyond.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Sequential updates: online and mini-batch}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \textbf{Online} \src{(MacQueen 1967)}
+    \begin{formula}
+      \[ c_j \leftarrow c_j + \frac{x - c_j}{n_j} \]
+    \end{formula}
+    \small after every object, objects in random order. The representative is
+    always the running mean of what it has received.\\
+    \gain reacts immediately; can escape some poor starts\\
+    \loss slow in pure Python (a compiled engine helps)
+    \column{0.47\textwidth}
+    \textbf{Mini-batch} \src{(Sculley 2010)}
+    \begin{formula}
+      \[ c_j \leftarrow (1-\eta)\,c_j + \eta\,\bar x_{\text{batch},j} \]
+    \end{formula}
+    \small random batches; per-representative rate $\eta$ decaying as $1/n_j$.\\
+    \gain cheap steps on large data\\
+    \loss representatives creep towards their optimum; usually all iterations
+    are run and the objective is worse than batch k-means unless enough epochs are allowed.
+  \end{columns}
+  \vspace{3mm}
+  \begin{pitfall}[Interaction]
+    Sequential updates work only with hard assignment and numerical features.
+  \end{pitfall}
+\end{frame}
+
+\begin{frame}{Handling empty clusters}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \small A representative can lose all its objects during batch refinement ---
+    most often after a random initialization.
+    \begin{description}[farthest]\small
+      \item[keep] stays where it is and may win objects back; still empty at the
+        end $\Rightarrow$ dropped, so fewer than $k$ clusters may be returned.
+      \item[farthest] \src{(Hartigan 1975)} jumps to the object farthest from its
+        own representative. Keeps $k$ and often lowers the objective --- at the risk
+        of a cluster around an outlier.
+      \item[drop] \src{(ISODATA)} removed immediately; the number of clusters shrinks.
+    \end{description}
+    \column{0.42\textwidth}
+    \centering
+    \begin{tikzpicture}[scale=1.15]
+      \foreach \x/\y in {0.2/0.4,0.6/0.1,0.4/0.8,0.9/0.5,2.6/0.3,3.0/0.7,2.8/0.0,3.3/0.4}
+        \fill[wbBlue] (\x,\y) circle (2pt);
+      \fill[wbBlue] (1.4,2.0) circle (2pt);
+      \node[font=\tiny, wbGrey, left] at (1.35,2.0) {worst-served object};
+      \node[draw=wbDark, thick, cross out, minimum size=2.5mm, inner sep=0pt] at (0.5,0.45) {};
+      \node[draw=wbDark, thick, cross out, minimum size=2.5mm, inner sep=0pt] at (2.9,0.35) {};
+      \node[draw=wbRed, thick, cross out, minimum size=2.5mm, inner sep=0pt] (e) at (3.3,2.3) {};
+      \node[font=\tiny, wbRed, above] at (e.north) {empty};
+      \draw[arr, wbOrange, dashed] (e) to[bend right=25] node[above, font=\tiny] {farthest} (1.5,2.08);
+    \end{tikzpicture}
+    \figcaption{``farthest'' moves the empty representative onto the object farthest from its representative.}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example: one refinement, three components}
+  \small Objects $1, 2, 3, 10, 11, 30$ (1-D), $k = 2$, start $c = (1, 11)$ (Forgy).
+  Hard assignment: $\{1,2,3\}$ and $\{10,11,30\}$ (e.g.\ $|10-1| = 9 > |10-11| = 1$).
+  \vspace{1mm}
+
+  \centering\footnotesize
+  \begin{tabular}{@{}lccc@{}}
+    \toprule
+    Components & $c_1$ & $c_2$ & objective after the step \\
+    \midrule
+    squared Euclidean + mean & 2 & $(10+11+30)/3 = 17$ & SSE $= 1 + 0 + 1 + 49 + 36 + 169 = 256$ \\
+    Manhattan + median & 2 & 11 & SAD $= 1 + 0 + 1 + 1 + 0 + 19 = 22$ \\
+    trimmed ($\lfloor n/6 \rfloor = 1$ object) + mean & 2 & $(10+11)/2 = 10.5$ & object 30 gets label $-1$ \\
+    \bottomrule
+  \end{tabular}
+  \raggedright
+  \vspace{3mm}
+  \begin{columns}[T]
+    \column{0.46\textwidth}
+    \footnotesize All three are stable after this step: with the mean, object 10 is
+    at $8$ from $c_1$ and $7$ from $c_2$, so it stays.
+    \vspace{1mm}
+    \begin{intuition}
+      One outlier moves the mean 6 units away from the bulk of its cluster; the
+      median and the trimmed assignment keep it there.
+    \end{intuition}
+    \column{0.5\textwidth}
+    \centering
+    \begin{tikzpicture}[x=0.2cm, y=1cm]
+      \draw[wbGrey, ->] (0,0) -- (32,0);
+      \foreach \x in {1,2,3,10,11,30} \fill[wbDark] (\x,0) circle (1.8pt);
+      \foreach \x in {0,10,20,30} \node[font=\tiny, wbGrey, below] at (\x,-0.1) {\x};
+      \draw[wbBlue, thick] (17,0.12) -- (17,0.6) node[above, font=\scriptsize] {mean 17};
+      \draw[wbGreen, thick] (11,0.12) -- (11,1.1) node[above, font=\scriptsize] {median 11};
+      \draw[wbOrange, thick] (10.5,-0.4) -- (10.5,-0.8) node[below, font=\scriptsize] {trimmed 10.5};
+      \draw[wbDark, thick] (2,0.12) -- (2,0.6) node[above, font=\scriptsize] {$c_1 = 2$};
+    \end{tikzpicture}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Dividing clusters}
+% =====================================================================
+
+\begin{frame}{The divisive phase}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small Given $k_\text{max} > k$, $k$ becomes the \emph{minimum} number of
+    clusters; the algorithm decides itself how many to use, up to $k_\text{max}$.
+    \vspace{1mm}
+
+    \textbf{Choose cluster to split}
+    \begin{itemize}\footnotesize
+      \item \textbf{all}: split every cluster tentatively; keep the best accepted split.
+      \item \textbf{largest SSE} \src{(bisecting k-means; Steinbach, Karypis \& Kumar 2000)}:
+            try in order of decreasing SSE, take the first accepted.
+      \item \textbf{largest size}, \textbf{largest diameter} \src{(DIANA)}.
+    \end{itemize}
+    \textbf{Split}: initialization with two representatives + hard refinement
+    on the cluster's objects.
+    \column{0.45\textwidth}
+    \textbf{Refine after a split}
+    \begin{itemize}\footnotesize
+      \item \textbf{local}: only the two children, on their parent's objects.
+            Cheap and hierarchical: every cluster is a union of final clusters.
+      \item \textbf{global}: all representatives refined on all data. Repairs earlier
+            poor splits, usually lower objective; one full refinement per tentative split.
+    \end{itemize}
+    \begin{pitfall}
+      Ordered selections are much cheaper than ``all'', but may split the wrong
+      cluster when the largest one is not the one that should be split.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Deciding on a split: global and model-based}
+  \small
+  \begin{description}[X-means BIC]
+    \item[global] accept if the evaluation of the \emph{whole} partition improves
+      (BIC if none is set). The evaluation measure decides the number of clusters.
+    \item[X-means BIC] \src{(Pelleg \& Moore 2000)} local: accept if the BIC of the two
+      children, on the parent's objects, beats the BIC of the parent alone; the
+      largest BIC gain wins.
+    \item[G-means] \src{(Hamerly \& Elkan 2003)} project the parent's objects on the axis
+      $v = c_1 - c_2$ joining the children, $y_i = \langle x_i, v\rangle / \lVert v\rVert^2$;
+      standardize, and accept if the Anderson--Darling test rejects normality at level $\alpha$:
+      \begin{formula}
+        \[ A^{*2} = A^2\Big(1 + \frac4n - \frac{25}{n^2}\Big), \qquad p\text{-value by D'Agostino \& Stephens (1986)} \]
+      \end{formula}
+      Default $\alpha = 10^{-4}$; clusters with fewer than 8 objects are never split.
+  \end{description}
+  \begin{intuition}
+    G-means asks ``is this cluster one Gaussian?'' along the one direction where a
+    split would show. It finds Gaussian clusters of any size and orientation;
+    smaller $\alpha$ $\Rightarrow$ fewer clusters.
+  \end{intuition}
+\end{frame}
+
+\begin{frame}{Deciding on a split: classic stopping rules}
+  \small $J_e(1)$: SSE of the parent's $n$ objects around their mean; $J_e(2)$: the
+  summed SSE of the two children; $p$ features \src{(Milligan \& Cooper 1985 compared 30 rules)}.
+  \vspace{1mm}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \textbf{Duda--Hart} \src{(Duda \& Hart 1973)} accept if
+    \begin{formula}\small
+      \[ \frac{J_e(2)}{J_e(1)} < 1 - \frac{2}{\pi p} - z\sqrt{\frac{2(1 - 8/(\pi^2 p))}{n p}} \]
+    \end{formula}
+    \footnotesize $z = 3.20$ (best in Milligan \& Cooper; NbClust default, Charrad et al.\ 2014).\\[2pt]
+    \small\textbf{Pseudo $t^2$} \src{(Duda \& Hart 1973)}
+    \begin{formula}\small
+      \[ t^2 = \frac{J_e(1) - J_e(2)}{J_e(2)/(n - 2)} \]
+    \end{formula}
+    \footnotesize Same decision as Duda--Hart (an algebraic rewriting); only the
+    priority among candidates differs: $t^2$ grows with $n$.
+    \column{0.42\textwidth}
+    \textbf{Beale} \src{(Beale 1969, cited after Milligan \& Cooper 1985)}
+    \begin{formula}\small
+      \[ F = \frac{(J_e(1) - J_e(2))/J_e(2)}{\frac{n-1}{n-2}\,2^{2/p} - 1} \]
+    \end{formula}
+    \footnotesize vs.\ $F_{p,\,(n-2)p}$; accept if $p$-value $< 0.1$ (NbClust default).
+    \begin{pitfall}
+      The $F$ reference ignores that the split was optimised: Beale is conservative
+      and a top-down division may stop at the first split.
+    \end{pitfall}
+    \footnotesize All three use Euclidean geometry.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example: three stopping rules on one split}
+  \small A parent cluster with $n = 100$ objects in $p = 2$ dimensions,
+  $J_e(1) = 500$; the best split leaves $J_e(2) = 200$ (ratio $0.40$).
+  \vspace{2mm}
+
+  \footnotesize\renewcommand{\arraystretch}{1.2}
+  \begin{tabularx}{\textwidth}{@{}l L l@{}}
+    \toprule
+    Rule & Computation & Decision \\
+    \midrule
+    Duda--Hart & critical value $1 - \frac{1}{\pi} - 3.2 \cdot \sqrt{2(1 - 4/\pi^2)/200} = 0.682 - 3.2 \cdot 0.0771 = 0.435$ & $0.40 < 0.435$: \textbf{split} \\
+    pseudo $t^2$ & $t^2 = 300/(200/98) = 147$; threshold $(1 - 0.435)/0.435 \cdot 98 = 127.3$ & $147 > 127.3$: \textbf{split} \\
+    Beale & $F = 1.5 / (\frac{99}{98}\cdot 2 - 1) = 1.5/1.0204 = 1.47$ on $(2, 196)$ df, $p = 0.23$ & $p \ge 0.1$: \textbf{no split} \\
+    \bottomrule
+  \end{tabularx}
+  \par\vspace{3mm}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \begin{intuition}
+      Beale needs $J_e(2)/J_e(1) < 0.296$ here ($F > 2.33$), i.e.\ clearly
+      separated halves --- the ``roughly 0.3 in two dimensions'' rule of thumb.
+      With $J_e(2) = 100$: $F = 3.92$, $p = 0.021$, and all three split.
+    \end{intuition}
+    \column{0.42\textwidth}
+    \footnotesize Computed by hand; checked against the library's split
+    decisions on synthetic data with exactly these sums (Duda--Hart and $t^2$
+    accept, $t^2 = 147$; Beale rejects, $F = 1.47$).
+  \end{columns}
+\end{frame}
+
+\begin{frame}{When does division stop?}
+  \begin{columns}[c]
+    \column{0.66\textwidth}
+    \includegraphics[width=\linewidth]{clustering/divisive.png}
+    \column{0.32\textwidth}
+    \footnotesize Division from 2 up to at most 12 clusters on six Gaussian clusters.
+    \begin{itemize}\footnotesize
+      \item BIC, AIC, Calinski--Harabasz, gap, X-means and G-means all stop at
+            the true six (ARI 0.99).
+      \item The silhouette stops at three: from three clusters on, no
+            \emph{single} further split raises it.
+    \end{itemize}
+  \end{columns}
+  \vspace{2mm}
+  \begin{pitfall}[Division is greedy]
+    It stops at the first step at which no split is accepted. Starting from one
+    cluster, splitting all data in two can lower the BIC although six clusters would
+    raise it a lot --- so division never starts. Start from $k \ge 2$, use a local
+    decision (G-means), or compare fixed numbers of clusters.
+  \end{pitfall}
+\end{frame}
+
+% =====================================================================
+\section{Evaluating partitions}
+% =====================================================================
+
+\begin{frame}{What an evaluation is used for}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small An evaluation scores a whole partition; \alert{higher is better}
+    (indices where smaller is better are negated). It is used to
+    \begin{enumerate}\small
+      \item accept splits (global split decision),
+      \item guide the closest and Ward merges,
+      \item pick the best of the $n_\text{init}$ runs.
+    \end{enumerate}
+    Without one, division and merging use BIC and runs are compared by inertia.
+    \column{0.45\textwidth}
+    \begin{idea}[Geometry matters]
+      Some indices use \textbf{Euclidean} geometry whatever the configured distance;
+      others use the \textbf{configured} distance. With cosine, correlation or
+      categorical distances, prefer the latter.
+    \end{idea}
+  \end{columns}
+  \vspace{2mm}
+  \begin{pitfall}
+    Compactness (the inertia) always improves when a cluster is split: a global
+    division with it always runs to $k_\text{max}$. Use it to compare runs with a
+    fixed $k$, never to choose $k$.
+  \end{pitfall}
+\end{frame}
+
+\begin{frame}{Evaluation measures (1/2)}
+  \scriptsize\renewcommand{\arraystretch}{1.3}
+  \begin{tabularx}{\textwidth}{@{}l L l l@{}}
+    \toprule
+    Index & Definition (as maximised) & Geometry & Cost \\
+    \midrule
+    compact & $-\sum_i d(x_i, c_{l(i)})$ (squared for Euclidean) & configured & $O(nk)$ \\
+    BIC (X-means) & $\ell - \frac{q}{2}\log n$, spherical Gaussian mixture, $q = (k-1) + kp + 1$ & Euclidean & $O(np)$ \\
+    AIC & $\ell - q$ & Euclidean & $O(np)$ \\
+    silhouette \src{(Rousseeuw 1987)} & mean of $(b_i - a_i)/\max(a_i, b_i)$ & configured & $O(n^2)$ \\
+    Calinski--Harabasz \src{(1974)} & $[B/(k-1)]\,/\,[W/(n-k)]$ (between / within dispersion) & Euclidean & $O(np)$ \\
+    Davies--Bouldin \src{(1979)} & $-\frac1k \sum_j \max_{l \ne j} (s_j + s_l)/\lVert c_j - c_l\rVert$ & Euclidean & $O(np + k^2)$ \\
+    Xie--Beni \src{(1991)} & $-\sum_i \lVert x_i - c_{l(i)}\rVert^2 \,/\, \big(n \min_{j \ne l}\lVert c_j - c_l\rVert^2\big)$ & Euclidean & $O(np + k^2)$ \\
+    connectivity \src{(Handl et al.\ 2005)} & $-\sum_i \sum_{j=1}^{10} [\mathrm{nn}_j(i) \text{ in another cluster}]/j$ & configured & 10-NN search \\
+    Dunn \src{(1974)} & smallest between-cluster distance / largest diameter & configured & $O(n^2)$ memory \\
+    \bottomrule
+  \end{tabularx}
+  \par\vspace{2mm}
+  \footnotesize $a_i$: mean distance to the own cluster; $b_i$: smallest mean distance to another
+  cluster; $s_j$: mean distance of cluster $j$ to its centroid; $\mathrm{nn}_j(i)$: $j$-th nearest neighbour of $i$.
+\end{frame}
+
+\begin{frame}{Evaluation measures (2/2)}
+  \scriptsize\renewcommand{\arraystretch}{1.3}
+  \begin{tabularx}{\textwidth}{@{}l L l l@{}}
+    \toprule
+    Index & Definition (as maximised) & Geometry & Cost \\
+    \midrule
+    PBM \src{(Pakhira et al.\ 2004)} & $\big(E_1 D_k / (k E_k)\big)^2$ & configured & $O(nk)$ \\
+    S\_Dbw \src{(Halkidi \& Vazirgiannis 2001)} & $-(\text{scattering} + \text{density between clusters})$ & Euclidean & $O(nk^2)$ \\
+    gap \src{(Tibshirani et al.\ 2001)} & $E^*[\log W_k] - \log W_k$ over uniform reference sets & Euclidean & k-means per reference \\
+    stability \src{(Ben-Hur et al.\ 2002)} & mean adjusted Rand index vs.\ k-means on 10 subsamples of 80\% & configured & 10 k-means runs \\
+    generalized Dunn \src{(Bezdek \& Pal 1998)} & $\min_{j \ne l} \delta_3(C_j, C_l) / \max_j \Delta_3(C_j)$ & configured & $O(n^2)$ memory \\
+    COP \src{(Gurrutxaga et al.\ 2010)} & $-\frac1n \sum_j |C_j|\cdot\text{cohesion}_j/\text{separation}_j$ & configured & $O(n^2)$ memory \\
+    C-index \src{(Hubert \& Levin 1976)} & $-(S_w - S_{\min})/(S_{\max} - S_{\min})$ & configured & $O(n^2)$, sort of pairs \\
+    simplified silhouette & silhouette with $a_i, b_i$ = distances to representatives & configured & $O(nk)$ \\
+    \bottomrule
+  \end{tabularx}
+  \par\vspace{2mm}
+  \footnotesize PBM: $E_1 = \sum_i d(x_i, \bar x)$, $E_k = \sum_i d(x_i, c_{l(i)})$,
+  $D_k$ the largest distance between representatives. $W_k$: within-cluster dispersion.
+  The last four are explained on the next slide.
+\end{frame}
+
+\begin{frame}{The BIC of a spherical Gaussian model}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \small With hard labels, cluster sizes $n_j$ and pooled variance
+    $\hat\sigma^2 = \text{SSE}/(p(n-k))$:
+    \begin{formula}\small
+      \[ \ell = \sum_j n_j \log\frac{n_j}{n} - \frac{np}{2}\log(2\pi\hat\sigma^2) - \frac{p(n-k)}{2} \]
+      \[ \text{BIC} = \ell - \frac{q}{2}\log n, \qquad q = (k-1) + kp + 1 \]
+    \end{formula}
+    \footnotesize $q$ counts mixing proportions, means and one common variance;
+    AIC $= \ell - q$ penalises less and tends to find more clusters.
+    \src{Pelleg \& Moore (2000)}
+    \column{0.42\textwidth}
+    \begin{intuition}
+      The log-likelihood rewards tight clusters ($\hat\sigma^2$ small); every new
+      cluster costs $p + 1$ parameters, i.e.\ $\frac{p+1}{2}\log n$. A split
+      survives only if it tightens the clusters by more than that.
+    \end{intuition}
+    \begin{pitfall}
+      Assumes spherical clusters of \emph{equal} variance: elongated or unequal
+      clusters get split into several spherical pieces.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The four late additions}
+  \small Indices that did well in published comparisons: C-index in Milligan \& Cooper (1985);
+  generalized Dunn and COP in Arbelaitz et al.\ (2013); simplified silhouette in
+  Vendramin, Campello \& Hruschka (2010).
+  \vspace{1mm}
+  \begin{description}[simplified silh.]\footnotesize
+    \item[generalized Dunn] variant gD33 of the 18 of Bezdek \& Pal (1998): $\delta_3(A,B)$ is the
+      average distance between members of $A$ and $B$ (average linkage); $\Delta_3(A) = 2\,\overline{d}(x, \bar x_A)$.
+      Unlike Dunn (single linkage over complete diameter), one stray object does not decide the value.
+    \item[COP] per cluster, cohesion (mean distance to the centroid) over separation (distance from
+      the nearest outside object to the cluster's \emph{farthest} member); weighted by size; negated.
+    \item[C-index] $S_w$: sum of the $N_w$ within-cluster pair distances; $S_{\min}$/$S_{\max}$: sums of
+      the $N_w$ smallest / largest of \emph{all} pair distances. 0 when the within pairs are the closest pairs.
+    \item[simplified silh.] $a_i$ = distance to the own representative, $b_i$ = to the nearest other:
+      $O(nk)$ instead of $O(n^2)$; natural for representative-based clustering (also with medoids).
+  \end{description}
+  \vspace{1mm}
+  \footnotesize All four ignore objects labelled $-1$ (trimmed, noise cluster).
+\end{frame}
+
+\begin{frame}{What the measures prefer}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \footnotesize
+    \begin{itemize}
+      \item \textbf{compact}: always more clusters --- not for choosing $k$.
+      \item \textbf{connectivity}: every boundary between neighbours costs ---
+            prefers few clusters.
+      \item \textbf{BIC, AIC}: penalised likelihood; spherical, equal variance.
+            AIC finds more clusters.
+      \item \textbf{silhouette}: rewards well separated clusters; in a greedy
+            division often stops early.
+      \item \textbf{Calinski--Harabasz, Davies--Bouldin, Xie--Beni}: ratios
+            balancing compactness and separation.
+      \item \textbf{gap, stability}: compare with reference or resampled data;
+            the most expensive.
+    \end{itemize}
+    \column{0.45\textwidth}
+    \begin{pitfall}[Greedy division $\times$ ratio indices]
+      Dunn, generalized Dunn, COP and the silhouette often stop at the first step on
+      which a single split does not improve them. They are most reliable for
+      comparing fixed numbers of clusters.
+    \end{pitfall}
+    \begin{usewhen}[Non-Euclidean distances]
+      Silhouette, simplified silhouette, connectivity, Dunn, generalized Dunn,
+      COP, C-index, PBM or stability.
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example: choosing $k$ on six objects}
+  \small Objects $1, 2, 3, 10, 11, 12$ (1-D, $p = 1$), partitions with mean representatives:
+  \vspace{1mm}
+
+  \footnotesize
+  \begin{tabular}{@{}lcccccc@{}}
+    \toprule
+    Partition & SSE & $\hat\sigma^2$ & BIC & silhouette & simpl.\ silhouette & Calinski--Harabasz \\
+    \midrule
+    $k=1$: all & 125.5 & 25.1 & $-19.47$ & --- & --- & --- \\
+    $k=2$: $\{1,2,3\}\{10,11,12\}$ & 4.0 & 1.0 & $\mathbf{-15.26}$ & \textbf{0.851} & \textbf{0.925} & \textbf{121.5} \\
+    $k=3$: $\{1,2,3\}\{10,11\}\{12\}$ & 2.5 & 0.83 & $-17.91$ & 0.504 & 0.835 & 73.8 \\
+    \bottomrule
+  \end{tabular}
+  \vspace{2mm}
+  \begin{columns}[T]
+    \column{0.53\textwidth}
+    \footnotesize
+    $k = 2$: $\ell = 6\log(1/2) - 3\log(2\pi) - 2 = -11.67$, $q = 4$,\\
+    \hspace*{1em}BIC $= -11.67 - 2\log 6 = -15.26$.\\
+    $k = 1$: $\hat\sigma^2 = 125.5/5$, $\ell = -17.68$, $q = 2$, BIC $= -19.47$.\\[3pt]
+    \textbf{Ward merge cost} of $\{10,11\}$ and $\{12\}$:\\
+    \hspace*{1em}$(2\cdot 1/3)\,(10.5 - 12)^2 = 1.5 = 4.0 - 2.5$;\\
+    of $\{1,2,3\}$ and $\{10,11\}$: $(3\cdot 2/5)\, 8.5^2 = 86.7$.
+    \column{0.44\textwidth}
+    \begin{intuition}
+      SSE keeps falling ($125.5 \to 4 \to 2.5$), yet BIC, silhouette and
+      Calinski--Harabasz all prefer $k = 2$: the third cluster buys too little
+      compactness for its parameters.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Merging clusters}
+% =====================================================================
+
+\begin{frame}{Merging: lumping representatives together}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \footnotesize After division (or the first refinement), as ISODATA does
+    \src{(Ball \& Hall 1965)}; then the partition is refined once more.
+    \begin{description}[threshold]\footnotesize
+      \item[closest] merge the two closest representatives while the evaluation
+        improves; stops at the first merge that does not.
+      \item[Ward] \src{(Ward 1963)} as closest, but the pair with the smallest
+        $\Delta(a,b) = \tfrac{n_a n_b}{n_a + n_b}\, d(c_a, c_b)^2$, the increase of
+        the within-cluster SSE (exact for Euclidean + mean).
+      \item[threshold] merge representatives closer than a factor (default 1) times
+        the mean object--representative distance; no evaluation needed.
+    \end{description}
+    \column{0.45\textwidth}
+    \begin{intuition}
+      Ward merges small clusters before large ones at the same distance: spurious
+      small clusters disappear first.
+    \end{intuition}
+    \begin{idea}[Split generously --- then merge]
+      Combine division and merging: first split too much, then merge what
+      should not have been split.
+    \end{idea}
+    \begin{pitfall}
+      The threshold has a geometric meaning (``closer than a typical radius''),
+      but it must be tuned.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Merging from twelve clusters}
+  \centering
+  \includegraphics[width=0.85\linewidth]{clustering/merge.png}
+  \figcaption{Starting from 12 clusters on six Gaussian clusters.}
+  \vspace{1mm}
+  \begin{itemize}\small
+    \item Closest-pair merging guided by \textbf{BIC} recovers the six clusters.
+    \item Guided by the \textbf{silhouette}, merging stops early at eight.
+    \item \textbf{Threshold} merging with factor 2 recovers six; with the default factor 1
+          nothing is merged on this data.
+  \end{itemize}
+\end{frame}
+
+% =====================================================================
+\section{Interactions}
+% =====================================================================
+
+\begin{frame}{Distance and update belong together}
+  \begin{columns}[T]
+    \column{0.54\textwidth}
+    \footnotesize\renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\linewidth}{@{}l L@{}}
+      \toprule
+      Update & minimises the summed \dots \\
+      \midrule
+      mean & squared Euclidean, every Bregman divergence (I-divergence, Itakura--Saito), I2-distance \\
+      median & Manhattan, I-distance \\
+      geometric median & Euclidean \\
+      $L_p$ centre & Minkowski with the same $p$ \\
+      spherical & cosine (on the unit sphere) \\
+      medoid & any distance, among the members \\
+      \bottomrule
+    \end{tabularx}
+    \par\vspace{2mm}
+    \small Geometric median, spherical and the coordinate-wise updates do not look
+    at the configured distance --- the pairing is the user's responsibility.
+    \column{0.43\textwidth}
+    \begin{idea}[Why it matters]
+      With a matched pair, assignment and update minimise \emph{the same} objective
+      $J$: each step lowers it, so refinement converges.
+    \end{idea}
+    \begin{pitfall}[Mismatched pairs]
+      Cosine with the mean, Manhattan with the mean, \dots\ still run, but no
+      single objective decreases: more iterations, or oscillation until the
+      iteration limit.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Components interact}
+  \footnotesize
+  \begin{description}[Initialization $\times$ division]\footnotesize
+    \item[Assignment $\times$ update] fuzzy and entropy need the mean or spherical update
+      (their representative is a membership-weighted mean); online and mini-batch need hard assignment.
+    \item[Data $\times$ component] geometric / harmonic mean and Itakura--Saito need strictly
+      positive data, Jensen--Shannon and I-divergence non-negative data: use softmax or min-max.
+    \item[Categorical $\times$ component] not with online, mini-batch, fuzzy or entropy; Gower
+      ignores the numerical distance.
+    \item[Initialization $\times$ division] the initialization also creates the children of
+      every split: PCA and G-means give reproducible hierarchies; random and Forgy splits of
+      small clusters can fail (and are skipped).
+    \item[Evaluation $\times$ distance] Euclidean indices and the Duda--Hart, pseudo $t^2$ and
+      Beale rules ignore the configured distance.
+    \item[Evaluation $\times$ runs] with an evaluation, the best run is the one with the best
+      evaluation, not the lowest inertia.
+  \end{description}
+  \vspace{1mm}
+  \begin{idea}
+    Evaluation, refinement, split decision and cluster selection matter only in the divisive
+    phase (evaluation also in closest / Ward merging); otherwise they are silently ignored.
+  \end{idea}
+\end{frame}
+
+\begin{frame}{Practical guidance}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small
+    \begin{itemize}
+      \item \textbf{Scale}: normalize features in different units; remove known
+            irrelevant features --- every feature counts in the distance.
+      \item \textbf{Categorical features}: keep them categorical; the mismatch count
+            is the intended distance.
+      \item \textbf{Missing values}: not supported; impute them first.
+      \item \textbf{Outliers}: noise cluster or trimmed assignment, a robust update
+            (median, medoid, geometric median), robust or sigmoid normalization.
+      \item \textbf{Skewed features}: Yeo--Johnson.
+    \end{itemize}
+    \column{0.46\textwidth}
+    \begin{usewhen}[Cost]
+      Quadratic: silhouette, Dunn, generalized Dunn, COP, C-index; AGNES, Ward, DIANA
+      and Kaufman starts (capped at 2000 objects); balanced assignment (cubic);
+      medoid. Gap and stability run many k-means. ``All'' selection with global
+      refinement refines everything per cluster and step; $n_\text{init}$ multiplies everything.
+    \end{usewhen}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{The design space}
+% =====================================================================
+
+\begin{frame}{The 1008 algorithms of Vukićević et al.\ (2012)}
+  \begin{columns}[c]
+    \column{0.52\textwidth}
+    \small A divisive component space:
+    \vspace{1mm}
+
+    \footnotesize
+    \begin{tabular}{@{}lp{4.6cm}@{}}
+      \toprule
+      Initialization (7) & DIANA, random, X-means, G-means, PCA, k-means++, Forgy \\
+      Distance (4) & Euclidean, Manhattan, correlation, cosine \\
+      Update (3) & mean, median, online \\
+      Evaluation (6) & AIC, BIC, silhouette, compact, Xie--Beni, connectivity \\
+      Refinement (2) & local, global \\
+      \bottomrule
+    \end{tabular}
+    \vspace{2mm}
+
+    \small $7 \times 4 \times 3 \times 6 \times 2 = 1008$ algorithms; evaluation and
+    refinement act only with a maximum number of clusters.
+    \column{0.45\textwidth}
+    \begin{idea}[Data-tailored algorithms]
+      Run the space on a data set (e.g.\ microarray data) and pick the algorithm
+      --- and with it the number of clusters --- that suits \emph{this} data
+      \src{(Vukićević et al.\ 2012)}.
+    \end{idea}
+    \begin{idea}[Search instead of enumerate]
+      On larger data, sample the grid or search it with an evolutionary algorithm,
+      scored by the adjusted Rand index (known classes) or the silhouette.
+    \end{idea}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Summary}
+  \begin{itemize}
+    \item A representative-based clustering algorithm is a choice of components for
+          \textbf{twelve sub-problems}; k-means, k-medians, k-medoids, fuzzy c-means,
+          trimmed and balanced k-means, X-means, G-means, bisecting k-means and
+          ISODATA-like algorithms are particular choices.
+    \item Key design questions the components answer:
+      \begin{itemize}\small
+        \item \emph{what is close} (normalization, distance, mixed data),
+        \item \emph{where to start} (random, spread, bisection, hierarchical, anomalous patterns),
+        \item \emph{who owns an object} (hard, soft, trimmed, balanced, noise),
+        \item \emph{what represents a cluster} (mean, median, medoid, robust and sequential updates),
+        \item \emph{how many clusters} (division, split decisions, evaluation, merging).
+      \end{itemize}
+    \item Components interact --- most importantly the distance with the update and
+          the evaluation with the greedy division. The white-box view makes these
+          interactions measurable and the design space searchable.
+  \end{itemize}
+\end{frame}
+
+\appendix
+
+\begin{frame}[allowframebreaks]{References}
+  \refsize
+  \begin{itemize}
+    \item Arthur, D., Vassilvitskii, S. (2007). k-means++: the advantages of careful seeding. \emph{SODA}, pp.\ 1027--1035.
+    \item Arbelaitz, O., Gurrutxaga, I., Muguerza, J., Perez, J. M., Perona, I. (2013). An extensive comparative study of cluster validity indices. \emph{Pattern Recognition} 46(1):243--256.
+    \item Ball, G. H., Hall, D. J. (1965). \emph{ISODATA, a novel method of data analysis and pattern classification}. Stanford Research Institute.
+    \item Banerjee, A., Merugu, S., Dhillon, I. S., Ghosh, J. (2005). Clustering with Bregman divergences. \emph{Journal of Machine Learning Research} 6:1705--1749.
+    \item Beale, E. M. L. (1969). Cited after Milligan \& Cooper (1985), who describe and evaluate the statistic.
+    \item Ben-Hur, A., Elisseeff, A., Guyon, I. (2002). A stability based method for discovering structure in clustered data. \emph{Pacific Symposium on Biocomputing}, pp.\ 6--17.
+    \item Bezdek, J. C. (1981). \emph{Pattern Recognition with Fuzzy Objective Function Algorithms}. Plenum.
+    \item Bezdek, J. C., Pal, N. R. (1998). Some new indexes of cluster validity. \emph{IEEE Transactions on Systems, Man, and Cybernetics B} 28(3):301--315.
+    \item Boley, D. (1998). Principal direction divisive partitioning. \emph{Data Mining and Knowledge Discovery} 2(4):325--344.
+    \item Calinski, T., Harabasz, J. (1974). A dendrite method for cluster analysis. \emph{Communications in Statistics} 3(1):1--27.
+    \item Celebi, M. E., Kingravi, H. A., Vela, P. A. (2013). A comparative study of efficient initialization methods for the k-means clustering algorithm. \emph{Expert Systems with Applications} 40(1):200--210.
+    \item Charrad, M., Ghazzali, N., Boiteau, V., Niknafs, A. (2014). NbClust: an R package for determining the relevant number of clusters in a data set. \emph{Journal of Statistical Software} 61(6).
+    \item Chiang, M. M.-T., Mirkin, B. (2010). Intelligent choice of the number of clusters in K-Means clustering: an experimental study with different cluster spreads. \emph{Journal of Classification} 27(1):3--40.
+    \item Cuesta-Albertos, J. A., Gordaliza, A., Matran, C. (1997). Trimmed k-means: an attempt to robustify quantizers. \emph{Annals of Statistics} 25(2):553--576.
+    \item D'Agostino, R. B., Stephens, M. A. (1986). \emph{Goodness-of-Fit Techniques}. Marcel Dekker.
+    \item Dave, R. N. (1991). Characterization and detection of noise in clustering. \emph{Pattern Recognition Letters} 12(11):657--664.
+    \item Davies, D. L., Bouldin, D. W. (1979). A cluster separation measure. \emph{IEEE TPAMI} 1(2):224--227.
+    \item de Amorim, R. C., Mirkin, B. (2012). Minkowski metric, feature weighting and anomalous cluster initializing in K-Means clustering. \emph{Pattern Recognition} 45(3):1061--1075.
+    \item Delibašić, B., Vukićević, M., Jovanović, M., Kirchner, K., Ruhland, J., Suknović, M. (2012). An architecture for component-based design of representative-based clustering algorithms. \emph{Data \& Knowledge Engineering} 75:78--98.
+    \item Dhillon, I. S., Modha, D. S. (2001). Concept decompositions for large sparse text data using clustering. \emph{Machine Learning} 42:143--175.
+    \item Duda, R. O., Hart, P. E. (1973). \emph{Pattern Classification and Scene Analysis}. Wiley.
+    \item Dunn, J. C. (1974). Well-separated clusters and optimal fuzzy partitions. \emph{Journal of Cybernetics} 4(1):95--104.
+    \item Forgy, E. W. (1965). Cluster analysis of multivariate data. \emph{Biometrics} 21:768--769.
+    \item Gan, G., Ng, M. K.-P. (2017). k-means clustering with outlier removal. \emph{Pattern Recognition Letters} 90:8--14.
+    \item Gower, J. C. (1971). A general coefficient of similarity and some of its properties. \emph{Biometrics} 27(4):857--871.
+    \item Gurrutxaga, I., Albisua, I., Arbelaitz, O., Martin, J. I., Muguerza, J., Perez, J. M., Perona, I. (2010). SEP/COP: an efficient method to find the best partition in hierarchical clustering based on a new cluster validity index. \emph{Pattern Recognition} 43(10):3364--3373.
+    \item Halkidi, M., Vazirgiannis, M. (2001). Clustering validity assessment: finding the optimal partitioning of a data set. \emph{ICDM}, pp.\ 187--194.
+    \item Hamerly, G., Elkan, C. (2003). Learning the k in k-means. \emph{NIPS} 16.
+    \item Handl, J., Knowles, J., Kell, D. B. (2005). Computational cluster validation in post-genomic data analysis. \emph{Bioinformatics} 21(15):3201--3212.
+    \item Hartigan, J. A. (1975). \emph{Clustering Algorithms}. Wiley.
+    \item Huang, Z. (1998). Extensions to the k-means algorithm for clustering large data sets with categorical values. \emph{Data Mining and Knowledge Discovery} 2:283--304.
+    \item Hubert, L. J., Levin, J. R. (1976). A general statistical framework for assessing categorical clustering in free recall. \emph{Psychological Bulletin} 83(6):1072--1080.
+    \item Ivanović, B. (1973). \emph{A method of establishing a list of development indicators}. UNESCO, Paris.
+    \item Ivanović, B. (1977). \emph{Classification theory}. Institute for Industrial Economics, Belgrade.
+    \item Jeremić, V., Bulajić, M., Martić, M., Radojičić, Z. (2011). A fresh approach to evaluating the academic ranking of world universities. \emph{Scientometrics} 87(3):587--596.
+    \item Katsavounidis, I., Kuo, C.-C. J., Zhang, Z. (1994). A new initialization technique for generalized Lloyd iteration. \emph{IEEE Signal Processing Letters} 1(10).
+    \item Kaufman, L., Rousseeuw, P. J. (1990). \emph{Finding Groups in Data}. Wiley.
+    \item Khan, S. S., Ahmad, A. (2004). Cluster center initialization algorithm for K-means clustering. \emph{Pattern Recognition Letters} 25(11):1293--1302.
+    \item Lloyd, S. (1982). Least squares quantization in PCM. \emph{IEEE Transactions on Information Theory} 28(2):129--137.
+    \item MacQueen, J. (1967). Some methods for classification and analysis of multivariate observations. \emph{Proc.\ 5th Berkeley Symposium} 1:281--297.
+    \item Malinen, M. I., Franti, P. (2014). Balanced k-means for clustering. \emph{S+SSPR}, LNCS 8621:32--41.
+    \item Milligan, G. W., Cooper, M. C. (1985). An examination of procedures for determining the number of clusters in a data set. \emph{Psychometrika} 50(2):159--179.
+    \item Pakhira, M. K., Bandyopadhyay, S., Maulik, U. (2004). Validity index for crisp and fuzzy clusters. \emph{Pattern Recognition} 37(3):487--501.
+    \item Pelleg, D., Moore, A. (2000). X-means: extending k-means with efficient estimation of the number of clusters. \emph{ICML}, pp.\ 727--734.
+    \item Rose, K. (1998). Deterministic annealing for clustering, compression, classification, regression, and related optimization problems. \emph{Proceedings of the IEEE} 86(11):2210--2239.
+    \item Rose, K., Gurewitz, E., Fox, G. C. (1990). Statistical mechanics and phase transitions in clustering. \emph{Physical Review Letters} 65(8):945--948.
+    \item Rousseeuw, P. J. (1987). Silhouettes: a graphical aid to the interpretation and validation of cluster analysis. \emph{Journal of Computational and Applied Mathematics} 20:53--65.
+    \item Rousseeuw, P. J., Croux, C. (1993). Alternatives to the median absolute deviation. \emph{Journal of the American Statistical Association} 88(424):1273--1283.
+    \item Sculley, D. (2010). Web-scale k-means clustering. \emph{WWW}, pp.\ 1177--1178.
+    \item Steinbach, M., Karypis, G., Kumar, V. (2000). A comparison of document clustering techniques. \emph{KDD Workshop on Text Mining}.
+    \item Su, T., Dy, J. G. (2007). In search of deterministic methods for initializing K-means and Gaussian mixture clustering. \emph{Intelligent Data Analysis} 11(4):319--338.
+    \item Tibshirani, R., Walther, G., Hastie, T. (2001). Estimating the number of clusters in a data set via the gap statistic. \emph{Journal of the Royal Statistical Society B} 63(2):411--423.
+    \item Vardi, Y., Zhang, C.-H. (2000). The multivariate L1-median and associated data depth. \emph{PNAS} 97(4):1423--1426.
+    \item Vendramin, L., Campello, R. J. G. B., Hruschka, E. R. (2010). Relative clustering validity criteria: a comparative overview. \emph{Statistical Analysis and Data Mining} 3(4):209--235.
+    \item Vukićević, M., Delibašić, B., Jovanović, M., Suknović, M., Obradović, Z. (2012). A method for design of data-tailored partitioning algorithms for optimizing the number of clusters in microarray analysis. \emph{IEEE CIBCB}.
+    \item Ward, J. H. (1963). Hierarchical grouping to optimize an objective function. \emph{Journal of the American Statistical Association} 58:236--244.
+    \item Xie, X. L., Beni, G. (1991). A validity measure for fuzzy clustering. \emph{IEEE TPAMI} 13(8):841--847.
+    \item Yeo, I.-K., Johnson, R. A. (2000). A new family of power transformations to improve normality or symmetry. \emph{Biometrika} 87(4):954--959.
+  \end{itemize}
+\end{frame}
+
+\end{document}
