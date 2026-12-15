@@ -98,6 +98,12 @@ optimization in the style of SMAC (Hutter et al. 2011):
                                       n_initial_points=10, random_state=0).fit(X, y)
    search.best_params_, search.best_score_
 
+Run times of component combinations differ by orders of magnitude (a few
+take minutes where most take a second). ``acquisition="ei_per_second"``
+divides the expected improvement by the run time predicted by a second
+model (Snoek et al. 2012), so slow algorithms are tried only when they look
+clearly better.
+
 The budget is counted in fitness evaluations, so ``n_iter=100`` is comparable
 with a genetic algorithm of 10 individuals over 10 generations. With
 ``batch_size > 1`` several algorithms are proposed per step (the "constant

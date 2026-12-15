@@ -187,6 +187,7 @@ class FitnessEvaluator:
         self.log = []
         self._evaluated = {}
         self._scores = {}
+        self._times = {}
 
     # -- data --------------------------------------------------------------
 
@@ -269,6 +270,7 @@ class FitnessEvaluator:
             self.n_evaluations += 1
             self._evaluated[(cand, key)] = s
             self._scores.setdefault((cand, level), []).append(s)
+            self._times.setdefault((cand, level), []).append(t)
             self.log.append({**p, "score": s, **info, "level": level,
                              "surrogate": level != FULL, "n_samples": n_samples,
                              "n_folds": n_folds, "time": t})
@@ -283,6 +285,10 @@ class FitnessEvaluator:
             return float(values[~np.isfinite(values)][0]) if len(finite) == 0 else float(
                 np.mean(values))
         return float(finite.mean())
+
+    def mean_time(self, cand, level=FULL):
+        """Mean run time (seconds) of the evaluations of ``cand`` at ``level``."""
+        return float(np.mean(self._times[(cand, level)]))
 
     def n_scores(self, cand, level=FULL):
         return len(self._scores.get((cand, level), ()))

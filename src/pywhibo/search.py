@@ -887,6 +887,22 @@ class ComponentSearchCV(_BaseComponentSearch):
 # ---------------------------------------------------------------------------
 
 
+class _TimeModel:
+    """Regression model of the log run time (mean prediction only)."""
+
+    def __init__(self, model, random_state):
+        self.model = model
+        self.random_state = random_state
+
+    def fit(self, X, log_time):
+        self._model = FitnessModel(self.model, self.random_state).fit(X, log_time)
+        self.mean_, self.scale_ = self._model.mean_, self._model.scale_
+        return self
+
+    def predict(self, X):
+        return self._model.predict(X)[0]
+
+
 class BayesianComponentSearchCV(_BaseComponentSearch):
     """Bayesian optimization search for the best component-based algorithm.
 
@@ -932,9 +948,12 @@ default="random_forest"
         Regression model of the fitness. A scikit-learn regressor gives its
         uncertainty by the spread of ``estimators_`` (tree ensembles) or by
         ``predict(X, return_std=True)``.
-    acquisition : {"ei", "pi", "ucb"}, default="ei"
-        Expected improvement, probability of improvement or upper confidence
-        bound.
+    acquisition : {"ei", "pi", "ucb", "ei_per_second"}, default="ei"
+        Expected improvement, probability of improvement, upper confidence
+        bound, or expected improvement per second of evaluation time (Snoek
+        et al. 2012): a second model predicts the log run time of an
+        algorithm, and EI is divided by the predicted time, so very slow
+        algorithms are only tried when their expected gain is large.
     xi : float, default=0.01
         Exploration margin of ``"ei"`` / ``"pi"``, in units of the standard
         deviation of the observed fitness.
@@ -992,6 +1011,9 @@ evaluation_time_, search_time_
     ----------
     Hutter F., Hoos H. H., Leyton-Brown K. (2011). Sequential model-based
     optimization for general algorithm configuration. LION 5, 507-523.
+
+    Snoek J., Larochelle H., Adams R. P. (2012). Practical Bayesian
+    optimization of machine learning algorithms. NeurIPS 25.
 
     Examples
     --------
@@ -1077,8 +1099,8 @@ evaluation_time_, search_time_
         integer("n_candidates", 1)
         integer("n_local_search", 0)
         integer("batch_size", 1)
-        if self.acquisition not in ("ei", "pi", "ucb"):
-            raise ValueError("acquisition must be 'ei', 'pi' or 'ucb'.")
+        if self.acquisition not in ("ei", "pi", "ucb", "ei_per_second"):
+            raise ValueError("acquisition must be 'ei', 'pi', 'ucb' or 'ei_per_second'.")
         if isinstance(self.model, str) and self.model not in (
             "random_forest", "extra_trees", "gaussian_process"
         ):
@@ -1141,11 +1163,19 @@ evaluation_time_, search_time_
             tries += 1
         return out
 
-    def _maximize(self, model, rng, seen):
+    def _maximize(self, model, rng, seen, time_model=None):
         """Unseen chromosome with the highest acquisition value (and that value)."""
+        per_second = self.acquisition == "ei_per_second"
+
         def score(chroms):
-            mu, sigma = model.predict(self._encoder.transform(chroms))
-            return acquisition(mu, sigma, model.best_, self.acquisition, self.xi, self.kappa)
+            X = self._encoder.transform(chroms)
+            mu, sigma = model.predict(X)
+            value = acquisition(mu, sigma, model.best_, "ei" if per_second else self.acquisition,
+                                self.xi, self.kappa)
+            if per_second:  # time_model predicts the log of the run time
+                log_time = time_model.predict(X) * time_model.scale_ + time_model.mean_
+                value = value / np.exp(log_time)
+            return value
 
         pool = list(dict.fromkeys(self._random_chromosome(rng) for _ in range(self.n_candidates)))
         values = dict(zip(pool, score(pool)))
@@ -1192,11 +1222,16 @@ evaluation_time_, search_time_
         chosen, values = [], []
         X_obs = self._encoder.transform(chroms)
         y_obs = list(scores)
+        time_model = None
+        if self.acquisition == "ei_per_second":
+            times = [max(evaluator.mean_time(c, level), 1e-3) for c in chroms]
+            time_model = _TimeModel(self.model, int(rng.integers(2**31 - 1))).fit(
+                X_obs, np.log(times))
         for _ in range(q):
             model = FitnessModel(self.model, random_state=int(rng.integers(2**31 - 1)))
             Xq = X_obs if not chosen else np.vstack([X_obs, self._encoder.transform(chosen)])
             model.fit(Xq, y_obs + [lie] * len(chosen))
-            cand, value = self._maximize(model, rng, seen | set(chosen))
+            cand, value = self._maximize(model, rng, seen | set(chosen), time_model)
             if cand is None:
                 break
             chosen.append(cand)

@@ -192,7 +192,7 @@ def test_surrogate_schedule_warm_starts_each_stage(data):
                                    GradientBoostingRegressor(n_estimators=10)])
 def test_other_models_and_acquisitions(data, model):
     X, y = data
-    for acq in ("ei", "ucb", "pi"):
+    for acq in ("ei", "ucb", "pi", "ei_per_second"):
         search = _bo(search_space=TUNED_SPACE, cv=3, n_iter=6, n_initial_points=3, model=model,
                      acquisition=acq, random_state=0).fit(X, y)
         assert np.isfinite(search.best_score_)
@@ -225,3 +225,22 @@ def test_errors(data, bad):
     X, y = data
     with pytest.raises((ValueError, TypeError)):
         _bo(search_space=SPACE, cv=3, n_iter=4, n_initial_points=2, **bad).fit(X, y)
+
+
+def test_ei_per_second_prefers_fast_algorithms(data):
+    X, y = data
+    from pywhibo import FitnessEvaluator
+    from pywhibo.search import _TimeModel
+
+    genes = [Gene("min_samples_leaf", list(range(1, 21)), kind="parameter")]
+    enc = ChromosomeEncoder(genes)
+    chroms = [((a, ()),) for a in range(20)]
+    Xe = enc.transform(chroms)
+    log_time = np.log([10.0] * 10 + [0.1] * 10)  # small leaves are slow
+    model = _TimeModel("random_forest", 0).fit(Xe, log_time)
+    pred = model.predict(Xe) * model.scale_ + model.mean_
+    assert pred[:5].mean() > pred[-5:].mean() + 1
+    ev = FitnessEvaluator(WhiBoTreeClassifier(), scoring=None, cv=3, classifier=True,
+                          clusterer=False)
+    ev.evaluate(chroms[:2], lambda c: {"min_samples_leaf": genes[0].alleles[c[0][0]]}, X, y, 0)
+    assert ev.mean_time(chroms[0]) > 0
