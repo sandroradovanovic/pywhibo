@@ -4,3 +4,6 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    groups:
+      github-actions:  # one pull request a month with all action updates
+        patterns: ["*"]
