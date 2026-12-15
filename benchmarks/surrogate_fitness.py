@@ -99,9 +99,8 @@ def space(exclude):
 
 def rank_fidelity(X, y, genes, n_algorithms, seed, n_jobs):
     """Rank correlation of each surrogate with the full fitness."""
-    from pywhibo import ComponentSearchCV as Search
-
-    helper = Search(WhiBoTreeClassifier(), search_space=genes)
+    # random algorithms drawn and decoded as the search does it
+    helper = ComponentSearchCV(WhiBoTreeClassifier(), search_space=genes)
     helper.search_space_ = genes
     rng = np.random.default_rng(seed)
     cands = list(dict.fromkeys(helper._random_chromosome(rng) for _ in range(n_algorithms)))
