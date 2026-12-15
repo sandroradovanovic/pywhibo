@@ -1,4 +1,5 @@
-"""Automatic design of component-based algorithms by evolutionary search.
+"""Automatic design of component-based algorithms by evolutionary search
+or Bayesian optimization.
 
 :class:`ComponentSearchCV` searches the space of algorithms that can be
 assembled from the WhiBo reusable components with the evolutionary algorithm
@@ -21,6 +22,13 @@ of Jovanović et al. (2014) and Jovanović (2016):
   done by :class:`~pywhibo.search.FitnessEvaluator`, which other
   meta-heuristics can reuse.
 
+:class:`BayesianComponentSearchCV` searches the same space with Bayesian
+optimization (sequential model-based optimization as in SMAC, Hutter et al.
+2011): a random-forest model of the fitness over encoded chromosomes and an
+acquisition function (expected improvement) choose which algorithm to
+evaluate next. Both searches share the fitness evaluator, its surrogates and
+the final re-check on the full fitness.
+
 References
 ----------
 Jovanović M., Delibašić B., Vukićević M., Suknović M., Martić M. (2014).
@@ -30,6 +38,9 @@ design. Intelligent Data Analysis 18(1):63-77. doi:10.3233/IDA-130628.
 Jovanović M. (2016). Automatic generation of decision tree algorithms for
 classification (doctoral dissertation). Faculty of Organizational Sciences,
 University of Belgrade.
+
+Hutter F., Hoos H. H., Leyton-Brown K. (2011). Sequential model-based
+optimization for general algorithm configuration. LION 5, LNCS 6683:507-523.
 """
 
 from __future__ import annotations
@@ -47,10 +58,12 @@ from sklearn.utils import check_random_state, get_tags
 from sklearn.utils.metaestimators import available_if
 from sklearn.utils.validation import check_is_fitted
 
+from ._bayes_opt import ChromosomeEncoder, FitnessModel, acquisition, neighbours
 from ._fitness import FULL, FitnessEvaluator, FitnessSurrogate
 from ._fitness import _default_cluster_score, _evaluate  # noqa: F401  (backward compatibility)
 
-__all__ = ["ComponentSearchCV", "FitnessEvaluator", "FitnessSurrogate", "Gene",
+__all__ = ["BayesianComponentSearchCV", "ComponentSearchCV", "FitnessEvaluator",
+           "FitnessSurrogate", "Gene",
            "search_space_from_catalogue"]
 
 
@@ -245,7 +258,252 @@ def _estimator_has(attr):
 # ---------------------------------------------------------------------------
 
 
-class ComponentSearchCV(MetaEstimatorMixin, BaseEstimator):
+class _BaseComponentSearch(MetaEstimatorMixin, BaseEstimator):
+    """Shared machinery of the searches over component-based algorithms.
+
+    Subclasses implement ``_search(X, y, rng, stages)`` (the meta-heuristic),
+    ``_stages()`` (surrogate fitness stages) and ``_n_final(last_level)`` (the
+    ``"auto"`` number of final full evaluations).
+    """
+
+    # ------------------------------------------------------------------
+    # Space
+    # ------------------------------------------------------------------
+
+    def _build_space(self):
+        if self.search_space is None:
+            return search_space_from_catalogue(self.estimator)
+        if isinstance(self.search_space, dict):
+            return _space_from_dict(self.search_space, self.estimator)
+        genes = list(self.search_space)
+        if not genes or not all(isinstance(g, Gene) for g in genes):
+            raise TypeError("search_space must be None, a dict, or a list of Gene.")
+        return copy.deepcopy(genes)
+
+    # ------------------------------------------------------------------
+    # Chromosomes: tuple over genes of (allele index, tuple of value indices)
+    # ------------------------------------------------------------------
+
+    def _random_gene(self, gene, rng, allele=None):
+        a = int(rng.integers(len(gene.alleles))) if allele is None else allele
+        values = tuple(int(rng.integers(len(gene.conditional[a][p])))
+                       for p in gene.parameter_names(a))
+        return (a, values)
+
+    def _random_chromosome(self, rng):
+        return tuple(self._random_gene(g, rng) for g in self.search_space_)
+
+    def _decode(self, chromosome):
+        params = {}
+        for gene, (a, values) in zip(self.search_space_, chromosome):
+            params[gene.name] = gene.alleles[a]
+            if values is None:
+                continue
+            for p, vi in zip(gene.parameter_names(a), values):
+                params[p] = gene.conditional[a][p][vi]
+        return params
+
+    # ------------------------------------------------------------------
+    # Fitness
+    # ------------------------------------------------------------------
+
+    #: Name of a search step in ``history_`` / ``evaluations_``.
+    _step_name = "step"
+
+    def _check_common_params(self):
+        if not 0.0 < self.surrogate_size <= 1.0:
+            raise ValueError("surrogate_size must be in (0, 1].")
+        fe = self.final_evaluation
+        if not (isinstance(fe, str) and fe == "auto") and (
+            not isinstance(fe, numbers.Integral) or isinstance(fe, bool) or fe < 0
+        ):
+            raise ValueError("final_evaluation must be 'auto' or an integer >= 0.")
+
+    def _surrogate_stages(self, fractions_value, name, require_fraction):
+        """Surrogate stages as a list of (label, surrogate, fraction of the search).
+
+        ``fractions_value`` is the value of the parameter ``name`` (e.g.
+        ``surrogate_generations``). With ``require_fraction`` an explicit
+        ``surrogate`` must be used in a non-zero fraction of the search.
+        """
+        gens = fractions_value
+        many = isinstance(gens, (list, tuple))
+        fractions = [gens] if not many else list(gens)
+        for f in fractions:
+            if isinstance(f, bool) or not isinstance(f, numbers.Real) or not 0.0 <= f <= 1.0:
+                raise ValueError(f"{name} must be in [0, 1] (or a list of such).")
+        if sum(fractions) > 1.0 + 1e-9:
+            raise ValueError(f"The {name} fractions must sum to at most 1.")
+        if self.surrogate is None:
+            if many:
+                raise ValueError(f"A list of {name} needs a list of surrogates.")
+            if gens > 0:
+                return [("surrogate", FitnessSurrogate(sample_size=float(self.surrogate_size)),
+                         float(gens))]
+            return []
+        listed = isinstance(self.surrogate, (list, tuple))
+        surrogates = [FitnessSurrogate.coerce(p)
+                      for p in (self.surrogate if listed else [self.surrogate])]
+        if not surrogates or any(p is None for p in surrogates):
+            raise ValueError("surrogate must be a FitnessSurrogate, a dict or a non-empty "
+                             "list of them.")
+        if len(fractions) != len(surrogates):
+            raise ValueError(f"Give one {name} fraction per surrogate stage.")
+        if require_fraction and sum(fractions) == 0:
+            raise ValueError(f"surrogate is set but {name} is 0.")
+        labels = []
+        for i, p in enumerate(surrogates):
+            label = p.name or ("surrogate" if len(surrogates) == 1 else f"surrogate{i + 1}")
+            if label == FULL or label in labels:
+                raise ValueError(f"Duplicate or reserved surrogate name {label!r}.")
+            labels.append(label)
+        return [(lab, p, float(f)) for lab, p, f in zip(labels, surrogates, fractions)]
+
+    @staticmethod
+    def _levels(n_steps, stages):
+        """Fitness level of each of ``n_steps`` steps (generations, evaluations)."""
+        levels = [FULL] * n_steps
+        edge, start = 0.0, 0
+        for label, _, f in stages:
+            edge += f
+            stop = min(n_steps, int(round(edge * n_steps)))
+            levels[start:stop] = [label] * (stop - start)
+            start = max(start, stop)
+        return levels
+
+    def _fitness(self, population, X, y, step, level, **info):
+        return self._evaluator.evaluate(population, self._decode, X, y, step, level,
+                                        **{self._step_name: step}, final=False, **info)
+
+    def _final_evaluation(self, X, y, last_level, n_steps):
+        """Re-evaluate the best algorithms of the last level with the full fitness."""
+        k = self.final_evaluation
+        if isinstance(k, str):
+            k = self._n_final(last_level)
+        if k == 0:
+            return []
+        top = self._evaluator.ranking(last_level)[:k]
+        self._evaluator.evaluate(top, self._decode, X, y, n_steps, FULL,
+                                 **{self._step_name: n_steps}, final=True)
+        self._final_top = top
+        return top
+
+    def _choose_best(self, evaluator):
+        """``(candidate, score)`` of the chosen algorithm."""
+        level = FULL if evaluator.candidates(FULL) else self.history_[-1]["phase"]
+        return evaluator.best(level)
+
+    # ------------------------------------------------------------------
+    # Fit
+    # ------------------------------------------------------------------
+
+    def fit(self, X, y=None, **fit_params):
+        """Run the search on ``X`` (and ``y``) and refit the best algorithm."""
+        self._check_params()
+        tags = get_tags(self.estimator)
+        self._clusterer = tags.estimator_type == "clusterer"
+        self._classifier = tags.estimator_type == "classifier"
+        if not self._clusterer and y is None:
+            raise ValueError("y is required for supervised estimators.")
+        if not self._clusterer and self.scoring is not None:
+            check_scoring(self.estimator, self.scoring)
+        stages = self._stages()
+        self.search_space_ = self._build_space()
+        seed = int(check_random_state(self.random_state).randint(np.iinfo(np.int32).max))
+        rng = np.random.default_rng(seed)
+
+        self.history_ = []
+        self.surrogates_ = {label: surrogate for label, surrogate, _ in stages}
+        self._evaluator = FitnessEvaluator(
+            self.estimator, scoring=self.scoring, cv=self.cv, classifier=self._classifier,
+            clusterer=self._clusterer, surrogates=self.surrogates_, resample_cv=self.resample_cv,
+            cache=self.cache, error_score=self.error_score, n_jobs=self.n_jobs, seed=seed)
+        self.evaluations_ = self._evaluator.log
+        self.n_evaluations_ = self.n_cache_hits_ = 0
+        self._final_top = []
+        start = time.time()
+
+        self._search(X, y, rng, stages)
+
+        evaluator = self._evaluator
+        best, self.best_score_ = self._choose_best(evaluator)
+        self.best_params_ = self._decode(best)
+        self.n_evaluations_ = evaluator.n_evaluations
+        self.n_cache_hits_ = evaluator.n_cache_hits
+        self.n_full_evaluations_ = sum(e["level"] == FULL for e in evaluator.log)
+        self.evaluation_time_ = evaluator.time_by_level()
+        self.search_time_ = time.time() - start
+        del self._evaluator, self._final_top
+
+        if self.refit:
+            self.best_estimator_ = clone(self.estimator).set_params(**self.best_params_)
+            if self._clusterer:
+                self.best_estimator_.fit(X, **fit_params)
+            else:
+                self.best_estimator_.fit(X, y, **fit_params)
+            if hasattr(self.best_estimator_, "n_features_in_"):
+                self.n_features_in_ = self.best_estimator_.n_features_in_
+            if hasattr(self.best_estimator_, "classes_"):
+                self.classes_ = self.best_estimator_.classes_
+        return self
+
+    # ------------------------------------------------------------------
+    # Delegation to the best estimator
+    # ------------------------------------------------------------------
+
+    @available_if(_estimator_has("predict"))
+    def predict(self, X):
+        check_is_fitted(self, "best_estimator_")
+        return self.best_estimator_.predict(X)
+
+    @available_if(_estimator_has("predict_proba"))
+    def predict_proba(self, X):
+        check_is_fitted(self, "best_estimator_")
+        return self.best_estimator_.predict_proba(X)
+
+    @available_if(_estimator_has("predict_log_proba"))
+    def predict_log_proba(self, X):
+        check_is_fitted(self, "best_estimator_")
+        return self.best_estimator_.predict_log_proba(X)
+
+    @available_if(_estimator_has("decision_function"))
+    def decision_function(self, X):
+        check_is_fitted(self, "best_estimator_")
+        return self.best_estimator_.decision_function(X)
+
+    @available_if(_estimator_has("transform"))
+    def transform(self, X):
+        check_is_fitted(self, "best_estimator_")
+        return self.best_estimator_.transform(X)
+
+    @available_if(_estimator_has("score"))
+    def score(self, X, y=None):
+        check_is_fitted(self, "best_estimator_")
+        return self.best_estimator_.score(X, y)
+
+    def describe(self, format="text"):
+        """Component-by-component description of the best algorithm."""
+        check_is_fitted(self, "best_params_")
+        from .catalogue import describe
+
+        best = getattr(self, "best_estimator_", None)
+        if best is None:
+            best = clone(self.estimator).set_params(**self.best_params_)
+        return describe(best, format=format)
+
+    def __sklearn_tags__(self):
+        tags = super().__sklearn_tags__()
+        sub = get_tags(self.estimator)
+        tags.estimator_type = sub.estimator_type
+        tags.classifier_tags = copy.deepcopy(sub.classifier_tags)
+        tags.regressor_tags = copy.deepcopy(sub.regressor_tags)
+        tags.input_tags = copy.deepcopy(sub.input_tags)
+        tags.target_tags.required = sub.target_tags.required
+        return tags
+
+
+
+class ComponentSearchCV(_BaseComponentSearch):
     """Evolutionary search for the best component-based algorithm.
 
     Implements the evolutionary algorithm of Jovanović et al. (2014) /
@@ -484,91 +742,27 @@ class ComponentSearchCV(MetaEstimatorMixin, BaseEstimator):
         for name in ("crossover_rate", "mutation_rate", "component_mutation_rate",
                      "parameter_phase"):
             fraction(name, getattr(self, name))
-        fraction("surrogate_size", self.surrogate_size, low_open=True)
-        fe = self.final_evaluation
-        if not (isinstance(fe, str) and fe == "auto") and (
-            not isinstance(fe, numbers.Integral) or isinstance(fe, bool) or fe < 0
-        ):
-            raise ValueError("final_evaluation must be 'auto' or an integer >= 0.")
+        self._check_common_params()
+
+    _step_name = "generation"
 
     def _stages(self):
         """Surrogate stages as a list of (label, surrogate, fraction of generations)."""
-        gens = self.surrogate_generations
-        many = isinstance(gens, (list, tuple))
-        fractions = [gens] if not many else list(gens)
-        for f in fractions:
-            if isinstance(f, bool) or not isinstance(f, numbers.Real) or not 0.0 <= f <= 1.0:
-                raise ValueError("surrogate_generations must be in [0, 1] (or a list of such).")
-        if sum(fractions) > 1.0 + 1e-9:
-            raise ValueError("The surrogate_generations fractions must sum to at most 1.")
-        if self.surrogate is None:
-            if many:
-                raise ValueError("A list of surrogate_generations needs a list of surrogates.")
-            if gens > 0:
-                return [("surrogate", FitnessSurrogate(sample_size=float(self.surrogate_size)),
-                         float(gens))]
-            return []
-        listed = isinstance(self.surrogate, (list, tuple))
-        surrogates = [FitnessSurrogate.coerce(p)
-                      for p in (self.surrogate if listed else [self.surrogate])]
-        if not surrogates or any(p is None for p in surrogates):
-            raise ValueError("surrogate must be a FitnessSurrogate, a dict or a non-empty "
-                             "list of them.")
-        if len(fractions) != len(surrogates):
-            raise ValueError("Give one surrogate_generations fraction per surrogate stage.")
-        if self.strategy == "evolutionary" and sum(fractions) == 0:
-            raise ValueError("surrogate is set but surrogate_generations is 0.")
-        labels = []
-        for i, p in enumerate(surrogates):
-            label = p.name or ("surrogate" if len(surrogates) == 1 else f"surrogate{i + 1}")
-            if label == FULL or label in labels:
-                raise ValueError(f"Duplicate or reserved surrogate name {label!r}.")
-            labels.append(label)
-        return [(lab, p, float(f)) for lab, p, f in zip(labels, surrogates, fractions)]
+        return self._surrogate_stages(self.surrogate_generations, "surrogate_generations",
+                                      self.strategy == "evolutionary")
 
-    def _levels(self, n_gen, stages):
-        """Fitness level of each generation."""
-        levels = [FULL] * n_gen
-        edge, start = 0.0, 0
-        for label, _, f in stages:
-            edge += f
-            stop = min(n_gen, int(round(edge * n_gen)))
-            levels[start:stop] = [label] * (stop - start)
-            start = max(start, stop)
-        return levels
+    def _n_final(self, last_level):
+        return 0 if last_level == FULL else max(3, self.population_size // 3)
 
-    def _build_space(self):
-        if self.search_space is None:
-            return search_space_from_catalogue(self.estimator)
-        if isinstance(self.search_space, dict):
-            return _space_from_dict(self.search_space, self.estimator)
-        genes = list(self.search_space)
-        if not genes or not all(isinstance(g, Gene) for g in genes):
-            raise TypeError("search_space must be None, a dict, or a list of Gene.")
-        return copy.deepcopy(genes)
+    def _search(self, X, y, rng, stages):
+        if self.strategy == "exhaustive":
+            self._fit_exhaustive(X, y, stages)
+        else:
+            self._fit_evolutionary(X, y, rng, stages)
 
     # ------------------------------------------------------------------
-    # Chromosomes: tuple over genes of (allele index, tuple of value indices)
+    # Operators
     # ------------------------------------------------------------------
-
-    def _random_gene(self, gene, rng, allele=None):
-        a = int(rng.integers(len(gene.alleles))) if allele is None else allele
-        values = tuple(int(rng.integers(len(gene.conditional[a][p])))
-                       for p in gene.parameter_names(a))
-        return (a, values)
-
-    def _random_chromosome(self, rng):
-        return tuple(self._random_gene(g, rng) for g in self.search_space_)
-
-    def _decode(self, chromosome):
-        params = {}
-        for gene, (a, values) in zip(self.search_space_, chromosome):
-            params[gene.name] = gene.alleles[a]
-            if values is None:
-                continue
-            for p, vi in zip(gene.parameter_names(a), values):
-                params[p] = gene.conditional[a][p][vi]
-        return params
 
     def _crossover(self, a, b, rng):
         mask = rng.random(len(a)) < 0.5
@@ -609,26 +803,6 @@ class ComponentSearchCV(MetaEstimatorMixin, BaseEstimator):
                     genes[gi] = (a, tuple(new_values))
         return tuple(genes)
 
-    # ------------------------------------------------------------------
-    # Data of a generation
-    # ------------------------------------------------------------------
-
-    def _fitness(self, population, X, y, generation, level, **info):
-        return self._evaluator.evaluate(population, self._decode, X, y, generation, level,
-                                        generation=generation, final=False, **info)
-
-    def _final_evaluation(self, X, y, last_level, n_steps):
-        """Re-evaluate the best algorithms of the last level with the full fitness."""
-        k = self.final_evaluation
-        if isinstance(k, str):
-            k = 0 if last_level == FULL else max(3, self.population_size // 3)
-        if k == 0:
-            return []
-        top = self._evaluator.ranking(last_level)[:k]
-        self._evaluator.evaluate(top, self._decode, X, y, n_steps, FULL,
-                                 generation=n_steps, final=True)
-        return top
-
     def _select(self, population, fitness, rng):
         n_rest = self.population_size - self.elitism
         order = np.argsort(-np.nan_to_num(fitness, nan=-np.inf), kind="stable")
@@ -642,63 +816,6 @@ class ComponentSearchCV(MetaEstimatorMixin, BaseEstimator):
         weights = weights / weights.sum()
         chosen = rng.choice(len(population), size=n_rest, replace=True, p=weights)
         return elites, [population[i] for i in chosen]
-
-    # ------------------------------------------------------------------
-    # Fit
-    # ------------------------------------------------------------------
-
-    def fit(self, X, y=None, **fit_params):
-        """Run the search on ``X`` (and ``y``) and refit the best algorithm."""
-        self._check_params()
-        tags = get_tags(self.estimator)
-        self._clusterer = tags.estimator_type == "clusterer"
-        self._classifier = tags.estimator_type == "classifier"
-        if not self._clusterer and y is None:
-            raise ValueError("y is required for supervised estimators.")
-        if not self._clusterer and self.scoring is not None:
-            check_scoring(self.estimator, self.scoring)
-        stages = self._stages()
-        self.search_space_ = self._build_space()
-        seed = int(check_random_state(self.random_state).randint(np.iinfo(np.int32).max))
-        rng = np.random.default_rng(seed)
-
-        self.history_ = []
-        self.surrogates_ = {label: surrogate for label, surrogate, _ in stages}
-        self._evaluator = FitnessEvaluator(
-            self.estimator, scoring=self.scoring, cv=self.cv, classifier=self._classifier,
-            clusterer=self._clusterer, surrogates=self.surrogates_, resample_cv=self.resample_cv,
-            cache=self.cache, error_score=self.error_score, n_jobs=self.n_jobs, seed=seed)
-        self.evaluations_ = self._evaluator.log
-        self.n_evaluations_ = self.n_cache_hits_ = 0
-        start = time.time()
-
-        if self.strategy == "exhaustive":
-            self._fit_exhaustive(X, y, stages)
-        else:
-            self._fit_evolutionary(X, y, rng, stages)
-
-        evaluator = self._evaluator
-        level = FULL if evaluator.candidates(FULL) else self.history_[-1]["phase"]
-        best, self.best_score_ = evaluator.best(level)
-        self.best_params_ = self._decode(best)
-        self.n_evaluations_ = evaluator.n_evaluations
-        self.n_cache_hits_ = evaluator.n_cache_hits
-        self.n_full_evaluations_ = sum(e["level"] == FULL for e in evaluator.log)
-        self.evaluation_time_ = evaluator.time_by_level()
-        self.search_time_ = time.time() - start
-        del self._evaluator
-
-        if self.refit:
-            self.best_estimator_ = clone(self.estimator).set_params(**self.best_params_)
-            if self._clusterer:
-                self.best_estimator_.fit(X, **fit_params)
-            else:
-                self.best_estimator_.fit(X, y, **fit_params)
-            if hasattr(self.best_estimator_, "n_features_in_"):
-                self.n_features_in_ = self.best_estimator_.n_features_in_
-            if hasattr(self.best_estimator_, "classes_"):
-                self.classes_ = self.best_estimator_.classes_
-        return self
 
     def _record(self, generation, phase, parameters_only, population, fitness):
         finite = fitness[np.isfinite(fitness)]
@@ -764,56 +881,375 @@ class ComponentSearchCV(MetaEstimatorMixin, BaseEstimator):
         self._record(0, level, False, population, fitness)
         self._final_evaluation(X, y, level, 1)
 
+
+# ---------------------------------------------------------------------------
+# Bayesian optimization
+# ---------------------------------------------------------------------------
+
+
+class BayesianComponentSearchCV(_BaseComponentSearch):
+    """Bayesian optimization search for the best component-based algorithm.
+
+    An alternative to the evolutionary search of :class:`ComponentSearchCV`
+    over the same search space (one gene per sub-problem: a component with
+    its own parameters). It follows sequential model-based optimization as in
+    SMAC (Hutter et al. 2011):
+
+    1. evaluate an initial design of random algorithms, balanced so that
+       every component of a gene appears about equally often;
+    2. fit a probabilistic regression model of the fitness on the evaluated
+       algorithms (by default a random forest over a numeric encoding of the
+       chromosome, whose trees' spread gives the uncertainty; categorical
+       components and conditional parameters are handled natively);
+    3. choose the next algorithm(s) by maximizing an acquisition function
+       (expected improvement by default) over random algorithms and a local
+       search over one-gene neighbours of the best ones;
+    4. evaluate them, add them to the data and repeat until ``n_iter``
+       evaluations are used.
+
+    Fitness evaluation (cross-validation, cache, re-drawn folds, surrogate
+    fitness) is shared with :class:`ComponentSearchCV` through
+    :class:`FitnessEvaluator`.
+
+    Parameters
+    ----------
+    estimator : estimator
+        Base estimator, e.g. :class:`~pywhibo.WhiBoTreeClassifier`.
+    search_space : dict or list of Gene, default=None
+        As in :class:`ComponentSearchCV`.
+    scoring : str, callable or None, default=None
+        As in :class:`ComponentSearchCV`.
+    cv : int, cross-validation generator or iterable, default=10
+        Folds of the full fitness.
+    n_iter : int, default=50
+        Budget: number of fitness evaluations, including the initial design
+        (and, with a surrogate schedule, the warm start of each stage), but
+        not the ``final_evaluation`` re-checks.
+    n_initial_points : int, default=10
+        Size of the initial random design.
+    model : {"random_forest", "extra_trees", "gaussian_process"} or regressor, \
+default="random_forest"
+        Regression model of the fitness. A scikit-learn regressor gives its
+        uncertainty by the spread of ``estimators_`` (tree ensembles) or by
+        ``predict(X, return_std=True)``.
+    acquisition : {"ei", "pi", "ucb"}, default="ei"
+        Expected improvement, probability of improvement or upper confidence
+        bound.
+    xi : float, default=0.01
+        Exploration margin of ``"ei"`` / ``"pi"``, in units of the standard
+        deviation of the observed fitness.
+    kappa : float, default=1.96
+        Exploration weight of ``"ucb"``.
+    n_candidates : int, default=500
+        Random algorithms scored by the acquisition function per proposal.
+    n_local_search : int, default=10
+        Starting points of the local search (half the best evaluated
+        algorithms, half the best random candidates); 0 disables it.
+    batch_size : int, default=1
+        Algorithms proposed per step (chosen with the "constant liar"
+        heuristic), evaluated in parallel with ``n_jobs``.
+    surrogate_iterations : float or list of float, default=0.0
+        Fraction of the budget ``n_iter`` evaluated with a surrogate fitness
+        (one fraction per stage for a schedule); the rest uses the full
+        fitness. The model is fitted on one fitness level at a time: each
+        new stage starts by re-evaluating the best ``n_initial_points``
+        algorithms of the previous stage.
+    surrogate_size : float in (0, 1], default=0.3
+        Sample fraction of the default surrogate (``surrogate=None``).
+    surrogate : FitnessSurrogate, dict, list of them, or None, default=None
+        As in :class:`ComponentSearchCV`.
+    final_evaluation : int or "auto", default="auto"
+        Number of best algorithms re-evaluated with the full fitness at the
+        end; the best algorithm is then chosen among them by the mean of all
+        their full evaluations. This guards against an algorithm that won
+        because of a lucky cross-validation split. ``"auto"`` is
+        ``max(3, n_iter // 20)`` when the last stage used a surrogate or the
+        folds are re-drawn (``resample_cv``), else 0.
+    resample_cv : bool, default=True
+        Draw new cross-validation folds in each step.
+    cache, refit, error_score, n_jobs, verbose, random_state
+        As in :class:`ComponentSearchCV`.
+
+    Attributes
+    ----------
+    best_params_, best_score_, best_estimator_, search_space_, evaluations_, \
+n_evaluations_, n_full_evaluations_, n_cache_hits_, surrogates_, \
+evaluation_time_, search_time_
+        As in :class:`ComponentSearchCV`; the steps are called ``iteration``
+        in ``evaluations_``.
+    history_ : list of dict
+        Per step: ``iteration``, ``phase`` ("initial", "model", "warm_start"
+        or "random"), ``level`` (fitness level), ``population`` (parameter
+        dicts of the evaluated algorithms), ``fitness``, ``acquisition``
+        (``None`` outside model steps), ``best`` (best fitness so far at the
+        level), ``mean`` and ``n_evaluations`` (evaluations used so far).
+
+    See Also
+    --------
+    ComponentSearchCV : evolutionary search over the same space.
+
+    References
+    ----------
+    Hutter F., Hoos H. H., Leyton-Brown K. (2011). Sequential model-based
+    optimization for general algorithm configuration. LION 5, 507-523.
+
+    Examples
+    --------
+    >>> from sklearn.datasets import load_iris
+    >>> from pywhibo import WhiBoTreeClassifier
+    >>> from pywhibo.search import BayesianComponentSearchCV
+    >>> X, y = load_iris(return_X_y=True)
+    >>> search = BayesianComponentSearchCV(
+    ...     WhiBoTreeClassifier(),
+    ...     search_space={"split_evaluation": ["gini", "gain_ratio", "distance"],
+    ...                   "pruning": {None: {}, "error_based": {"pruning_confidence": [0.1, 0.25]}}},
+    ...     n_iter=8, n_initial_points=4, cv=3, random_state=0).fit(X, y)
+    >>> search.best_score_ > 0.9
+    True
+    """
+
+    _step_name = "iteration"
+
+    def __init__(
+        self,
+        estimator,
+        search_space=None,
+        scoring=None,
+        cv=10,
+        n_iter=50,
+        n_initial_points=10,
+        model="random_forest",
+        acquisition="ei",
+        xi=0.01,
+        kappa=1.96,
+        n_candidates=500,
+        n_local_search=10,
+        batch_size=1,
+        surrogate_iterations=0.0,
+        surrogate_size=0.3,
+        surrogate=None,
+        final_evaluation="auto",
+        resample_cv=True,
+        cache=True,
+        refit=True,
+        error_score=-np.inf,
+        n_jobs=None,
+        verbose=0,
+        random_state=None,
+    ):
+        self.estimator = estimator
+        self.search_space = search_space
+        self.scoring = scoring
+        self.cv = cv
+        self.n_iter = n_iter
+        self.n_initial_points = n_initial_points
+        self.model = model
+        self.acquisition = acquisition
+        self.xi = xi
+        self.kappa = kappa
+        self.n_candidates = n_candidates
+        self.n_local_search = n_local_search
+        self.batch_size = batch_size
+        self.surrogate_iterations = surrogate_iterations
+        self.surrogate_size = surrogate_size
+        self.surrogate = surrogate
+        self.final_evaluation = final_evaluation
+        self.resample_cv = resample_cv
+        self.cache = cache
+        self.refit = refit
+        self.error_score = error_score
+        self.n_jobs = n_jobs
+        self.verbose = verbose
+        self.random_state = random_state
+
     # ------------------------------------------------------------------
-    # Delegation to the best estimator
+    # Validation
     # ------------------------------------------------------------------
 
-    @available_if(_estimator_has("predict"))
-    def predict(self, X):
-        check_is_fitted(self, "best_estimator_")
-        return self.best_estimator_.predict(X)
+    def _check_params(self):
+        def integer(name, low):
+            value = getattr(self, name)
+            if not isinstance(value, numbers.Integral) or isinstance(value, bool) or value < low:
+                raise ValueError(f"{name} must be an integer >= {low}, got {value!r}.")
 
-    @available_if(_estimator_has("predict_proba"))
-    def predict_proba(self, X):
-        check_is_fitted(self, "best_estimator_")
-        return self.best_estimator_.predict_proba(X)
+        integer("n_iter", 1)
+        integer("n_initial_points", 1)
+        integer("n_candidates", 1)
+        integer("n_local_search", 0)
+        integer("batch_size", 1)
+        if self.acquisition not in ("ei", "pi", "ucb"):
+            raise ValueError("acquisition must be 'ei', 'pi' or 'ucb'.")
+        if isinstance(self.model, str) and self.model not in (
+            "random_forest", "extra_trees", "gaussian_process"
+        ):
+            raise ValueError("model must be 'random_forest', 'extra_trees', "
+                             "'gaussian_process' or a regressor.")
+        for name in ("xi", "kappa"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, numbers.Real) or value < 0:
+                raise ValueError(f"{name} must be a number >= 0.")
+        self._check_common_params()
 
-    @available_if(_estimator_has("predict_log_proba"))
-    def predict_log_proba(self, X):
-        check_is_fitted(self, "best_estimator_")
-        return self.best_estimator_.predict_log_proba(X)
+    def _stages(self):
+        return self._surrogate_stages(self.surrogate_iterations, "surrogate_iterations", True)
 
-    @available_if(_estimator_has("decision_function"))
-    def decision_function(self, X):
-        check_is_fitted(self, "best_estimator_")
-        return self.best_estimator_.decision_function(X)
+    def _n_final(self, last_level):
+        if last_level != FULL or (self.resample_cv and not self._clusterer):
+            return max(3, self.n_iter // 20)
+        return 0
 
-    @available_if(_estimator_has("transform"))
-    def transform(self, X):
-        check_is_fitted(self, "best_estimator_")
-        return self.best_estimator_.transform(X)
+    def _choose_best(self, evaluator):
+        if self._final_top:  # the best of the re-checked algorithms
+            cands = self._final_top
+            means = np.nan_to_num([evaluator.mean_score(c, FULL) for c in cands], nan=-np.inf)
+            counts = [evaluator.n_scores(c, FULL) for c in cands]
+            i = max(range(len(cands)), key=lambda i: (means[i], counts[i], -i))
+            return cands[i], float(evaluator.mean_score(cands[i], FULL))
+        return super()._choose_best(evaluator)
 
-    @available_if(_estimator_has("score"))
-    def score(self, X, y=None):
-        check_is_fitted(self, "best_estimator_")
-        return self.best_estimator_.score(X, y)
+    # ------------------------------------------------------------------
+    # Search
+    # ------------------------------------------------------------------
 
-    def describe(self, format="text"):
-        """Component-by-component description of the best algorithm."""
-        check_is_fitted(self, "best_params_")
-        from .catalogue import describe
+    def _space_size(self):
+        return int(np.prod([float(g.size) for g in self.search_space_]))
 
-        best = getattr(self, "best_estimator_", None)
-        if best is None:
-            best = clone(self.estimator).set_params(**self.best_params_)
-        return describe(best, format=format)
+    def _initial_design(self, n, rng):
+        """``n`` distinct random chromosomes, each gene's alleles balanced."""
+        genes = self.search_space_
+        n = min(n, self._space_size())
+        orders = [rng.permutation(np.resize(rng.permutation(len(g.alleles)), n))
+                  for g in genes]
+        design = []
+        for i in range(n):
+            chrom = tuple(self._random_gene(g, rng, int(orders[gi][i]))
+                          for gi, g in enumerate(genes))
+            design.append(chrom)
+        design = list(dict.fromkeys(design))
+        tries = 0
+        while len(design) < n and tries < 100 * n:
+            design = list(dict.fromkeys(design + [self._random_chromosome(rng)]))
+            tries += 1
+        return design
 
-    def __sklearn_tags__(self):
-        tags = super().__sklearn_tags__()
-        sub = get_tags(self.estimator)
-        tags.estimator_type = sub.estimator_type
-        tags.classifier_tags = copy.deepcopy(sub.classifier_tags)
-        tags.regressor_tags = copy.deepcopy(sub.regressor_tags)
-        tags.input_tags = copy.deepcopy(sub.input_tags)
-        tags.target_tags.required = sub.target_tags.required
-        return tags
+    def _random_unseen(self, rng, seen, n):
+        out, tries = [], 0
+        while len(out) < n and tries < 20 * n + 100:
+            c = self._random_chromosome(rng)
+            if c not in seen and c not in out:
+                out.append(c)
+            tries += 1
+        return out
+
+    def _maximize(self, model, rng, seen):
+        """Unseen chromosome with the highest acquisition value (and that value)."""
+        def score(chroms):
+            mu, sigma = model.predict(self._encoder.transform(chroms))
+            return acquisition(mu, sigma, model.best_, self.acquisition, self.xi, self.kappa)
+
+        pool = list(dict.fromkeys(self._random_chromosome(rng) for _ in range(self.n_candidates)))
+        values = dict(zip(pool, score(pool)))
+        n_start = self.n_local_search
+        if n_start:
+            evaluated = self._observed_order
+            by_value = sorted(pool, key=lambda c: -values[c])
+            starts = list(dict.fromkeys(evaluated[: (n_start + 1) // 2]
+                                        + by_value[: n_start // 2]))
+            current = {}
+            for s in starts:
+                current[s] = values[s] if s in values else -np.inf
+            for _ in range(50):  # steps of the local searches, run together
+                moves = {s: neighbours(s, self.search_space_, rng) for s in current}
+                new = list(dict.fromkeys(c for nb in moves.values() for c in nb
+                                         if c not in values))
+                if new:
+                    values.update(zip(new, score(new)))
+                nxt = {}
+                for s, value in current.items():
+                    best = max(moves[s], key=lambda c: values[c], default=None)
+                    if best is not None and values[best] > value:
+                        nxt[best] = max(values[best], nxt.get(best, -np.inf))
+                if not nxt:
+                    break
+                current = nxt
+        ranked = sorted((c for c in values if c not in seen), key=lambda c: -values[c])
+        if not ranked:
+            return None, None
+        return ranked[0], float(values[ranked[0]])
+
+    def _propose(self, q, level, rng):
+        """Up to ``q`` new chromosomes for ``level`` (constant liar for q > 1)."""
+        evaluator = self._evaluator
+        chroms = evaluator.candidates(level)
+        scores = np.array([evaluator.mean_score(c, level) for c in chroms], dtype=float)
+        seen = set(chroms)
+        finite = scores[np.isfinite(scores)]
+        if len(finite) == 0:  # nothing to learn from yet
+            return self._random_unseen(rng, seen, q), None
+        lie = float(finite.mean())
+        self._observed_order = [chroms[i] for i in np.argsort(-np.nan_to_num(
+            scores, nan=-np.inf), kind="stable")]
+        chosen, values = [], []
+        X_obs = self._encoder.transform(chroms)
+        y_obs = list(scores)
+        for _ in range(q):
+            model = FitnessModel(self.model, random_state=int(rng.integers(2**31 - 1)))
+            Xq = X_obs if not chosen else np.vstack([X_obs, self._encoder.transform(chosen)])
+            model.fit(Xq, y_obs + [lie] * len(chosen))
+            cand, value = self._maximize(model, rng, seen | set(chosen))
+            if cand is None:
+                break
+            chosen.append(cand)
+            values.append(value)
+        return chosen, values
+
+    def _record(self, step, phase, level, population, fitness, acq, n_used):
+        evaluator = self._evaluator
+        finite = fitness[np.isfinite(fitness)]
+        best_so_far = evaluator.best(level)[1]
+        entry = dict(
+            iteration=step,
+            phase=phase,
+            level=level,
+            population=[self._decode(c) for c in population],
+            fitness=fitness.tolist(),
+            acquisition=acq,
+            best=best_so_far,
+            mean=float(np.mean(finite)) if len(finite) else float("nan"),
+            n_evaluations=n_used,
+        )
+        self.history_.append(entry)
+        if self.verbose:
+            print(f"[BayesianComponentSearchCV] iteration {step:3d} ({phase}, {level}): "
+                  f"best={best_so_far:.4f} evaluations={n_used}")
+
+    def _search(self, X, y, rng, stages):
+        self._encoder = ChromosomeEncoder(self.search_space_)
+        levels = self._levels(self.n_iter, stages)
+        used, step, previous = 0, 0, None
+        try:
+            while used < self.n_iter:
+                level = levels[used]
+                end = next((i for i in range(used, self.n_iter) if levels[i] != level),
+                           self.n_iter)
+                if level != previous:
+                    n = min(self.n_initial_points, end - used)
+                    if previous is None:
+                        batch, phase = self._initial_design(n, rng), "initial"
+                    else:
+                        batch, phase = self._evaluator.ranking(previous)[:n], "warm_start"
+                    acq = None
+                    previous = level
+                else:
+                    batch, acq = self._propose(min(self.batch_size, end - used), level, rng)
+                    phase = "model" if acq is not None else "random"
+                if not batch:  # the whole space has been evaluated
+                    break
+                fitness = self._fitness(batch, X, y, step, level)
+                used += len(batch)
+                self._record(step, phase, level, batch, fitness, acq, used)
+                step += 1
+            self._final_evaluation(X, y, previous, step)
+        finally:
+            del self._encoder
+            self.__dict__.pop("_observed_order", None)
