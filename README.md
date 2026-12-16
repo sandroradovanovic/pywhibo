@@ -314,9 +314,12 @@ WhiBoTreeClassifier(split_evaluation=purity_gain)
   `inertia_` is the sum of distances (not squared distances as in `KMeans`).
 * **Speed:**
   * With numba installed (`pip install pywhibo[fast]`), the binary numerical split
-    search of the ID3, C4.5, CART, CHAID and Mantaras evaluations runs in a compiled,
-    multi-threaded kernel (`engine="auto"`). Fitting 20 000 x 20 then takes about
-    0.25 s, against 0.5 s for scikit-learn and 1.3 s for the NumPy engine.
+    search of the ID3, C4.5, CART, CHAID and Mantaras evaluations, and of the
+    regression tree's `squared_error`, `friedman_mse` and `newton_gain`, runs in a
+    compiled, multi-threaded kernel (`engine="auto"`). Fitting 20 000 x 20 then takes
+    about 0.25 s, against 0.5 s for scikit-learn and 1.3 s for the NumPy engine. The
+    gradient boosting presets gain about 5x (`gbm`, 100 rounds on 20 000 x 20: 6 s,
+    against 11 s for scikit-learn's `GradientBoostingRegressor`).
   * Both engines build identical trees, also with sample weights.
   * The first fit compiles the kernel (about 5 s, once; cached on disk).
   * For clustering, numba runs the `"online"` and `"medoid"` updates.

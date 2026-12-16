@@ -482,7 +482,8 @@ class _BaseWhiBoTree(BaseEstimator):
             self._leaf_fn = _bind_options(self._leaf_fn, options)
         if self.min_weight_leaf > 0:
             self._criterion = self._with_min_weight_leaf(self._criterion)
-            self._numba_criterion = None  # the kernel knows only min_samples_leaf
+            if self._is_classifier_tree:
+                self._numba_criterion = None  # the classification kernel lacks min_weight_leaf
 
         index = np.flatnonzero(w > 0)
         grow_idx, prune_idx = index, None
@@ -902,10 +903,20 @@ class _BaseWhiBoTree(BaseEstimator):
         if not size_ok.any():
             return []
         if self._numba_criterion is not None:
-            scores, thresholds = _numba.best_numerical_splits(
-                X, idx, features, y[idx], counts, min_leaf, self._numba_criterion,
-                TIE_TOLERANCE, None if self._unit_weights else wn,
-            )
+            weights = None if self._unit_weights else wn
+            if self._is_classifier_tree:
+                scores, thresholds = _numba.best_numerical_splits(
+                    X, idx, features, y[idx], counts, min_leaf, self._numba_criterion,
+                    TIE_TOLERANCE, weights,
+                )
+            else:
+                clamp = not self._unit_weights and bool(
+                    (self._sample_stats(y, idx, wn) >= 0).all())
+                scores, thresholds = _numba.best_regression_splits(
+                    X, idx, features, y[idx], counts, min_leaf, self._numba_criterion,
+                    TIE_TOLERANCE, weights, min_weight=self.min_weight_leaf,
+                    reg_lambda=self.reg_lambda, reg_alpha=self.reg_alpha, clamp=clamp,
+                )
             return [
                 (scores[i], int(features[i]), [float(thresholds[i])], None)
                 for i in np.flatnonzero(np.isfinite(scores))
@@ -1823,6 +1834,12 @@ default="error"
     pruning_fraction, ccp_alpha, pruning_folds, critical_gain
         Parameters of the pruning components.
     categorical_features : "auto", None, array-like of int, str or bool, default="auto"
+    engine : {"auto", "numpy", "numba"}, default="auto"
+        Implementation of the binary numerical split search. ``"numba"`` uses a
+        compiled, multi-threaded kernel (requires ``numba``, e.g.
+        ``pip install pywhibo[fast]``) for ``squared_error``, ``friedman_mse``
+        and ``newton_gain``; ``"auto"`` uses it when numba is installed. Both
+        engines build the same trees.
     random_state : int, RandomState instance or None, default=None
 
     Examples
@@ -1875,6 +1892,7 @@ default="error"
         pruning_leaves=None,
         critical_gain=0.0,
         categorical_features="auto",
+        engine="auto",
         random_state=None,
     ):
         self.criterion = criterion
@@ -1907,6 +1925,7 @@ default="error"
         self.pruning_leaves = pruning_leaves
         self.critical_gain = critical_gain
         self.categorical_features = categorical_features
+        self.engine = engine
         self.random_state = random_state
 
     def _setup_components(self):
@@ -1921,6 +1940,9 @@ default="error"
 
         self._criterion = CRITERION.get(self.criterion)
         self._numba_criterion = None
+        if self.engine != "numpy" and _numba.AVAILABLE and isinstance(self.criterion, str):
+            self._numba_criterion = _numba.REGRESSION_CRITERION_IDS.get(
+                CRITERION.canonical(self.criterion))
         specs = self.numerical_split if isinstance(self.numerical_split, (list, tuple)) else [
             self.numerical_split]
         self._num_splitters = []
@@ -1946,6 +1968,10 @@ default="error"
     def fit(self, X, y, sample_weight=None):
         """Grow, prune and label the regression tree on ``X`` and ``y``."""
         self._check_common_params()
+        if self.engine not in ("auto", "numpy", "numba"):
+            raise ValueError("engine must be 'auto', 'numpy' or 'numba'.")
+        if self.engine == "numba" and not _numba.AVAILABLE:
+            raise ImportError("engine='numba' requires numba: pip install numba")
         for name in ("reg_lambda", "reg_alpha"):
             value = getattr(self, name)
             if not isinstance(value, numbers.Real) or not value >= 0 or not np.isfinite(value):

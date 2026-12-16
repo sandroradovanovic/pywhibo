@@ -37,6 +37,9 @@ listed under **Changed**.
   where every split learns the branch of the missing values. The ensembles accept missing
   values when their members do (not with `rotation`), and the `xgboost` presets use it; they
   reproduce XGBoost with missing values in training and in new data.
+- `engine` parameter of `WhiBoTreeRegressor`: with numba installed, a compiled,
+  multi-threaded split search for `squared_error`, `friedman_mse` and `newton_gain`
+  (identical trees; gradient boosting about 5x faster).
 - `search_space_from_catalogue` lets an estimator restructure its genes; the ensemble
   classifier nests the combination and ensemble pruning under the non-gradient
   reweighting components, so searches only build valid ensembles.

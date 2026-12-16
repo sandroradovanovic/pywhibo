@@ -202,6 +202,17 @@ absolute (an attribute on the registered function), and the tree will use it as 
     data, train and new data, weighted and not: classifiers on all 100 rounds, regressor
     on all rounds in most runs, one run diverging at round 64 at a float32 near tie
     (gains equal to 1e-6 relative).
+* Phase 5 (done): `_numba.best_regression_splits` (squared_error, friedman_mse,
+  newton_gain, with min_weight_leaf, reg_lambda/alpha and the non-negative clamp), the
+  regressor's `engine` parameter. Same operation order as NumPy: trees are bitwise
+  identical in all tested configurations. Timings (s; tree depth 8; presets 100 rounds):
+
+  | n x d | tree numpy | tree numba | xgboost numpy | xgboost numba | XGBRegressor exact | gbm numpy | gbm numba | sklearn GBR |
+  |---|---|---|---|---|---|---|---|---|
+  | 2 000 x 10 | 0.09 | 0.04 | 2.98 | 1.92 | 1.26 | 1.12 | 0.57 | 0.48 |
+  | 20 000 x 20 | 0.63 | 0.14 | 53.2 | 10.7 | 1.53 | 25.3 | 5.6 | 11.4 |
+
+  The rest of the time is Python node handling (`_apply_split`, routing, prediction).
 
 ## Phases
 

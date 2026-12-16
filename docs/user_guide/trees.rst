@@ -1594,8 +1594,8 @@ to its float32 precision:
        reg = WhiBoTreeRegressor(**kw)
        print(kw, cross_val_score(reg, X, y, cv=5, scoring="r2").mean().round(3))
 
-The regressor has no ``remove_insignificant``, ``leaf_label``,
-``class_weight`` or ``engine`` parameter, and the classification-only
+The regressor has no ``remove_insignificant``, ``leaf_label`` or
+``class_weight`` parameter, and the classification-only
 components (``multiway_mdl``, ``chaid``, the significance-based attribute
 selections and the PEP, EBP, minimum error, critical value (by quantile) and Fisher
 pruning)
@@ -1822,8 +1822,13 @@ Speed
 * The binary numerical split search is the hot loop. With numba installed
   (``pip install pywhibo[fast]``), ``engine="auto"`` uses a compiled,
   multi-threaded kernel for the ``information_gain``, ``gain_ratio``,
-  ``gini``, ``chi_square`` and ``distance`` evaluations; both engines build
-  the same trees. Other evaluations and split components use NumPy.
+  ``gini``, ``chi_square`` and ``distance`` evaluations, and in the
+  regression tree for ``squared_error``, ``friedman_mse`` and ``newton_gain``
+  (with ``min_weight_leaf``, ``reg_lambda`` and ``reg_alpha``); both engines
+  build the same trees. Other evaluations and split components use NumPy.
+  Gradient boosting fits hundreds of regression trees, so it gains most: the
+  ``xgboost`` ensemble preset (100 rounds, 20 000 x 20) takes about 11 s
+  instead of 53 s, and the ``gbm`` preset about 6 s instead of 25 s.
 * ``numerical_split="quantile"`` reduces the candidates on large nodes;
   ``attribute_selection="significance"`` searches one attribute per node.
 * ``categorical_split="binary"`` is exponential up to

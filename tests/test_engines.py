@@ -118,3 +118,104 @@ def test_cluster_engine_validation():
     if not cluster_numba.AVAILABLE:
         with pytest.raises(ImportError, match="numba"):
             WhiBoClustering(engine="numba").fit(X)
+
+
+# ---------------------------------------------------------------------------
+# Regression tree kernel
+# ---------------------------------------------------------------------------
+
+
+def _regression_signature(tree):
+    out, queue = [], deque([tree.tree_])
+    while queue:
+        node = queue.popleft()
+        out.append((node.feature, node.threshold, node.score, node.default_child,
+                    tuple(node.counts)))
+        if not node.is_leaf:
+            queue.extend(node.children)
+    return out
+
+
+def _regression_data(seed, missing=False):
+    rng = np.random.default_rng(seed)
+    X = rng.normal(size=(500, 7))
+    X[:, 3] = np.round(X[:, 3])  # repeated values
+    y = X[:, 0] ** 2 + X[:, 1] + rng.normal(size=500)
+    if missing:
+        X[rng.random(X.shape) < 0.1] = np.nan
+    return X, y, rng.uniform(0.2, 3.0, size=500)
+
+
+@needs_numba
+@pytest.mark.parametrize("criterion", ["squared_error", "friedman_mse", "newton_gain"])
+@pytest.mark.parametrize("weighted", [False, True])
+@pytest.mark.parametrize("params", [
+    {},
+    {"min_weight_leaf": 3.0},
+    {"min_samples_leaf": 5},
+    {"missing_values": "learned_direction"},
+    {"max_leaf_nodes": 20},
+])
+def test_regression_engines_build_identical_trees(criterion, weighted, params):
+    from pywhibo import WhiBoTreeRegressor
+
+    X, y, w = _regression_data(0, missing="missing_values" in params)
+    sw = w if weighted else None
+    trees = [WhiBoTreeRegressor(criterion=criterion, max_depth=8, engine=engine,
+                                **params).fit(X, y, sample_weight=sw)
+             for engine in ("numpy", "numba")]
+    assert _regression_signature(trees[0]) == _regression_signature(trees[1])
+
+
+@needs_numba
+@pytest.mark.parametrize("reg", [{"reg_lambda": 1.0}, {"reg_lambda": 1.0, "reg_alpha": 0.5}])
+def test_regression_engines_newton_regularisation(reg):
+    from pywhibo import WhiBoTreeRegressor
+
+    X, y, w = _regression_data(1)
+    trees = [WhiBoTreeRegressor(criterion="newton_gain", leaf_prediction="newton", max_depth=6,
+                                engine=engine, **reg).fit(X, y, sample_weight=w)
+             for engine in ("numpy", "numba")]
+    assert _regression_signature(trees[0]) == _regression_signature(trees[1])
+
+
+@needs_numba
+def test_regression_kernel_nonnegative_targets():
+    # Non-negative statistics are clamped at zero in both engines.
+    from pywhibo import WhiBoTreeRegressor
+
+    X, y, w = _regression_data(2)
+    y = np.abs(y)
+    trees = [WhiBoTreeRegressor(criterion="poisson", max_depth=5, engine=engine).fit(
+        X, y, sample_weight=w) for engine in ("numpy", "numba")]
+    assert _regression_signature(trees[0]) == _regression_signature(trees[1])
+    trees = [WhiBoTreeRegressor(max_depth=8, engine=engine).fit(X, y, sample_weight=w)
+             for engine in ("numpy", "numba")]
+    assert _regression_signature(trees[0]) == _regression_signature(trees[1])
+
+
+@needs_numba
+def test_boosting_presets_identical_across_engines():
+    from pywhibo import WhiBoEnsembleClassifier, WhiBoEnsembleRegressor
+
+    X, y, _ = _regression_data(3)
+    for preset in ("gbm", "xgboost"):
+        preds = [WhiBoEnsembleRegressor.from_preset(
+            preset, n_estimators=15, base_params={"engine": engine}).fit(X, y).predict(X)
+            for engine in ("numpy", "numba")]
+        np.testing.assert_array_equal(*preds)
+    yc = (y > np.median(y)).astype(int)
+    probas = [WhiBoEnsembleClassifier.from_preset(
+        "xgboost", n_estimators=15, base_params={"engine": engine}).fit(X, yc).predict_proba(X)
+        for engine in ("numpy", "numba")]
+    np.testing.assert_array_equal(*probas)
+
+
+def test_regression_engine_validation():
+    from pywhibo import WhiBoTreeRegressor
+
+    X, y, _ = _regression_data(4)
+    with pytest.raises(ValueError, match="engine"):
+        WhiBoTreeRegressor(engine="fortran").fit(X, y)
+    # criteria without a kernel fall back to NumPy
+    WhiBoTreeRegressor(criterion="anova_f", max_depth=3, engine="auto").fit(X, y)
