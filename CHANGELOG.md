@@ -9,6 +9,11 @@ listed under **Changed**.
 
 ## [Unreleased]
 
+### Added
+
+- Milan Vukićević as an author (package metadata, `CITATION.cff`, README, documentation and
+  slides).
+
 ## [0.5.2] - 2026-12-15
 
 ### Added

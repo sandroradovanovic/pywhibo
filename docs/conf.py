@@ -10,7 +10,7 @@ sys.path.insert(0, str(HERE.parent / "src"))
 import pywhibo  # noqa: E402
 
 project = "pywhibo"
-author = "Sandro Radovanović, Miloš Jovanović"
+author = "Sandro Radovanović, Miloš Jovanović, Milan Vukićević"
 copyright = "2026, " + author
 release = pywhibo.__version__
 version = ".".join(release.split(".")[:2])

@@ -9,7 +9,7 @@ description = "White-box, component-based machine learning (trees, clustering, r
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "GPL-3.0-or-later" }
-authors = [{ name = "Sandro Radovanović" }, { name = "Miloš Jovanović" }]
+authors = [{ name = "Sandro Radovanović" }, { name = "Miloš Jovanović" }, { name = "Milan Vukićević" }]
 keywords = ["machine learning", "scikit-learn", "decision trees", "clustering", "rule induction",
             "ensembles", "nearest neighbours", "bayesian networks", "white-box", "whibo",
             "component-based", "algorithm design"]

@@ -10,7 +10,7 @@ White-box, component-based machine learning for scikit-learn: a Python port and
 extension of the [WhiBo](https://whibo.fon.bg.ac.rs) framework (Faculty of
 Organizational Sciences, University of Belgrade).
 
-Authors: Sandro Radovanović, Miloš Jovanović · [Documentation](https://pywhibo.readthedocs.io) · [Source](https://github.com/sandroradovanovic/pywhibo) · [Slides](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/) · [Changelog](https://github.com/sandroradovanovic/pywhibo/blob/main/CHANGELOG.md) · [Contributing](https://github.com/sandroradovanovic/pywhibo/blob/main/CONTRIBUTING.md)
+Authors: Sandro Radovanović, Miloš Jovanović, Milan Vukićević · [Documentation](https://pywhibo.readthedocs.io) · [Source](https://github.com/sandroradovanovic/pywhibo) · [Slides](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/) · [Changelog](https://github.com/sandroradovanovic/pywhibo/blob/main/CHANGELOG.md) · [Contributing](https://github.com/sandroradovanovic/pywhibo/blob/main/CONTRIBUTING.md)
 
 In WhiBo an algorithm is not a black box but an assembly of *reusable components*, one
 per sub-problem. Classic algorithms (ID3, C4.5, CART, CHAID, k-means, X-means, CN2,
@@ -306,13 +306,13 @@ WhiBoTreeClassifier(split_evaluation=purity_gain)
 
 If you use pywhibo in your research, please cite it as:
 
-> Radovanović, S., & Jovanović, M. (2026). *pywhibo: component-based (white-box) machine learning
+> Radovanović, S., Jovanović, M., & Vukićević, M. (2026). *pywhibo: component-based (white-box) machine learning
 > algorithms for Python* (Version 0.5.2) [Computer software].
 > https://github.com/sandroradovanovic/pywhibo
 
 ```bibtex
 @software{radovanovic_pywhibo_2026,
-  author  = {Radovanović, Sandro and Jovanović, Miloš},
+  author  = {Radovanović, Sandro and Jovanović, Miloš and Vukićević, Milan},
   title   = {pywhibo: component-based (white-box) machine learning algorithms for Python},
   year    = {2026},
   version = {0.5.2},
