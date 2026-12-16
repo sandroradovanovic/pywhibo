@@ -9,16 +9,12 @@ listed under **Changed**.
 
 ## [Unreleased]
 
-### Added
-
-- Milan Vukićević as an author (package metadata, `CITATION.cff`, README, documentation and
-  slides).
-
-## [0.5.2] - 2026-12-15
+## [0.5.2] - 2026-12-16
 
 ### Added
 
-- Miloš Jovanović as an author (package metadata, `CITATION.cff`, README and documentation).
+- Miloš Jovanović and Milan Vukićević as authors (package metadata, `CITATION.cff`, README,
+  documentation and slides).
 
 - `CHANGELOG.md`, contributing guidelines, issue and pull request templates, and a test
   workflow that runs on every push and pull request.
