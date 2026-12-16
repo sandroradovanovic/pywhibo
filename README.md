@@ -63,7 +63,7 @@ Runnable examples are in [examples/](examples/); the Sphinx documentation is in
 | Create split (oblique) | `oblique_split` | `None` (axis-parallel), `"oc1"` (OC1), `"cart_lc"` (CART-LC), `"householder"` (HHCART), `"lda"`, `"logistic"`, `"random_projection"` (Forest-RC/SPORF); `max_oblique_features`, `oblique_trials` |
 | Create split (categorical) | `categorical_split` | `"binary"` (CART), `"multiway"` (ID3/C4.5), `"significant"` (CHAID), `"pca_ordering"` (Coppersmith et al.), `"all"`, a list |
 | Evaluate split | `split_evaluation` | `"information_gain"`, `"gain_ratio"`, `"gini"`, `"chi_square"`, `"distance"` (Mantaras), `"hellinger"` (HDDT), `"ccp"`, `"ccp_gini"` (CCPDT), `"twoing"`, `"dkm"`, `"g_statistic"`, `"kolmogorov_smirnov"`, `"misclassification"`, `"tsallis"`, `"renyi"` (`entropy_order`), `"grassberger"`, `"asymmetric_entropy"`, `"auc"` (AUCsplit), `"bayes"` (Buntine) |
-| Handle missing values | `missing_values` | `"error"`, `"impute"`, `"majority"`, `"c45"` (fractional cases), `"surrogate"` (CART) |
+| Handle missing values | `missing_values` | `"error"`, `"impute"`, `"majority"`, `"c45"` (fractional cases), `"surrogate"` (CART), `"learned_direction"` (XGBoost) |
 | Stop criteria | `max_depth`, `min_samples_split`, `min_samples_leaf`, `min_weight_leaf`, `min_gain`, `stop_alpha`, `max_leaf_nodes` (best-first), `max_purity` | |
 | Label leaf | `leaf_label` | `"majority"`, `"laplace"`, `"m_estimate"`, `"naive_bayes"` (NBTree), `"logistic"` (LMT) |
 | Prune tree | `pruning` | `None`, `"pessimistic"`, `"error_based"` (C4.5), `"reduced_error"`, `"cost_complexity"`, `"cv_cost_complexity"` (CART, 1-SE), `"minimum_error"`, `"critical_value"`, `"critical_gain"` (XGBoost gamma), `"fisher"` (CCPDT), `"mdl"`, `"optimal_size"` (OPT, `pruning_leaves`) |
@@ -305,8 +305,10 @@ WhiBoTreeClassifier(split_evaluation=purity_gain)
   * Trees support them through `missing_values`; the default `"error"` refuses them.
   * Bayesian classifiers skip them when counting.
   * Rule conditions are never satisfied by a missing value.
-  * Clustering, kNN and ensembles need complete data. Ensemble members get a float
-    matrix, so categorical columns must be encoded first.
+  * Clustering and kNN need complete data. Ensembles accept missing values when their
+    members do (for example `missing_values="learned_direction"`, used by the `xgboost`
+    presets). Ensemble members get a float matrix, so categorical columns must be
+    encoded first.
 * **Clustering:** with `max_clusters` set, `n_clusters` is the *minimum* and
   `n_clusters_` may be larger. `cluster_centers_` live in the normalized space, and
   `inertia_` is the sum of distances (not squared distances as in `KMeans`).

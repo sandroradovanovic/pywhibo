@@ -188,6 +188,20 @@ absolute (an attribute on the registered function), and the tree will use it as 
     multiclass log loss, exponential, with and without weights); `xgboost` =
     `XGBClassifier(exact)` to ~1e-7 on all rounds tested (binary and multiclass, weighted
     and not).
+* Phase 4 (done): `missing_values="learned_direction"` in both trees (`_learned_direction_split`
+  in `tree/_tree.py`; a split tuple may carry the default child as a sixth element).
+  * XGBoost exact conventions copied: candidates enumerated as forward (missing right,
+    lowest threshold wins ties), then known-vs-missing, then backward (missing left,
+    highest threshold wins). The known-vs-missing threshold is `max + |max| + 1e-6`.
+    Splits without missing values default left, right when the column had missing values
+    anywhere in training (XGBoost only runs the forward pass for such columns).
+  * Categorical splits: missing values join the group where they score best.
+  * Ensembles pass NaN through when `get_tags(base).input_tags.allow_nan` and the feature
+    sampling is not rotation (`members_accept_nan` in `_boosting.py`); tags follow.
+  * Parity found: one tree to ~1e-8 (depth 1-5); `xgboost` presets on 20-50 % missing
+    data, train and new data, weighted and not: classifiers on all 100 rounds, regressor
+    on all rounds in most runs, one run diverging at round 64 at a float32 near tie
+    (gains equal to 1e-6 relative).
 
 ## Phases
 

@@ -464,7 +464,11 @@ class _BaseWhiBoTree(BaseEstimator):
         self._n_categories = [0 if c is None else len(c) for c in self.categories_]
         self._has_missing = bool(np.isnan(X).any() or (
             X[:, self.categorical_features_] < 0).any()) if self._missing in (
-            "majority", "c45", "surrogate") else False
+            "majority", "c45", "surrogate", "learned_direction") else False
+        # Columns with a missing value anywhere in the training data (learned_direction's
+        # default for splits that saw no missing value, as in XGBoost).
+        self._column_missing = np.isnan(X).any(axis=0) | (
+            self.categorical_features_ & (X < 0).any(axis=0))
         self._unit_weights = bool(np.all(w == 1.0))
         self._class_prior = (np.bincount(y, weights=w, minlength=self._n_targets) / w.sum()
                              if self._is_classifier_tree else None)
@@ -640,6 +644,9 @@ class _BaseWhiBoTree(BaseEstimator):
             candidates += self._numerical_candidates(X, y, idx, wn, node.counts, complete_numeric)
             total = wn.sum()
             for j in numeric[np.asarray(incomplete, dtype=bool)]:
+                if self._missing == "learned_direction":
+                    candidates += self._learned_direction_split(X, y, idx, wn, node.counts, j)
+                    continue
                 known = ~np.isnan(X[idx, j])
                 if known.sum() < 2:
                     continue
@@ -655,6 +662,9 @@ class _BaseWhiBoTree(BaseEstimator):
                     kidx, kw = idx[known], wn[known]
                     found = self._categorical_candidates(X[kidx, j], j, y, kidx, kw,
                                                          self._stats(y, kidx, kw))
+                    if self._missing == "learned_direction":
+                        found = self._categorical_direction(found, X, y, idx, wn, node.counts,
+                                                            known)
                     candidates += self._scale_for_missing(found, kw.sum() / total)
         else:
             candidates += self._numerical_candidates(X, y, idx, wn, node.counts, numeric)
@@ -667,10 +677,9 @@ class _BaseWhiBoTree(BaseEstimator):
             # induce the same branch table) are ties, broken by the lowest feature index.
             top = max(c[0] for c in candidates)
             tolerance = TIE_TOLERANCE * max(1.0, abs(top))
-            score, j, thresholds, groups = min(
-                (c for c in candidates if c[0] >= top - tolerance), key=lambda c: c[1]
-            )
-            split = (float(score), int(j), thresholds, groups, None)
+            best = min((c for c in candidates if c[0] >= top - tolerance), key=lambda c: c[1])
+            # A fifth element is the child that missing values follow (learned_direction).
+            split = (float(best[0]), int(best[1]), best[2], best[3], None, *best[4:])
         if self._oblique is not None:
             oblique = self._oblique_candidate(X, y, idx, wn, node, numeric, candidates)
             # An oblique split must beat the best axis-parallel one (simpler splits win ties).
@@ -752,7 +761,7 @@ class _BaseWhiBoTree(BaseEstimator):
 
     def _configure(self, node, split):
         """Store ``split`` in ``node``; returns the node."""
-        score, feature, thresholds, groups, oblique = split
+        score, feature, thresholds, groups, oblique = split[:5]
         node.feature, node.score, node.oblique = feature, score, oblique
         if thresholds is not None:
             if len(thresholds) == 1:
@@ -765,6 +774,97 @@ class _BaseWhiBoTree(BaseEstimator):
             for g, codes in enumerate(groups):
                 node.lut[codes] = g
         return node
+
+    def _learned_direction_split(self, X, y, idx, wn, counts, j):
+        """Best binary split of numerical feature ``j`` with a learned missing-value direction.
+
+        Every threshold is scored twice, with the node's missing values in the left and in
+        the right child, and once more the split of the known from the missing values
+        (sparsity-aware split finding; Chen & Guestrin, 2016). Ties are resolved as in
+        XGBoost's exact method: missing right with the lowest threshold first, then the
+        known/missing split, then missing left with the highest threshold.
+        Returns ``[(score, j, [threshold], None, default_child)]`` or ``[]``.
+        """
+        col = X[idx, j]
+        known = ~np.isnan(col)
+        n_missing = int((~known).sum())
+        kidx, kw = idx[known], wn[known]
+        order = np.argsort(col[known], kind="mergesort")
+        values = col[known][order]
+        nk = len(values)
+        if nk == 0:
+            return []
+        stats = self._sample_stats(y, kidx[order], kw[order])
+        missing_stats = self._sample_stats(y, idx[~known], wn[~known])
+        missing = missing_stats.sum(axis=0)
+        known_total = stats.sum(axis=0)
+        n, min_leaf = len(idx), self.min_samples_leaf
+        left = np.cumsum(stats, axis=0)[:-1]            # t + 1 smallest known values
+        sizes = np.arange(1, nk)
+        # Statistics that cannot be negative (class counts) are kept so despite rounding.
+        nonnegative = bool((stats >= 0).all() and (missing_stats >= 0).all())
+        # Missing right (default 1), missing left (default 0), known left / missing right.
+        lefts = [left, left + missing, known_total[None, :]]
+        rights = [counts - left, known_total - left, missing[None, :]]
+        left_sizes = [sizes, sizes + n_missing, np.array([nk])]
+        valid_t = values[:-1] < values[1:]
+        valids = [valid_t, valid_t, np.array([n_missing > 0])]
+        scores = []
+        for lft, rgt, ls, ok in zip(lefts, rights, left_sizes, valids):
+            if nonnegative:
+                rgt = np.maximum(rgt, 0.0)
+            ok = ok & (ls >= min_leaf) & (n - ls >= min_leaf)
+            if len(lft) == 0:
+                scores.append(np.empty(0))
+                continue
+            sc = np.asarray(self._criterion(counts, np.stack([lft, rgt], axis=-2)),
+                            dtype=np.float64).reshape(-1)
+            sc[~ok | np.isnan(sc)] = -np.inf
+            scores.append(sc)
+        right_first, left_first, known_split = scores
+        # XGBoost's enumeration order; the first candidate that reaches the best score wins.
+        ordered = np.concatenate([right_first, known_split, left_first[::-1]])
+        if not np.isfinite(ordered).any():
+            return []
+        top = ordered.max()
+        tolerance = TIE_TOLERANCE * max(1.0, abs(top))
+        k = int(np.argmax(ordered >= top - tolerance))
+        m = len(right_first)
+        if k < m:
+            t, default = k, 1
+        elif k == m:
+            # Known values left, missing right. XGBoost puts the threshold |max| + 1e-6 above
+            # the largest known value; new values in between follow the known ones.
+            top_value = float(values[-1])
+            return [(float(top), int(j), [top_value + abs(top_value) + 1e-6], None, 1)]
+        else:
+            t, default = m - 1 - (k - m - 1), 0
+        lo, hi = values[t], values[t + 1]
+        threshold = lo + (hi - lo) / 2.0
+        if threshold >= hi:
+            threshold = lo
+        return [(float(ordered[k]), int(j), [float(threshold)], None, default)]
+
+    def _categorical_direction(self, found, X, y, idx, wn, counts, known):
+        """Re-score categorical candidates with the missing values sent to their best group."""
+        out = []
+        missing = self._sample_stats(y, idx[~known], wn[~known]).sum(axis=0)
+        n_missing = int((~known).sum())
+        for score, j, thresholds, groups, *_ in found:
+            col = X[idx, j]
+            groups_stats = np.array([self._stats(y, idx[known & np.isin(col, g)],
+                                                 wn[known & np.isin(col, g)]) for g in groups])
+            sizes = np.array([(known & np.isin(col, g)).sum() for g in groups])
+            children = np.repeat(groups_stats[None], len(groups), axis=0)
+            children[np.arange(len(groups)), np.arange(len(groups))] += missing
+            child_sizes = np.repeat(sizes[None], len(groups), axis=0)
+            child_sizes[np.arange(len(groups)), np.arange(len(groups))] += n_missing
+            sc = np.asarray(self._criterion(counts, children), dtype=float)
+            sc[np.isnan(sc) | (child_sizes < self.min_samples_leaf).any(axis=-1)] = -np.inf
+            g = int(np.argmax(sc))
+            if np.isfinite(sc[g]):
+                out.append((float(sc[g]), j, thresholds, groups, g))
+        return out
 
     def _scale_for_missing(self, candidates, fraction):
         if self._missing != "c45":
@@ -879,13 +979,20 @@ class _BaseWhiBoTree(BaseEstimator):
 
     def _apply_split(self, X, y, idx, wn, node, split):
         """Turn ``node`` into an internal node; return ``(child, idx, weights)`` items."""
-        _, feature, thresholds, groups, _ = split
+        _, feature, thresholds, groups, oblique = split[:5]
         self._configure(node, split)
         n_children = len(thresholds) + 1 if thresholds is not None else len(groups)
         child_of = node.branch(X[idx])
         known = child_of >= 0
         child_w = np.bincount(child_of[known], weights=wn[known], minlength=n_children)
         node.default_child = int(np.argmax(child_w))
+        if len(split) > 5:
+            node.default_child = int(split[5])
+        elif (self._missing == "learned_direction" and oblique is None
+              and thresholds is not None and len(thresholds) == 1):
+            # No missing value reached this split: XGBoost sends them left, or right when the
+            # feature had missing values elsewhere in the training data.
+            node.default_child = int(self._column_missing[feature])
         if self._missing == "surrogate":
             node.surrogates = self._surrogates(X, idx, wn, feature, child_of, n_children)
         missing = ~known
@@ -1070,7 +1177,7 @@ class _BaseWhiBoTree(BaseEstimator):
 
         Nodes are numbered in the order of :func:`~pywhibo.tree._pruning.iter_nodes`
         (root first). A missing value follows the surrogate splits or the
-        default (largest) branch, also with ``missing_values="c45"``, so every
+        default branch (the largest, or the learned one), also with ``missing_values="c45"``, so every
         sample reaches exactly one leaf. Gradient boosting uses it to set the
         value of each leaf (TreeBoost).
         """
@@ -1251,11 +1358,13 @@ class WhiBoTreeClassifier(ClassifierMixin, _BaseWhiBoTree):
     entropy_order : float, default=2.0
         Order ``q`` of ``"tsallis"`` and ``alpha`` of ``"renyi"`` (1 gives
         Shannon entropy; ``"tsallis"`` at 2 is the Gini decrease).
-    missing_values : {"error", "impute", "majority", "c45", "surrogate"}, default="error"
+    missing_values : {"error", "impute", "majority", "c45", "surrogate", "learned_direction"}, \
+default="error"
         Sub-problem *Handle missing values* (NaN, or None in categorical
         columns): refuse them, impute the training mean/mode, send them to
         the largest branch, distribute them fractionally over all branches
-        (C4.5), or use surrogate splits (CART).
+        (C4.5), use surrogate splits (CART), or learn the best branch for
+        them at every split (XGBoost).
     max_surrogates : int, default=5
         Surrogate splits kept per node for ``missing_values="surrogate"``.
     max_depth : int, default=None
@@ -1683,8 +1792,10 @@ default=None
     categorical_split : {"binary", "multiway"} or list, default="binary"
         Sub-problem *Create split (categorical)*. ``"binary"`` orders the
         categories by their mean target (exact for squared error).
-    missing_values : {"error", "impute", "majority", "c45", "surrogate"}, default="error"
-        Sub-problem *Handle missing values*.
+    missing_values : {"error", "impute", "majority", "c45", "surrogate", "learned_direction"}, \
+default="error"
+        Sub-problem *Handle missing values*; ``"learned_direction"`` learns
+        the branch of the missing values at every split, as XGBoost does.
     max_surrogates : int, default=5
         Surrogate splits kept per node for ``missing_values="surrogate"``.
     max_depth, min_samples_split, min_samples_leaf, min_weight_leaf, min_gain, max_leaf_nodes

@@ -242,7 +242,8 @@ NUMERICAL_SPLIT_REG = _mirror(NUMERICAL_SPLIT, "numerical_split", ["binary", "qu
 ATTRIBUTE_SELECTION_REG = _mirror(ATTRIBUTE_SELECTION, "attribute_selection",
                                   ["random", "guide", "permutation"], optional=True)
 MISSING_VALUES_REG = _mirror(MISSING_VALUES, "missing_values",
-                             ["error", "impute", "majority", "c45", "surrogate"], searchable=False)
+                             ["error", "impute", "majority", "c45", "surrogate",
+                              "learned_direction"], searchable=False)
 PRUNING_REG = _mirror(PRUNING, "pruning", ["reduced_error", "cost_complexity",
                                            "cv_cost_complexity", "optimal_size",
                                            "critical_gain"], optional=True)

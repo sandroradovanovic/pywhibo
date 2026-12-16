@@ -33,6 +33,10 @@ listed under **Changed**.
   `staged_decision_function`. Members are regression trees, one per class and round. The
   presets `gbm`, `stochastic_gbm` and `xgboost` reproduce scikit-learn's
   `GradientBoostingClassifier` and `XGBClassifier(tree_method="exact")` on continuous data.
+- `missing_values="learned_direction"` in both trees: XGBoost's sparsity-aware split finding,
+  where every split learns the branch of the missing values. The ensembles accept missing
+  values when their members do (not with `rotation`), and the `xgboost` presets use it; they
+  reproduce XGBoost with missing values in training and in new data.
 - `search_space_from_catalogue` lets an estimator restructure its genes; the ensemble
   classifier nests the combination and ensemble pruning under the non-gradient
   reweighting components, so searches only build valid ensembles.

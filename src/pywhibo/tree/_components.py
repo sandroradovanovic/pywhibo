@@ -1355,6 +1355,15 @@ MISSING_VALUES.add(
     source="C4.5", reference="Quinlan (1993), C4.5: Programs for Machine Learning.",
 )
 MISSING_VALUES.add(
+    "learned_direction", "learned_direction", ("sparsity_aware", "default_direction"),
+    description="Every split learns the branch for missing values: each candidate is scored "
+                "with the missing values in each branch, and the split of the known from the "
+                "missing values is a candidate too. Splits that saw no missing value send "
+                "them left (right when the feature had missing values in training).",
+    source="XGBoost", reference="Chen & Guestrin (2016), XGBoost: a scalable tree boosting "
+                                "system, KDD, pp. 785-794.",
+)
+MISSING_VALUES.add(
     "surrogate", "surrogate", ("surrogates", "cart"),
     description="Missing values follow the best surrogate splits on other attributes, then the "
                 "largest branch.",

@@ -18,10 +18,11 @@ import numpy as np
 from scipy.special import expit, logsumexp, softmax
 from sklearn.base import clone
 from sklearn.model_selection import train_test_split
+from sklearn.utils import get_tags
 from sklearn.utils.validation import has_fit_parameter
 
 from .._registry import Registry
-from ._components import REWEIGHTING
+from ._components import REWEIGHTING, rotation
 from ._gradient import GRADIENT, NEWTON, TREEBOOST
 
 _MAX_SEED = np.iinfo(np.int32).max
@@ -252,6 +253,22 @@ for _info, _step in ((("gradient", ("gradient_boosting",)), GRADIENT),
                              "system, KDD, pp. 785-794."}[_info[0]],
         search=_CLASSIFIER_STEP_SEARCH,
     )
+
+
+def members_accept_nan(resolve_base, resolve_feature_sampling):
+    """``"allow-nan"`` when missing values can be passed on to the members, else ``True``.
+
+    That is when the base estimator accepts NaN (for example a WhiBo tree with
+    ``missing_values="learned_direction"``) and the feature sampling keeps the original
+    columns (a rotation mixes a missing value into every rotated feature). The arguments
+    are callables, so that invalid parameters are reported by ``fit`` itself.
+    """
+    try:
+        base, feature_sampling = resolve_base(), resolve_feature_sampling()
+        allow = bool(get_tags(base).input_tags.allow_nan) and feature_sampling is not rotation
+    except (ValueError, TypeError):  # invalid parameters: fit raises the proper error
+        allow = False
+    return "allow-nan" if allow else True
 
 
 def is_gradient_step(component):

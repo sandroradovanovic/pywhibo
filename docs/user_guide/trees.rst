@@ -1250,6 +1250,20 @@ in categorical columns) are treated, at fit and at prediction time.
    most accurate routing when attributes are correlated; you pay a full
    surrogate search at every node.
 
+``"learned_direction"`` (XGBoost's sparsity-aware split finding; Chen & Guestrin, 2016)
+   Every split learns where missing values go. Each candidate binary
+   threshold is scored twice, with the node's missing cases in the left and
+   in the right child, and the split of the known from the missing cases is a
+   candidate as well; the best of all decides both the threshold and the
+   *default branch*. For a categorical split the missing cases join the group
+   where they score best. A split that saw no missing value sends them left,
+   or right when the attribute had missing values elsewhere in the training
+   data (XGBoost's convention). Missingness that carries information (values
+   missing *not* at random) is used directly; you pay two scorings per
+   threshold. It is the missing value component of the ``xgboost`` ensemble
+   presets, and with it a Newton tree reproduces an XGBoost tree
+   (``tree_method="exact"``) on data with missing values.
+
 .. figure:: ../_static/figures/trees/missing_values.png
    :alt: Accuracy against the share of missing values for the four strategies;
          surrogate splits stay highest, C4.5 fractional cases fall most at high
@@ -1280,9 +1294,9 @@ in categorical columns) are treated, at fit and at prediction time.
 
 Pitfalls: a model trained with ``missing_values="error"`` also refuses missing
 values at prediction; choose a strategy if they can occur later. If values are
-missing *not* at random (missingness depends on the class), encoding
-"missing" as its own category or adding an indicator column often beats all
-four strategies.
+missing *not* at random (missingness depends on the class), use
+``"learned_direction"``, or encode "missing" as its own category or add an
+indicator column; the other strategies cannot use the missingness itself.
 
 
 Label leaves

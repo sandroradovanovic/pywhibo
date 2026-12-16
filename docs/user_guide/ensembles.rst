@@ -596,9 +596,13 @@ Practical guidance
 Data preparation
 ~~~~~~~~~~~~~~~~
 
-The ensemble passes the data to its members as a float matrix. It **rejects
-missing values and string columns**, even when the base tree could handle them:
-impute and encode first, for example in a pipeline.
+The ensemble passes the data to its members as a float matrix, so string
+columns must be encoded first. **Missing values** are passed on when the base
+estimator accepts them (for example a WhiBo tree with
+``missing_values="learned_direction"``, as in the ``xgboost`` presets) and the
+feature sampling is not ``rotation`` (a rotation would spread one missing value
+over every rotated feature); otherwise they are rejected: impute first, for
+example in a pipeline.
 
 .. code-block:: python
 
@@ -828,8 +832,11 @@ How close the presets are to the original implementations, on continuous data
   near tie between two thresholds (after about 20 rounds on 400 cases); the
   accuracy of the two models is then the same. ``reg_alpha``, ``gamma``
   (``critical_gain``) and ``min_child_weight`` (``min_weight_leaf``) are set on
-  the base tree. Missing values and XGBoost's histogram method are not
-  reproduced yet.
+  the base tree. Missing values are handled as in XGBoost
+  (``missing_values="learned_direction"`` in the base tree): with 20-30 % of
+  the values missing, in training and in new data, the presets agree to
+  float32 precision until the same kind of near tie. XGBoost's histogram
+  method is not reproduced yet.
 * ``random_forest`` draws one feature subset per tree; use the base tree's
   ``attribute_selection="random"`` for per-node sampling.
 
@@ -919,7 +926,8 @@ Parity (the tests of the package, on continuous data):
   ``log_loss`` and for ``exponential``, with and without sample weights.
 * ``xgboost`` equals ``XGBClassifier(tree_method="exact")`` (``binary:logistic``
   and ``multi:softprob``) to XGBoost's float32 precision on every round tested,
-  with and without sample weights.
+  with and without sample weights, also with missing values in training and in
+  new data (``missing_values="learned_direction"`` in the base tree).
 
 In :func:`~pywhibo.search_space_from_catalogue` the gradient steps are alleles
 of ``reweighting`` that search ``learning_rate`` and ``loss``; the combination

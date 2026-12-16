@@ -22,7 +22,13 @@ from sklearn.utils.validation import (
     validate_data,
 )
 
-from ._boosting import _MAX_SEED, ScalarLoss, _with_seed, fit_boosting
+from ._boosting import (
+    _MAX_SEED,
+    ScalarLoss,
+    _with_seed,
+    fit_boosting,
+    members_accept_nan,
+)
 from ._gradient import (
     COMBINATION_REG,
     FEATURE_SAMPLING_REG,
@@ -57,7 +63,7 @@ REGRESSION_PRESET_BASE_PARAMS = {
     "stochastic_gbm": {"criterion": "friedman_mse", "max_depth": 3},
     "xgboost": {"criterion": "newton_gain", "leaf_prediction": "newton", "reg_lambda": 1.0,
                 "min_weight_leaf": 1.0, "max_depth": 6, "pruning": "critical_gain",
-                "critical_gain": 0.0},
+                "critical_gain": 0.0, "missing_values": "learned_direction"},
 }
 
 #: Depth of the default base tree of gradient boosting (Friedman's and scikit-learn's default).
@@ -304,7 +310,8 @@ default="squared_error"
         """Fit the members: independently, or by gradient boosting."""
         step = self._step()
         self._check_params(step)
-        X, y = validate_data(self, X, y, dtype=np.float64, y_numeric=True)
+        X, y = validate_data(self, X, y, dtype=np.float64, y_numeric=True,
+                             ensure_all_finite=self._finite())
         y = np.asarray(y, dtype=np.float64)
         w = _check_sample_weight(sample_weight, X, dtype=np.float64)
         base = self._base(step)
@@ -389,7 +396,8 @@ default="squared_error"
     def predict(self, X):
         """Predicted target of each sample."""
         check_is_fitted(self)
-        X = validate_data(self, X, dtype=np.float64, reset=False)
+        X = validate_data(self, X, dtype=np.float64, reset=False,
+                          ensure_all_finite=self._finite())
         if hasattr(self, "init_"):
             return self.loss_.inverse_link(self._raw_predict(X))
         preds = np.array([e.predict(f.transform(X)) for e, f in zip(self.estimators_,
@@ -401,11 +409,19 @@ default="squared_error"
         check_is_fitted(self)
         if not hasattr(self, "init_"):
             raise AttributeError("staged_predict is available with gradient boosting only.")
-        X = validate_data(self, X, dtype=np.float64, reset=False)
+        X = validate_data(self, X, dtype=np.float64, reset=False,
+                          ensure_all_finite=self._finite())
         for raw in self._boosting.staged_raw(X):
             yield self.loss_.inverse_link(raw[:, 0])
+
+    def _finite(self):
+        return members_accept_nan(
+            lambda: self._base(self._step()),
+            lambda: FEATURE_SAMPLING_REG.get(
+                "none" if self.feature_sampling is None else self.feature_sampling))
 
     def __sklearn_tags__(self):
         tags = super().__sklearn_tags__()
         tags.non_deterministic = False
+        tags.input_tags.allow_nan = self._finite() == "allow-nan"
         return tags

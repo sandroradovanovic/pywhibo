@@ -24,7 +24,7 @@ from sklearn.utils.validation import (
     validate_data,
 )
 
-from ._boosting import LOSS, fit_boosting, is_gradient_step
+from ._boosting import LOSS, fit_boosting, is_gradient_step, members_accept_nan
 from ._components import (
     COMBINATION,
     ENSEMBLE_PRUNING,
@@ -68,7 +68,7 @@ PRESET_BASE_PARAMS = {
     "stochastic_gbm": {"criterion": "friedman_mse", "max_depth": 3},
     "xgboost": {"criterion": "newton_gain", "leaf_prediction": "newton", "reg_lambda": 1.0,
                 "min_weight_leaf": 1.0, "max_depth": 6, "pruning": "critical_gain",
-                "critical_gain": 0.0},
+                "critical_gain": 0.0, "missing_values": "learned_direction"},
 }
 
 #: Depth of the default (regression) member of gradient boosting.
@@ -411,7 +411,8 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
     def fit(self, X, y, sample_weight=None):
         """Train the members, prune the ensemble and fit the combiner."""
         self._check_params()
-        X, y = validate_data(self, X, y, dtype=np.float64)
+        X, y = validate_data(self, X, y, dtype=np.float64,
+                             ensure_all_finite=self._finite())
         check_classification_targets(y)
         self.classes_, y_enc = np.unique(y, return_inverse=True)
         n_classes = len(self.classes_)
@@ -597,7 +598,8 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
     def predict_proba(self, X):
         """Combined class probabilities."""
         check_is_fitted(self)
-        X = validate_data(self, X, dtype=np.float64, reset=False)
+        X = validate_data(self, X, dtype=np.float64, reset=False,
+                          ensure_all_finite=self._finite())
         if _gradient_fitted(self):
             return self.loss_.proba(self._boosting.raw(X))
         proba = self.combiner_.combine(self._member_probas(X), self.estimator_weights_)
@@ -616,20 +618,23 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
     def decision_function(self, X):
         """Raw additive scores of gradient boosting (log-odds of the second class when
         binary, one score per class otherwise)."""
-        X = validate_data(self, X, dtype=np.float64, reset=False)
+        X = validate_data(self, X, dtype=np.float64, reset=False,
+                          ensure_all_finite=self._finite())
         return self._decision(self._boosting.raw(X))
 
     @available_if(_gradient_fitted)
     def staged_decision_function(self, X):
         """Raw scores after each boosting round."""
-        X = validate_data(self, X, dtype=np.float64, reset=False)
+        X = validate_data(self, X, dtype=np.float64, reset=False,
+                          ensure_all_finite=self._finite())
         for raw in self._boosting.staged_raw(X):
             yield self._decision(raw)
 
     @available_if(_gradient_fitted)
     def staged_predict_proba(self, X):
         """Class probabilities after each boosting round."""
-        X = validate_data(self, X, dtype=np.float64, reset=False)
+        X = validate_data(self, X, dtype=np.float64, reset=False,
+                          ensure_all_finite=self._finite())
         for raw in self._boosting.staged_raw(X):
             yield self.loss_.proba(raw)
 
@@ -639,7 +644,18 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
         for proba in self.staged_predict_proba(X):
             yield self.classes_[np.argmax(proba, axis=1)]
 
+    def _finite(self):
+        def base():
+            if self.base_estimator is not None:
+                return self.base_estimator
+            return self._default_base(self._optional(REWEIGHTING, self.reweighting,
+                                                     none_component=False))
+
+        return members_accept_nan(
+            base, lambda: self._optional(FEATURE_SAMPLING, self.feature_sampling))
+
     def __sklearn_tags__(self):
         tags = super().__sklearn_tags__()
         tags.non_deterministic = False
+        tags.input_tags.allow_nan = self._finite() == "allow-nan"
         return tags
