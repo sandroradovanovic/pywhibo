@@ -213,6 +213,11 @@ absolute (an attribute on the registered function), and the tree will use it as 
   | 20 000 x 20 | 0.63 | 0.14 | 53.2 | 10.7 | 1.53 | 25.3 | 5.6 | 11.4 |
 
   The rest of the time is Python node handling (`_apply_split`, routing, prediction).
+* Phase 6 (done): catalogue entries were already complete (descriptions, sources,
+  references, nested search parameters); search over both boosting spaces was covered in
+  phases 2-3. Added: named algorithms in `run_component_experiment` and
+  `preset_algorithms`; docs in the experiments and search guides. Not added: boosting rounds
+  as the budget of the multi-fidelity search (its resource is the data sample).
 
 ## Phases
 

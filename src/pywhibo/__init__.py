@@ -23,6 +23,7 @@ from .experiments import (
     extract_component_rules,
     five_by_two_cv_f_test,
     fold_scores,
+    preset_algorithms,
     run_component_experiment,
 )
 from .neighbors import WhiBoKNNClassifier, WhiBoKNNRegressor, neighbors_component_grid
@@ -70,6 +71,7 @@ __all__ = [
     "extract_component_rules",
     "five_by_two_cv_f_test",
     "fold_scores",
+    "preset_algorithms",
     "run_component_experiment",
     "__version__",
 ]

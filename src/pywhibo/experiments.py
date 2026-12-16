@@ -42,6 +42,7 @@ __all__ = [
     "five_by_two_cv_f_test",
     "five_by_two_splits",
     "fold_scores",
+    "preset_algorithms",
     "run_component_experiment",
 ]
 
@@ -209,6 +210,81 @@ def _value_str(value):
     return str(value)
 
 
+def _is_simple(value):
+    if isinstance(value, (list, tuple)):
+        return all(_is_simple(v) for v in value)
+    return value is None or isinstance(value, (str, bool, int, float, np.integer, np.floating))
+
+
+def _components_of(estimator):
+    """Simple-valued parameters of a named algorithm, for the summary and the rules.
+
+    A base estimator is described by its class and the parameters that differ from
+    the class defaults (``base_estimator__max_depth``, ...).
+    """
+    out = {}
+    for key, value in estimator.get_params(deep=False).items():
+        if _is_simple(value):
+            out[key] = value
+        elif hasattr(value, "get_params"):
+            out[key] = type(value).__name__
+            defaults = type(value)().get_params(deep=False)
+            for sub, v in value.get_params(deep=False).items():
+                if _is_simple(v) and defaults.get(sub, object()) != v:
+                    out[f"{key}__{sub}"] = v
+    return out
+
+
+def preset_algorithms(estimator_class, presets=None, **params):
+    """Named algorithms from the presets of a WhiBo estimator, for the experiments.
+
+    Parameters
+    ----------
+    estimator_class : class with ``from_preset``
+        For example :class:`~pywhibo.WhiBoEnsembleClassifier`.
+    presets : list of str, optional
+        Preset names (default: all presets of the class).
+    **params
+        Passed to every ``from_preset`` call (e.g. ``n_estimators=50``,
+        ``random_state=0``).
+
+    Returns
+    -------
+    dict of name -> estimator
+        Pass it as ``estimator`` to :func:`run_component_experiment`.
+
+    Examples
+    --------
+    >>> from pywhibo import WhiBoEnsembleClassifier
+    >>> from pywhibo.experiments import preset_algorithms
+    >>> sorted(preset_algorithms(WhiBoEnsembleClassifier, ["gbm", "xgboost"], n_estimators=20))
+    ['gbm', 'xgboost']
+    """
+    if not hasattr(estimator_class, "from_preset"):
+        raise TypeError(f"{getattr(estimator_class, '__name__', estimator_class)!r} has no "
+                        "from_preset method.")
+    if presets is None:
+        presets = _class_presets(estimator_class)
+    return {name: estimator_class.from_preset(name, **params) for name in presets}
+
+
+def _class_presets(estimator_class):
+    """Names of the presets of a class: the module-level ``*_PRESETS`` table it accepts."""
+    import sys
+
+    module = sys.modules[estimator_class.__module__]
+    for attr, table in vars(module).items():
+        if not (attr.endswith("PRESETS") and isinstance(table, dict) and table):
+            continue
+        try:
+            for name in table:
+                estimator_class.from_preset(name)
+        except (ValueError, TypeError):
+            continue
+        return list(table)
+    raise ValueError(f"Cannot list the presets of {estimator_class.__name__}; pass presets.")
+
+
 def _algorithm_name(estimator, params):
     code = _tree_code(estimator, params)
     if code is not None:
@@ -353,7 +429,11 @@ def run_component_experiment(datasets, estimator=None, param_grid=None, alpha=0.
     Parameters
     ----------
     datasets : dict of name -> (X, y)
-    estimator : estimator, default=WhiBoTreeClassifier()
+    estimator : estimator or dict of name -> estimator, default=WhiBoTreeClassifier()
+        One estimator whose ``param_grid`` settings are the algorithms, or
+        named algorithms (for example :func:`preset_algorithms`), compared as
+        they are; ``param_grid`` is then applied to each of them (default: as
+        they are).
     param_grid : dict or list of dict, default=tree_component_grid()
         The algorithms (the 80 of the paper by default).
     alpha : float, default=0.05
@@ -369,17 +449,31 @@ def run_component_experiment(datasets, estimator=None, param_grid=None, alpha=0.
     """
     if not isinstance(datasets, dict) or not datasets:
         raise ValueError("datasets must be a non-empty dict of name -> (X, y).")
-    estimator = _default_estimator() if estimator is None else estimator
-    param_grid = _default_grid() if param_grid is None else param_grid
-    algorithms = list(ParameterGrid(param_grid))
-    names = [_algorithm_name(estimator, a) for a in algorithms]
+    if isinstance(estimator, dict):
+        if not estimator:
+            raise ValueError("estimator must not be an empty dict.")
+        settings = list(ParameterGrid({} if param_grid is None else param_grid))
+        models, algorithms, names = [], [], []
+        for name, est in estimator.items():
+            for setting in settings:
+                model = clone(est).set_params(**setting)
+                models.append(model)
+                algorithms.append(_components_of(model))
+                names.append(str(name) if not setting
+                             else f"{name} ({_algorithm_name(model, setting)})")
+        estimator = None
+    else:
+        estimator = _default_estimator() if estimator is None else estimator
+        param_grid = _default_grid() if param_grid is None else param_grid
+        algorithms = list(ParameterGrid(param_grid))
+        names = [_algorithm_name(estimator, a) for a in algorithms]
+        models = [clone(estimator).set_params(**a) for a in algorithms]
     data = list(datasets.items())
     splits = [five_by_two_splits(X, y, random_state) for _, (X, y) in data]
 
     jobs = [(d, a) for d in range(len(data)) for a in range(len(algorithms))]
     results = Parallel(n_jobs=n_jobs)(
-        delayed(fold_scores)(clone(estimator).set_params(**algorithms[a]), data[d][1][0],
-                             data[d][1][1], splits[d], scoring)
+        delayed(fold_scores)(clone(models[a]), data[d][1][0], data[d][1][1], splits[d], scoring)
         for d, a in jobs
     )
     n_d, n_a = len(data), len(algorithms)

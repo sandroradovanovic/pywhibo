@@ -40,6 +40,10 @@ listed under **Changed**.
 - `engine` parameter of `WhiBoTreeRegressor`: with numba installed, a compiled,
   multi-threaded split search for `squared_error`, `friedman_mse` and `newton_gain`
   (identical trees; gradient boosting about 5x faster).
+- `run_component_experiment` accepts named algorithms (a dict of estimators, each combined
+  with `param_grid`), and `preset_algorithms` builds them from the presets of any WhiBo
+  estimator, so presets such as `gbm` and `xgboost` can be compared with the 5x2cv design.
+  Base estimators are described by their non-default parameters in the summary and rules.
 - `search_space_from_catalogue` lets an estimator restructure its genes; the ensemble
   classifier nests the combination and ensemble pruning under the non-gradient
   reweighting components, so searches only build valid ensembles.
