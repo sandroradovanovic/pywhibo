@@ -293,6 +293,22 @@ def critical_value_pruning(root, critical_quantile=0.25, **_):
             node.make_leaf()
 
 
+def critical_gain_pruning(root, critical_gain=0.0, **_):
+    """Critical value pruning with a fixed critical value, applied bottom-up.
+
+    A node whose children are all leaves is collapsed when its split score is
+    below ``critical_gain``; collapsing cascades upwards, so a weak split is kept
+    when a split below it is kept. With an absolute gain (``newton_gain``) this is
+    XGBoost's ``gamma`` (``min_split_loss``) with ``tree_method="exact"``; the
+    ``min_gain`` stop criterion is the same threshold applied during growth
+    (``tree_method="hist"``).
+    """
+    for node in reversed(iter_nodes(root)):
+        if (not node.is_leaf and all(c.is_leaf for c in node.children)
+                and node.score < critical_gain):
+            node.make_leaf()
+
+
 def _table_pvalue(table):
     table = np.asarray(table, dtype=float)
     table = table[table.sum(axis=1) > 0][:, table.sum(axis=0) > 0]
@@ -551,6 +567,14 @@ PRUNING.add(
     source="Mingers (1987)", reference="Mingers (1987), J. Operational Research Society "
                                        "38:303-311; Mingers (1989), Machine Learning 4:227-243.",
     search={"critical_quantile": [0.1, 0.25, 0.5]},
+)
+PRUNING.add(
+    "critical_gain", critical_gain_pruning, ("min_split_loss", "gamma"),
+    description="Bottom-up; collapses splits whose score is below a fixed critical value "
+                "critical_gain (XGBoost's gamma with exact splits).",
+    source="XGBoost / Mingers (1987)", reference="Chen & Guestrin (2016), KDD, pp. 785-794; "
+    "Mingers (1987), J. Operational Research Society 38:303-311.",
+    search={"critical_gain": [0.0, 0.1, 1.0]},
 )
 PRUNING.add(
     "fisher", fisher_pruning, ("fisher_exact", "fet", "ccpdt"),

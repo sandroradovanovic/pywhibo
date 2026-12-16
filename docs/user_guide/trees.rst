@@ -1154,6 +1154,11 @@ growth, so they also make fitting faster.
      - Every branch of a split must receive at least this many cases;
        candidates that violate it are discarded.
      - 1-10; 2 in C4.5
+   * - ``min_weight_leaf``
+     - 0.0
+     - Every branch of a split must receive at least this total sample
+       weight (XGBoost's ``min_child_weight`` for Newton trees).
+     - 0-20
    * - ``min_gain``
      - 0.0
      - The best split must score above this value (on the scale of the
@@ -1178,7 +1183,8 @@ growth, so they also make fitting faster.
 ``min_samples_split`` and ``min_samples_leaf`` count *cases* (rows), not
 weights. ``max_leaf_nodes`` switches growth from depth-first to *best-first*:
 the frontier node whose best split has the largest ``score * n_samples`` is
-split next, and a multiway split that would exceed the limit is skipped. This
+split next (the largest ``score`` for an absolute gain such as
+``newton_gain``, as in LightGBM's leaf-wise growth), and a multiway split that would exceed the limit is skipped. This
 gives the most informative tree of a given size, which is a convenient way to
 get a small readable tree without choosing a depth.
 
@@ -1420,6 +1426,15 @@ of its error; they differ in that estimate.
    the scale of the split evaluation; it always removes roughly that share of
    the lowest splits, whether they are noise or not.
 
+``"critical_gain"`` (XGBoost; Chen & Guestrin, 2016)
+   Critical value pruning with a fixed critical value: bottom-up, a node whose
+   children are all leaves is collapsed when its split score is below
+   ``critical_gain`` (default 0; searched 0, 0.1, 1). Collapsing cascades
+   upwards, so a weak split survives when a split below it is strong. With
+   ``newton_gain`` this is XGBoost's ``gamma`` (``min_split_loss``) with
+   exact splits; ``min_gain`` applies the same threshold during growth, which
+   is how XGBoost's histogram method uses ``gamma``.
+
 ``"fisher"`` (CCPDT; Liu et al., 2010)
    Bottom-up. A node whose children are all leaves is collapsed when its
    branch x class table is not significant at ``pruning_alpha`` (default
@@ -1506,10 +1521,28 @@ statistics :math:`(w, wy, wy^2)`. Its components:
     count targets (``y`` must be non-negative with a positive sum; a branch
     whose mean target is 0 is not allowed);
   * ``"anova_f"``: :math:`-\log_{10} p` of the one-way ANOVA F test of the
-    branch means (CHAID for continuous targets).
+    branch means (CHAID for continuous targets);
+  * ``"newton_gain"`` (XGBoost; Chen & Guestrin, 2016): for gradient
+    boosting. A tree fitted with weights :math:`h_i` (second derivatives of
+    the loss) and targets :math:`-g_i/h_i` (:math:`g_i` the first
+    derivatives) has :math:`\sum w = H` and :math:`\sum w y = -G` in every
+    node, and the gain is
 
-* ``leaf_prediction``: ``"mean"`` (default) or ``"median"`` (robust to
-  outliers), or a callable ``f(y, sample_weight)``.
+    .. math::
+
+       \frac{T(G_L)^2}{H_L + \lambda} + \frac{T(G_R)^2}{H_R + \lambda}
+       - \frac{T(G)^2}{H + \lambda},
+
+    with :math:`\lambda` = ``reg_lambda`` and :math:`T` the soft threshold by
+    ``reg_alpha`` (L1). As in the xgboost package it has no factor 1/2, and it
+    is an absolute loss reduction, not one per unit of node weight. Without
+    regularization it is the squared-error reduction, so the tree equals the
+    ``"squared_error"`` tree.
+
+* ``leaf_prediction``: ``"mean"`` (default), ``"median"`` (robust to
+  outliers), ``"newton"`` (the Newton step :math:`-T(G)/(H + \lambda)`, the
+  mean when ``reg_lambda = reg_alpha = 0``), or a callable
+  ``f(y, sample_weight)``.
 * ``numerical_split``: ``"binary"``, ``"quantile"``, ``"random"`` (or a
   list); ``categorical_split``: ``"binary"`` (categories ordered by their mean
   target, exact for squared error) or ``"multiway"``.
@@ -1517,9 +1550,22 @@ statistics :math:`(w, wy, wy^2)`. Its components:
   on the signs of the residuals) or ``"permutation"``; ``missing_values``: as
   for the classifier.
 * ``pruning``: None, ``"reduced_error"``, ``"cost_complexity"``,
-  ``"cv_cost_complexity"`` or ``"optimal_size"``, with squared error as the
-  error measure.
+  ``"cv_cost_complexity"``, ``"optimal_size"`` (with squared error as the
+  error measure) or ``"critical_gain"``.
 * Stop criteria as for the classifier; ``stop_alpha`` uses the ANOVA F test.
+
+With ``criterion="newton_gain"``, ``leaf_prediction="newton"``,
+``min_weight_leaf`` (``min_child_weight``) and ``pruning="critical_gain"``
+(``gamma``), one tree of XGBoost with ``tree_method="exact"`` is reproduced
+to its float32 precision:
+
+.. code-block:: python
+
+   tree = WhiBoTreeRegressor(criterion="newton_gain", leaf_prediction="newton",
+                             reg_lambda=1.0, min_weight_leaf=1, max_depth=6,
+                             pruning="critical_gain", critical_gain=0.0)
+   # equals xgboost.XGBRegressor(n_estimators=1, tree_method="exact",
+   #                             learning_rate=1, base_score=0) on the same data
 
 .. code-block:: python
 
@@ -1537,7 +1583,8 @@ statistics :math:`(w, wy, wy^2)`. Its components:
 The regressor has no ``remove_insignificant``, ``leaf_label``,
 ``class_weight`` or ``engine`` parameter, and the classification-only
 components (``multiway_mdl``, ``chaid``, the significance-based attribute
-selections and the PEP, EBP, minimum error, critical value and Fisher pruning)
+selections and the PEP, EBP, minimum error, critical value (by quantile) and Fisher
+pruning)
 are not available.
 
 
@@ -1837,6 +1884,8 @@ References
   Computing* 2(2):63-73.
 * Cestnik, B. (1990). Estimating probabilities: a crucial task in machine
   learning. *ECAI*, pp. 147-149.
+* Chen, T., Guestrin, C. (2016). XGBoost: a scalable tree boosting system.
+  *KDD*, pp. 785-794.
 * Cieslak, D. A., Chawla, N. V. (2008). Learning decision trees for
   unbalanced data. *ECML PKDD*.
 * Cieslak, D. A., Hoens, T. R., Chawla, N. V., Kegelmeyer, W. P. (2012).

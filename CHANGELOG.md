@@ -9,6 +9,22 @@ listed under **Changed**.
 
 ## [Unreleased]
 
+### Added
+
+- Newton components of the regression tree, the first step towards gradient boosting:
+  `criterion="newton_gain"` (XGBoost's split gain, with `reg_lambda` and `reg_alpha`) and
+  `leaf_prediction="newton"`. With them one tree of XGBoost (`tree_method="exact"`) is
+  reproduced to its float32 precision.
+- `min_weight_leaf` stop criterion in both trees (XGBoost's `min_child_weight` for Newton
+  trees).
+- `pruning="critical_gain"` in both trees: critical value pruning with a fixed critical value
+  `critical_gain` (XGBoost's `gamma` with exact splits).
+
+### Changed
+
+- Best-first growth (`max_leaf_nodes`) and feature importances use an absolute split gain
+  (`newton_gain`) as it is, instead of scaling it by the node size.
+
 ## [0.6.0] - 2026-12-16
 
 ### Added

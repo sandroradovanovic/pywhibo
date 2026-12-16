@@ -436,6 +436,11 @@ class _BaseWhiBoTree(BaseEstimator):
         _check_fraction("stop_alpha", self.stop_alpha, allow_none=True)
         if not isinstance(self.ccp_alpha, numbers.Real) or self.ccp_alpha < 0:
             raise ValueError("ccp_alpha must be >= 0.")
+        if (not isinstance(self.min_weight_leaf, numbers.Real) or isinstance(
+                self.min_weight_leaf, bool) or not self.min_weight_leaf >= 0):
+            raise ValueError("min_weight_leaf must be >= 0.")
+        if not isinstance(self.critical_gain, numbers.Real) or not np.isfinite(self.critical_gain):
+            raise ValueError("critical_gain must be a finite number.")
         MISSING_VALUES.canonical(self.missing_values)
 
     def _sample_weights(self, n, sample_weight, extra=None):
@@ -464,8 +469,16 @@ class _BaseWhiBoTree(BaseEstimator):
         self._class_prior = (np.bincount(y, weights=w, minlength=self._n_targets) / w.sum()
                              if self._is_classifier_tree else None)
         self._setup_components()
-        self._criterion = _bind_options(self._criterion, dict(
-            entropy_order=getattr(self, "entropy_order", 2.0), prior=self._class_prior))
+        self._absolute_gain = bool(getattr(self._criterion, "absolute_gain", False))
+        options = dict(entropy_order=getattr(self, "entropy_order", 2.0), prior=self._class_prior,
+                       reg_lambda=getattr(self, "reg_lambda", 0.0),
+                       reg_alpha=getattr(self, "reg_alpha", 0.0))
+        self._criterion = _bind_options(self._criterion, options)
+        if not self._is_classifier_tree:  # classification leaves carry attributes of their own
+            self._leaf_fn = _bind_options(self._leaf_fn, options)
+        if self.min_weight_leaf > 0:
+            self._criterion = self._with_min_weight_leaf(self._criterion)
+            self._numba_criterion = None  # the kernel knows only min_samples_leaf
 
         index = np.flatnonzero(w > 0)
         grow_idx, prune_idx = index, None
@@ -493,6 +506,7 @@ class _BaseWhiBoTree(BaseEstimator):
                 critical_quantile=getattr(self, "critical_quantile", 0.25),
                 pruning_folds=self.pruning_folds,
                 pruning_leaves=self.pruning_leaves,
+                critical_gain=self.critical_gain,
                 random_state=self._rng,
                 grow=lambda idx: self._grow(X, y, w, idx),
                 holdout_node_errors=lambda root, idx: self._node_errors(root, X, y, w, idx),
@@ -507,10 +521,22 @@ class _BaseWhiBoTree(BaseEstimator):
         self.feature_importances_ = self._importances()
         for attr in ("_criterion", "_numba_criterion", "_cat_splitters", "_num_splitters", "_ria",
                      "_selection", "_rng", "_prune_fn", "_leaf_fn", "_has_missing",
-                     "_unit_weights", "_oblique", "_class_prior"):
+                     "_unit_weights", "_oblique", "_class_prior", "_absolute_gain"):
             if hasattr(self, attr):
                 delattr(self, attr)
         return self
+
+    def _with_min_weight_leaf(self, criterion):
+        """``criterion`` scoring -inf every split with a branch lighter than ``min_weight_leaf``."""
+        limit = self.min_weight_leaf
+
+        def constrained(parent, children):
+            children = np.asarray(children, dtype=float)
+            scores = np.asarray(criterion(parent, children), dtype=float)
+            light = (self._branch_weights(children) < limit).any(axis=-1)
+            return np.where(light, -np.inf, scores)
+
+        return constrained
 
     def _new_node(self, y, idx, wn, depth):
         node = TreeNode(self._stats(y, idx, wn), depth)
@@ -536,7 +562,10 @@ class _BaseWhiBoTree(BaseEstimator):
             nonlocal counter
             split = self._best_split(X, y, idx, wn, node)
             if split is not None:
-                heapq.heappush(heap, (-split[0] * node.n_samples, counter, node, idx, wn, split))
+                # Gains per unit of node weight are scaled by the node size; absolute gains
+                # (newton_gain) are compared as they are, as LightGBM's leaf-wise growth does.
+                priority = split[0] if self._absolute_gain else split[0] * node.n_samples
+                heapq.heappush(heap, (-priority, counter, node, idx, wn, split))
                 counter += 1
 
         push(root, idx, w[idx])
@@ -1016,7 +1045,9 @@ class _BaseWhiBoTree(BaseEstimator):
         for node in iter_nodes(self.tree_):
             if node.is_leaf:
                 continue
-            gain = node.n_samples * max(node.score, 0.0)
+            gain = max(node.score, 0.0)
+            if not getattr(self, "_absolute_gain", False):
+                gain *= node.n_samples
             if node.oblique is not None:
                 imp[node.oblique[0]] += gain * node.oblique[2]
             else:
@@ -1208,6 +1239,9 @@ class WhiBoTreeClassifier(ClassifierMixin, _BaseWhiBoTree):
     min_samples_leaf : int, default=1
         Stop criterion *minimal leaf size*: every branch of a split must
         receive at least this many cases.
+    min_weight_leaf : float, default=0.0
+        Stop criterion *minimal leaf weight*: every branch of a split must
+        receive at least this total sample weight.
     min_gain : float, default=0.0
         Stop criterion *minimal gain*: a node is split only if the best split
         scores above this value (on the scale of ``split_evaluation``).
@@ -1230,8 +1264,8 @@ class WhiBoTreeClassifier(ClassifierMixin, _BaseWhiBoTree):
         ``"error_based"`` (C4.5 EBP), ``"reduced_error"`` (REP, uses a hold-out
         set), ``"cost_complexity"`` (CART), ``"cv_cost_complexity"`` (CART with
         cross-validation and the 1-SE rule), ``"minimum_error"``,
-        ``"critical_value"``, ``"fisher"`` (CCPDT), ``"mdl"`` (minimum
-        description length) or ``"optimal_size"`` (OPT).
+        ``"critical_value"``, ``"critical_gain"``, ``"fisher"`` (CCPDT),
+        ``"mdl"`` (minimum description length) or ``"optimal_size"`` (OPT).
     pruning_leaves : int, default=None
         Leaf budget of ``pruning="optimal_size"``: the best subtree with at
         most this many leaves. None chooses the size by cross-validation.
@@ -1248,6 +1282,9 @@ class WhiBoTreeClassifier(ClassifierMixin, _BaseWhiBoTree):
     critical_quantile : float, default=0.25
         Critical value of ``pruning="critical_value"``, as a quantile of the
         tree's split scores.
+    critical_gain : float, default=0.0
+        Critical value of ``pruning="critical_gain"``: splits scoring below it
+        are collapsed bottom-up, unless a split below them is kept.
     chaid_alpha_merge : float, default=0.05
         Merge threshold of the ``"significant"`` categorical and ``"chaid"``
         numerical splits.
@@ -1329,6 +1366,7 @@ class WhiBoTreeClassifier(ClassifierMixin, _BaseWhiBoTree):
         max_depth=None,
         min_samples_split=2,
         min_samples_leaf=1,
+        min_weight_leaf=0.0,
         min_gain=0.0,
         stop_alpha=None,
         max_leaf_nodes=None,
@@ -1342,6 +1380,7 @@ class WhiBoTreeClassifier(ClassifierMixin, _BaseWhiBoTree):
         pruning_folds=5,
         pruning_alpha=0.05,
         critical_quantile=0.25,
+        critical_gain=0.0,
         chaid_alpha_merge=0.05,
         chaid_alpha_split=0.05,
         max_exhaustive_categories=10,
@@ -1371,6 +1410,7 @@ class WhiBoTreeClassifier(ClassifierMixin, _BaseWhiBoTree):
         self.max_depth = max_depth
         self.min_samples_split = min_samples_split
         self.min_samples_leaf = min_samples_leaf
+        self.min_weight_leaf = min_weight_leaf
         self.min_gain = min_gain
         self.stop_alpha = stop_alpha
         self.max_leaf_nodes = max_leaf_nodes
@@ -1384,6 +1424,7 @@ class WhiBoTreeClassifier(ClassifierMixin, _BaseWhiBoTree):
         self.pruning_folds = pruning_folds
         self.pruning_alpha = pruning_alpha
         self.critical_quantile = critical_quantile
+        self.critical_gain = critical_gain
         self.chaid_alpha_merge = chaid_alpha_merge
         self.chaid_alpha_split = chaid_alpha_split
         self.max_exhaustive_categories = max_exhaustive_categories
@@ -1486,6 +1527,10 @@ class WhiBoTreeClassifier(ClassifierMixin, _BaseWhiBoTree):
     def _stats(self, y, idx, wn):
         return np.bincount(y[idx], weights=wn, minlength=self._n_targets).astype(float)
 
+    @staticmethod
+    def _branch_weights(children):
+        return children.sum(axis=-1)
+
     def _sample_stats(self, y, idx, wn):
         out = np.zeros((len(idx), self._n_targets))
         out[np.arange(len(idx)), y[idx]] = wn
@@ -1578,11 +1623,14 @@ class WhiBoTreeRegressor(RegressorMixin, _BaseWhiBoTree):
 
     Parameters
     ----------
-    criterion : {"squared_error", "friedman_mse", "poisson", "anova_f"} or callable, \
-default="squared_error"
+    criterion : {"squared_error", "friedman_mse", "poisson", "anova_f", "newton_gain"} or \
+callable, default="squared_error"
         Sub-problem *Evaluate split*. A callable receives ``(parent_stats,
         children_stats)`` with shapes ``(3,)`` and ``(n_candidates,
-        n_branches, 3)`` holding ``(w, w y, w y^2)``.
+        n_branches, 3)`` holding ``(w, w y, w y^2)``. ``"newton_gain"`` is
+        XGBoost's gain for trees fitted with weights ``h`` and targets
+        ``-g / h`` (gradient boosting); it is an absolute loss reduction, so
+        ``min_gain`` and ``critical_gain`` act as XGBoost's ``gamma``.
     attribute_selection : None, "random", "guide", "permutation" or callable, default=None
         Sub-problem *Select attribute*: ``"random"`` (random subspace),
         ``"guide"`` (GUIDE's curvature tests on residual signs) or
@@ -1613,20 +1661,29 @@ default=None
         Sub-problem *Handle missing values*.
     max_surrogates : int, default=5
         Surrogate splits kept per node for ``missing_values="surrogate"``.
-    max_depth, min_samples_split, min_samples_leaf, min_gain, max_leaf_nodes
-        Stop criteria, as in :class:`WhiBoTreeClassifier`.
+    max_depth, min_samples_split, min_samples_leaf, min_weight_leaf, min_gain, max_leaf_nodes
+        Stop criteria, as in :class:`WhiBoTreeClassifier`. With weights ``h``,
+        ``min_weight_leaf`` is XGBoost's ``min_child_weight``.
     stop_alpha : float, default=None
         Stop criterion: split only if the ANOVA F test of the branches is
         significant at this level.
-    leaf_prediction : {"mean", "median"} or callable, default="mean"
+    leaf_prediction : {"mean", "median", "newton"} or callable, default="mean"
         Sub-problem *Label leaf*. A callable receives ``(y, sample_weight)``
-        of the leaf's training cases.
+        of the leaf's training cases. ``"newton"`` is the regularized Newton
+        step ``T(sum w y) / (sum w + reg_lambda)``.
+    reg_lambda : float, default=0.0
+        L2 regularization of ``criterion="newton_gain"`` and
+        ``leaf_prediction="newton"`` (XGBoost's ``lambda``).
+    reg_alpha : float, default=0.0
+        L1 regularization of the same components (XGBoost's ``alpha``).
     pruning : {None, "reduced_error", "cost_complexity", "cv_cost_complexity", \
-"optimal_size"}, default=None
+"optimal_size", "critical_gain"}, default=None
         Sub-problem *Prune tree*, with squared error as the error measure.
+        ``"critical_gain"`` collapses, bottom-up, splits scoring below
+        ``critical_gain`` (XGBoost's ``gamma`` with exact splits).
     pruning_leaves : int, default=None
         Leaf budget of ``pruning="optimal_size"`` (None: cross-validation).
-    pruning_fraction, ccp_alpha, pruning_folds
+    pruning_fraction, ccp_alpha, pruning_folds, critical_gain
         Parameters of the pruning components.
     categorical_features : "auto", None, array-like of int, str or bool, default="auto"
     random_state : int, RandomState instance or None, default=None
@@ -1667,15 +1724,19 @@ default=None
         max_depth=None,
         min_samples_split=2,
         min_samples_leaf=1,
+        min_weight_leaf=0.0,
         min_gain=0.0,
         stop_alpha=None,
         max_leaf_nodes=None,
         leaf_prediction="mean",
+        reg_lambda=0.0,
+        reg_alpha=0.0,
         pruning=None,
         pruning_fraction=1 / 3,
         ccp_alpha=0.0,
         pruning_folds=5,
         pruning_leaves=None,
+        critical_gain=0.0,
         categorical_features="auto",
         random_state=None,
     ):
@@ -1695,15 +1756,19 @@ default=None
         self.max_depth = max_depth
         self.min_samples_split = min_samples_split
         self.min_samples_leaf = min_samples_leaf
+        self.min_weight_leaf = min_weight_leaf
         self.min_gain = min_gain
         self.stop_alpha = stop_alpha
         self.max_leaf_nodes = max_leaf_nodes
         self.leaf_prediction = leaf_prediction
+        self.reg_lambda = reg_lambda
+        self.reg_alpha = reg_alpha
         self.pruning = pruning
         self.pruning_fraction = pruning_fraction
         self.ccp_alpha = ccp_alpha
         self.pruning_folds = pruning_folds
         self.pruning_leaves = pruning_leaves
+        self.critical_gain = critical_gain
         self.categorical_features = categorical_features
         self.random_state = random_state
 
@@ -1744,6 +1809,10 @@ default=None
     def fit(self, X, y, sample_weight=None):
         """Grow, prune and label the regression tree on ``X`` and ``y``."""
         self._check_common_params()
+        for name in ("reg_lambda", "reg_alpha"):
+            value = getattr(self, name)
+            if not isinstance(value, numbers.Real) or not value >= 0 or not np.isfinite(value):
+                raise ValueError(f"{name} must be a finite number >= 0.")
         X, y = self._validate_X(X, y, reset=True)
         y = np.asarray(y, dtype=np.float64)
         if y.ndim != 1:
@@ -1762,6 +1831,10 @@ default=None
     def _sample_stats(self, y, idx, wn):
         yi = y[idx]
         return np.column_stack([wn, wn * yi, wn * yi * yi])
+
+    @staticmethod
+    def _branch_weights(children):
+        return children[..., 0]
 
     def _is_pure(self, node):
         w, s1, s2 = node.counts

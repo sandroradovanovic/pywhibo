@@ -8,6 +8,11 @@ classification signature::
 
 with ``parent_stats`` of shape ``(3,)`` and ``children_stats`` of shape
 ``(n_candidates, n_branches, 3)``; larger is better.
+
+The Newton components serve gradient boosting (Chen & Guestrin, 2016): fitted
+with weights ``h`` (second derivatives of the loss) and targets ``-g / h``
+(``g`` the first derivatives), a node has ``w = H`` and ``w y = -G``, so the
+XGBoost split gain and leaf value follow from the same statistics.
 """
 
 from __future__ import annotations
@@ -69,6 +74,37 @@ def poisson_deviance(parent, children):
     return np.where(invalid, -np.inf, score)
 
 
+def _soft_threshold(s, reg_alpha):
+    """L1 shrinkage of a sum of gradients towards zero."""
+    if not reg_alpha:
+        return s
+    return np.sign(s) * np.maximum(np.abs(s) - reg_alpha, 0.0)
+
+
+def _newton_score(s, reg_lambda, reg_alpha):
+    """``T(sum w y)^2 / (sum w + lambda)``, the loss reduction of a Newton leaf."""
+    t = _soft_threshold(s[..., 1], reg_alpha)
+    return _safe_divide(t**2, s[..., 0] + reg_lambda)
+
+
+def newton_gain(parent, children, reg_lambda=0.0, reg_alpha=0.0):
+    """XGBoost's split gain ``sum_b T(G_b)^2 / (H_b + lambda) - T(G)^2 / (H + lambda)``.
+
+    With weights ``h`` and targets ``-g / h``, ``w`` sums to ``H`` and ``w y`` to
+    ``-G``; ``T`` is the soft threshold by ``reg_alpha``. As in the xgboost
+    package (and unlike the paper) the gain has no factor 1/2. It is an
+    *absolute* loss reduction, not one per unit of node weight, so ``min_gain``
+    and ``critical_gain`` are XGBoost's ``gamma`` (``min_split_loss``).
+    """
+    children = np.asarray(children, dtype=float)
+    parent = np.asarray(parent, dtype=float)
+    return (_newton_score(children, reg_lambda, reg_alpha).sum(axis=-1)
+            - _newton_score(parent, reg_lambda, reg_alpha))
+
+
+newton_gain.absolute_gain = True
+
+
 def anova_f(parent, children):
     """-log10 p-value of the one-way ANOVA F test of the branch means."""
     children = np.asarray(children, dtype=float)
@@ -103,6 +139,15 @@ CRITERION.add(
     source="GLM trees", reference="Therneau & Atkinson (1997), rpart technical report.",
 )
 CRITERION.add(
+    "newton_gain", newton_gain, ("xgboost", "second_order_gain"),
+    description="Loss reduction of Newton leaves, T(G_L)^2/(H_L+lambda) + T(G_R)^2/(H_R+lambda) "
+                "- T(G)^2/(H+lambda), for trees fitted with weights h and targets -g/h "
+                "(gradient boosting); reg_lambda (L2) and reg_alpha (L1) regularize it.",
+    source="XGBoost", reference="Chen & Guestrin (2016), XGBoost: a scalable tree boosting "
+                                "system, KDD, pp. 785-794.",
+    search={"reg_lambda": [0.0, 1.0, 10.0]},
+)
+CRITERION.add(
     "anova_f", anova_f, ("f_test", "anova"),
     description="-log10 p-value of the ANOVA F test of the branch means.",
     source="CHAID for continuous targets", reference="Kass (1980), Applied Statistics 29:119-127.",
@@ -123,11 +168,30 @@ def median_leaf(values, weights):
     return float(values[order][np.searchsorted(cum, 0.5 * cum[-1])])
 
 
+def newton_leaf(values, weights, reg_lambda=0.0, reg_alpha=0.0):
+    """Newton step ``-T(G) / (H + lambda)`` = ``T(sum w y) / (sum w + lambda)``.
+
+    Without regularization it is the weighted mean.
+    """
+    denominator = weights.sum() + reg_lambda
+    if denominator <= 0:
+        return 0.0
+    return float(_soft_threshold((weights * values).sum(), reg_alpha) / denominator)
+
+
 LEAF_PREDICTION = Registry("label leaf", family=FAMILY, parameter="leaf_prediction")
 LEAF_PREDICTION.add(
     "mean", mean_leaf, ("average",),
     description="Mean target of the leaf's training cases.",
     source="CART", reference="Breiman et al. (1984), Classification and Regression Trees.",
+)
+LEAF_PREDICTION.add(
+    "newton", newton_leaf, ("xgboost", "newton_step"),
+    description="Regularized Newton step T(G)/(H+lambda) on the leaf's cases (gradient "
+                "boosting with weights h and targets -g/h); the mean when reg_lambda = "
+                "reg_alpha = 0.",
+    source="XGBoost", reference="Chen & Guestrin (2016), XGBoost: a scalable tree boosting "
+                                "system, KDD, pp. 785-794.",
 )
 LEAF_PREDICTION.add(
     "median", median_leaf, (),
@@ -180,4 +244,5 @@ ATTRIBUTE_SELECTION_REG = _mirror(ATTRIBUTE_SELECTION, "attribute_selection",
 MISSING_VALUES_REG = _mirror(MISSING_VALUES, "missing_values",
                              ["error", "impute", "majority", "c45", "surrogate"], searchable=False)
 PRUNING_REG = _mirror(PRUNING, "pruning", ["reduced_error", "cost_complexity",
-                                           "cv_cost_complexity", "optimal_size"], optional=True)
+                                           "cv_cost_complexity", "optimal_size",
+                                           "critical_gain"], optional=True)

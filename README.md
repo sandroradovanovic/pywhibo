@@ -64,13 +64,13 @@ Runnable examples are in [examples/](examples/); the Sphinx documentation is in
 | Create split (categorical) | `categorical_split` | `"binary"` (CART), `"multiway"` (ID3/C4.5), `"significant"` (CHAID), `"pca_ordering"` (Coppersmith et al.), `"all"`, a list |
 | Evaluate split | `split_evaluation` | `"information_gain"`, `"gain_ratio"`, `"gini"`, `"chi_square"`, `"distance"` (Mantaras), `"hellinger"` (HDDT), `"ccp"`, `"ccp_gini"` (CCPDT), `"twoing"`, `"dkm"`, `"g_statistic"`, `"kolmogorov_smirnov"`, `"misclassification"`, `"tsallis"`, `"renyi"` (`entropy_order`), `"grassberger"`, `"asymmetric_entropy"`, `"auc"` (AUCsplit), `"bayes"` (Buntine) |
 | Handle missing values | `missing_values` | `"error"`, `"impute"`, `"majority"`, `"c45"` (fractional cases), `"surrogate"` (CART) |
-| Stop criteria | `max_depth`, `min_samples_split`, `min_samples_leaf`, `min_gain`, `stop_alpha`, `max_leaf_nodes` (best-first), `max_purity` | |
+| Stop criteria | `max_depth`, `min_samples_split`, `min_samples_leaf`, `min_weight_leaf`, `min_gain`, `stop_alpha`, `max_leaf_nodes` (best-first), `max_purity` | |
 | Label leaf | `leaf_label` | `"majority"`, `"laplace"`, `"m_estimate"`, `"naive_bayes"` (NBTree), `"logistic"` (LMT) |
-| Prune tree | `pruning` | `None`, `"pessimistic"`, `"error_based"` (C4.5), `"reduced_error"`, `"cost_complexity"`, `"cv_cost_complexity"` (CART, 1-SE), `"minimum_error"`, `"critical_value"`, `"fisher"` (CCPDT), `"mdl"`, `"optimal_size"` (OPT, `pruning_leaves`) |
+| Prune tree | `pruning` | `None`, `"pessimistic"`, `"error_based"` (C4.5), `"reduced_error"`, `"cost_complexity"`, `"cv_cost_complexity"` (CART, 1-SE), `"minimum_error"`, `"critical_value"`, `"critical_gain"` (XGBoost gamma), `"fisher"` (CCPDT), `"mdl"`, `"optimal_size"` (OPT, `pruning_leaves`) |
 
 Both trees accept `sample_weight`; the classifier also takes `class_weight`. The
 regressor uses `criterion` (`"squared_error"`, `"friedman_mse"`, `"poisson"`,
-`"anova_f"`) and `leaf_prediction` (`"mean"`, `"median"`), with the same split, missing
+`"anova_f"`, `"newton_gain"`) and `leaf_prediction` (`"mean"`, `"median"`, `"newton"`), with the same split, missing
 value, stop and pruning components where they make sense (oblique splits: `"cart_lc"`,
 `"oc1"`, `"linear"`, `"random_projection"`; attribute selection: `"guide"`, `"permutation"`;
 pruning: `"optimal_size"`).

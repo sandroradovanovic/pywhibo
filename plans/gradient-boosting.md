@@ -6,8 +6,8 @@ This file is removed (or moved into the docs) before the branch is merged.
 ## Goal
 
 Make XGBoost, Friedman's gradient boosting machine (GBM) and its stochastic variant
-*presets* of a generic, component-based gradient boosting, in the same way that bagging,
-random forest and AdaBoost are presets of `WhiBoEnsembleClassifier`. Every design decision
+*presets* of `WhiBoEnsembleClassifier` (and a new `WhiBoEnsembleRegressor`), in the same
+way that bagging, random forest and AdaBoost are presets already. Every design decision
 of these algorithms (loss, step, split gain, leaf value, regularization, sampling,
 missing values) becomes a sub-problem with interchangeable components, so that
 `ComponentSearchCV` can also design new boosting algorithms.
@@ -78,20 +78,35 @@ in each child, default 1) and `max_delta_step`.
 
 ## Design
 
-### New estimators
+### Where it lives (decided 2026-12-16)
 
-`WhiBoGradientBoostingRegressor` and `WhiBoGradientBoostingClassifier` in
-`pywhibo.ensemble`, with family `"boosting"` (catalogue, search space). A separate class is
-cleaner than adding gradient boosting to `WhiBoEnsembleClassifier`, whose combination and
-pruning sub-problems don't apply. AdaBoost stays where it is.
+Gradient boosting is **part of `WhiBoEnsembleClassifier`**, so that one search space covers
+bagging, AdaBoost and gradient boosting, and `ComponentSearchCV` can choose the kind of
+ensemble too. A new `WhiBoEnsembleRegressor` shares the same sub-problems (independent
+members and gradient boosting; no AdaBoost).
 
-### Sub-problems of the boosting estimator
+* The *reweight instances* sub-problem (`reweighting`) gains the gradient components:
+  `None` (independent members), `adaboost`, `samme_r`, `gradient`, `treeboost`, `newton`.
+* The gradient components bring conditional parameters (`loss`, `init`, early stopping),
+  nested in the search space under their component, as `pruning` nests `ccp_alpha`.
+* With a gradient component, members are regression trees fitted to the gradients
+  (`base_estimator=None` means `WhiBoTreeRegressor`; a classifier is rejected),
+  *combine members* is `"additive"` (sum of the scores, then sigmoid or softmax) and
+  *prune ensemble* must be `None`. `"auto"` combination picks `"additive"`; any other
+  combination or pruning with a gradient component raises an error, and the catalogue
+  search space only nests valid combinations.
+* Multiclass rounds fit one tree per class; `estimators_` stays a flat list in the order
+  round 1 class 1, round 1 class 2, ..., with `n_trees_per_round_`. Attributes that mean
+  nothing for an additive model (`oob_score_`, `estimator_accuracies_`) are not set.
+
+### Sub-problems added to the ensemble
 
 | Sub-problem | Parameter | Components |
 |---|---|---|
-| Loss | `loss` | regression: `squared_error`, `absolute_error`, `huber`, `quantile`, `poisson`; classification: `log_loss` (binary logistic, multiclass softmax), `exponential` |
-| Boosting step | `step` | `gradient` (tree fitted to the negative gradient, leaves = tree means; Friedman 2001), `treeboost` (gradient tree, Newton leaf values; Friedman 2001 / scikit-learn), `newton` (tree fitted with weights `h` and targets `-g/h`, Newton gain and leaves; Chen & Guestrin 2016) |
-| Initial prediction | `init` | `optimal` (mean, log-odds of the prior, median, ...), `zero`, a number |
+| Reweight instances (boosting step) | `reweighting` | new: `gradient` (tree fitted to the negative gradient, leaves = tree means; Friedman 2001), `treeboost` (gradient tree, Newton leaf values; Friedman 2001 / scikit-learn), `newton` (tree fitted with weights `h` and targets `-g/h`, Newton gain and leaves; Chen & Guestrin 2016) |
+| Loss (only with a gradient step) | `loss` | regression: `squared_error`, `absolute_error`, `huber`, `quantile`, `poisson`; classification: `log_loss` (binary logistic, multiclass softmax), `exponential` |
+| Initial prediction (only with a gradient step) | `init` | `optimal` (mean, log-odds of the prior, median, ...), `zero`, a number |
+| Combine members | `combination` | new: `additive` (only with a gradient step) |
 | Sample instances | `sampling` | reused: `none`, `subsample` (stochastic GBM, Friedman 2002), `bootstrap`; new later: `goss` (LightGBM) |
 | Sample features | `feature_sampling` | reused: `none`, `random_subspace` (`colsample_bytree`), `rotation` |
 | Shrinkage | `learning_rate` | number |
@@ -109,7 +124,7 @@ The tree's own components set the rest: `criterion`, `leaf_prediction`, `max_dep
 | Evaluate split (`criterion`) | `newton_gain` | `T(G_L)^2/(H_L+lambda) + T(G_R)^2/(H_R+lambda) - T(G)^2/(H+lambda)` with `T` the soft threshold by `reg_alpha` (L1); from `(sum w, sum w y)` |
 | Label leaf (`leaf_prediction`) | `newton` | `-T(G)/(H+lambda)` = `T(sum w y)/(sum w + lambda)` |
 | Stop (`min_weight_leaf`) | new stopping parameter | every child needs `sum w >= min_weight_leaf` (XGBoost's `min_child_weight` when `w = h`); also useful on its own |
-| Prune (`pruning`) | `min_split_loss` | bottom-up removal of splits whose gain is below `gamma` and whose children are leaves (XGBoost `exact` gamma) |
+| Prune (`pruning`) | `critical_gain` | critical value pruning (Mingers 1987) with a fixed critical value `critical_gain`: bottom-up removal of splits whose gain is below it and whose children are leaves (XGBoost `exact` gamma) |
 | Handle missing values (`missing_values`) | `learned_direction` | each split sends missing values to the side that gives the larger gain (sparsity-aware split finding, Chen & Guestrin 2016) |
 
 New tree parameters: `reg_lambda=0.0` and `reg_alpha=0.0` (used only by the Newton
@@ -136,18 +151,20 @@ absolute (an attribute on the registered function), and the tree will use it as 
 Each phase ends with passing tests and a commit on this branch.
 
 1. **Tree components.** `newton_gain`, the `newton` leaf, `reg_lambda`/`reg_alpha`,
-   `min_weight_leaf`, absolute-gain handling, `min_split_loss` pruning.
+   `min_weight_leaf`, absolute-gain handling, `critical_gain` pruning.
    Tests: gain and leaf values computed by hand; a one-tree regression with
    `w = 1, y = residual` reproduces the XGBoost dump (split, threshold, gain, leaves) for
    depth 1-3; the near-XOR case keeps the root split under post-pruning; existing tree
    tests unchanged.
-2. **`WhiBoGradientBoostingRegressor`.** Losses, the three steps, `init`, shrinkage,
+2. **`WhiBoEnsembleRegressor` with gradient boosting.** Independent members (bagging for
+   regression), losses, the three gradient steps, `init`, shrinkage,
    instance and feature sampling, early stopping, `staged_predict`, the `gbm`,
    `stochastic_gbm` and `xgboost` presets.
    Tests: parity with `GradientBoostingRegressor` (`gbm`, squared, absolute, Huber, quantile)
    and with `XGBRegressor(tree_method="exact")` (`xgboost`, squared error) over many
    rounds; scikit-learn estimator checks.
-3. **`WhiBoGradientBoostingClassifier`.** Binary logistic (one tree per round) and
+3. **Gradient boosting in `WhiBoEnsembleClassifier`.** The `additive` combination, the
+   checks against invalid combinations, binary logistic (one tree per round) and
    multiclass softmax (one tree per class per round), `exponential` loss, `predict_proba`,
    `decision_function`, `staged_predict_proba`.
    Tests: parity with `GradientBoostingClassifier` and `XGBClassifier(tree_method="exact")`
@@ -157,8 +174,9 @@ Each phase ends with passing tests and a commit on this branch.
 5. **Speed.** A numba kernel for regression splits (`squared_error`, `friedman_mse`,
    `newton_gain`), like the one the classification tree has. Without it, hundreds of
    Python-grown trees are slow. Acceptance: same splits as NumPy; a timing table in the PR.
-6. **Integration.** Catalogue entries with descriptions, sources and references; family
-   `"boosting"` in `search_space_from_catalogue`; presets in the experiments module;
+6. **Integration.** Catalogue entries with descriptions, sources and references; the
+   gradient components with their nested parameters in `search_space_from_catalogue`
+   (family `"ensemble"`, and a regression ensemble family); presets in the experiments module;
    `ComponentSearchCV` over the boosting space.
 7. **Later components** (optional, separate PRs): `goss` sampling, `dart` dropout,
    histogram binning with XGBoost-like bin edges, monotone constraints, CatBoost's ordered
