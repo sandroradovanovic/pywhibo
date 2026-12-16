@@ -504,7 +504,7 @@ Interactions between components
   when they support it. With boosting, members without ``sample_weight`` are
   trained on weighted resamples.
 
-The ensemble is a classifier only. Invalid component names raise ``ValueError``
+For regression, see :ref:`ensemble-regression` below. Invalid component names raise ``ValueError``
 listing the available components; ``n_estimators`` must be an integer >= 1,
 ``pruning_fraction`` in (0, 1], ``learning_rate`` > 0 and ``stacking_cv`` an
 integer >= 2.
@@ -709,6 +709,130 @@ Common errors and surprises
   SAMME.R-boosted.
 
 
+.. _ensemble-regression:
+
+Regression ensembles and gradient boosting
+------------------------------------------
+
+:class:`~pywhibo.WhiBoEnsembleRegressor` is the regression counterpart. Its
+members default to :class:`~pywhibo.WhiBoTreeRegressor`, and it shares instance
+sampling (``none``, ``bootstrap``, ``subsample``) and feature sampling with the
+classifier. With ``reweighting=None`` the members are independent and
+``combination`` is ``"average"`` (default) or ``"median"``; ``oob_score_`` is
+the out-of-bag :math:`R^2`.
+
+When *reweight instances* is a **gradient step**, the ensemble is gradient
+boosting (Friedman, 2001). It builds an additive model
+
+.. math::
+
+   F_M(x) = F_0 + \eta \sum_{m=1}^{M} f_m(x),
+
+where :math:`F_0` is ``init`` (the optimal constant of the loss by default),
+:math:`\eta` is ``learning_rate`` and every member :math:`f_m` is a regression
+tree fitted to the derivatives of ``loss`` at the current predictions
+:math:`F_{m-1}`: the gradients :math:`g_i` and the second derivatives
+:math:`h_i`. The steps differ in how the tree is fitted:
+
+``gradient`` (Friedman, 2001)
+   The tree is fitted by least squares to the negative gradient
+   :math:`-g_i` and keeps its own leaf values. Works with any regressor as
+   base estimator.
+
+``treeboost`` (Friedman, 2001; scikit-learn's gradient boosting)
+   The same tree, but each leaf :math:`R_j` gets the constant that minimizes the
+   loss on its cases, :math:`\gamma_j = \arg\min_\gamma \sum_{i \in R_j}
+   L(y_i, F_{m-1}(x_i) + \gamma)`: the mean residual for squared error, the
+   median for absolute error, the quantile for the pinball loss and Friedman's
+   approximation for Huber. Needs a tree with an ``apply`` method.
+
+``newton`` (Chen & Guestrin, 2016; XGBoost)
+   A second-order step: the tree is fitted with weights :math:`h_i` and
+   targets :math:`-g_i/h_i`. Then every node has :math:`\sum w = H` and
+   :math:`\sum w y = -G`, so a :class:`~pywhibo.WhiBoTreeRegressor` with
+   ``criterion="newton_gain"`` and ``leaf_prediction="newton"`` grows exactly
+   XGBoost's trees (see :doc:`trees`). Needs a loss with a positive second
+   derivative.
+
+The combination of a gradient step is always ``"additive"`` (``"auto"``
+chooses it); averaging or a median raises ``ValueError``. The losses:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 32 25 25
+
+   * - ``loss``
+     - Use
+     - Initial value
+     - Steps
+   * - ``squared_error``
+     - mean regression
+     - mean
+     - all (Newton = TreeBoost)
+   * - ``absolute_error``
+     - robust, median regression
+     - median
+     - ``gradient``, ``treeboost``
+   * - ``huber``
+     - robust; quadratic below the ``alpha`` quantile of the absolute
+       residuals (re-set each round), linear above
+     - median
+     - all
+   * - ``quantile``
+     - the ``alpha`` quantile (prediction intervals)
+     - ``alpha`` quantile
+     - ``gradient``, ``treeboost``
+   * - ``poisson``
+     - counts, log link
+     - log of the mean
+     - all
+
+``subsample`` sampling gives Friedman's (2002) stochastic gradient boosting;
+``random_subspace`` is XGBoost's ``colsample_bytree``, and the base tree's
+``attribute_selection="random"`` is ``colsample_bynode``. ``n_iter_no_change``
+stops early when the loss on a held-out ``validation_fraction`` has not
+improved by ``tol`` for that many rounds; ``staged_predict`` yields the
+predictions after every round, and ``train_score_`` (``validation_score_``)
+the loss.
+
+.. code-block:: python
+
+   from pywhibo import WhiBoEnsembleRegressor
+
+   gbm = WhiBoEnsembleRegressor.from_preset("gbm")              # Friedman (2001)
+   sgb = WhiBoEnsembleRegressor.from_preset("stochastic_gbm")   # Friedman (2002)
+   xgb = WhiBoEnsembleRegressor.from_preset("xgboost")          # Chen & Guestrin (2016)
+
+   # a new combination: Newton boosting of rotated, Huber-robust depth-4 trees
+   WhiBoEnsembleRegressor.from_preset(
+       "xgboost", loss="huber", feature_sampling="rotation",
+       base_params={"max_depth": 4}).fit(X, y)
+
+How close the presets are to the original implementations, on continuous data
+(the parity tests of the package):
+
+* ``gbm`` equals scikit-learn's ``GradientBoostingRegressor`` (same depth,
+  learning rate and loss) to rounding error for squared error and Huber. With
+  absolute error and quantile loss the trees are fitted to gradients of
+  :math:`\pm 1`, splits often tie exactly, and scikit-learn breaks ties by a
+  random feature order: the models agree until the first tie.
+* ``xgboost`` equals ``XGBRegressor(tree_method="exact")`` (depth 6,
+  ``eta=0.3``, ``lambda=1``, ``min_child_weight=1``, ``gamma=0``; ``base_score``
+  the mean) to XGBoost's float32 precision, until float32 rounding decides a
+  near tie between two thresholds (after about 20 rounds on 400 cases); the
+  accuracy of the two models is then the same. ``reg_alpha``, ``gamma``
+  (``critical_gain``) and ``min_child_weight`` (``min_weight_leaf``) are set on
+  the base tree. Missing values and XGBoost's histogram method are not
+  reproduced yet.
+* ``random_forest`` draws one feature subset per tree; use the base tree's
+  ``attribute_selection="random"`` for per-node sampling.
+
+The gradient steps, with the losses and learning rates they search, are part
+of :func:`~pywhibo.search_space_from_catalogue`, so
+:class:`~pywhibo.ComponentSearchCV` can choose between independent members and
+gradient boosting.
+
+
 References
 ----------
 
@@ -718,11 +842,17 @@ References
   30:927-961.
 * Chen, C., Liaw, A., Breiman, L. (2004). Using random forest to learn
   imbalanced data. Technical Report 666, Department of Statistics, UC Berkeley.
+* Chen, T., Guestrin, C. (2016). XGBoost: a scalable tree boosting system.
+  *KDD*, pp. 785-794.
 * Freund, Y., Schapire, R. E. (1997). A decision-theoretic generalization of
   on-line learning and an application to boosting. *Journal of Computer and
   System Sciences* 55:119-139.
 * Friedman, J., Hastie, T., Tibshirani, R. (2000). Additive logistic regression:
   a statistical view of boosting. *Annals of Statistics* 28:337-407.
+* Friedman, J. H. (2001). Greedy function approximation: a gradient boosting
+  machine. *Annals of Statistics* 29:1189-1232.
+* Friedman, J. H. (2002). Stochastic gradient boosting. *Computational
+  Statistics & Data Analysis* 38:367-378.
 * Ho, T. K. (1998). The random subspace method for constructing decision
   forests. *IEEE Transactions on Pattern Analysis and Machine Intelligence*
   20:832-844.
@@ -745,3 +875,5 @@ Component reference
 -------------------
 
 .. include:: ../generated/components_ensemble.rst
+
+.. include:: ../generated/components_ensemble_regression.rst

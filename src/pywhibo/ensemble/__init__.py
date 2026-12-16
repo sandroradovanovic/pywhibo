@@ -8,16 +8,27 @@ from ._components import (
     SAMPLING,
     FeatureMap,
 )
-from ._ensemble import ENSEMBLE_PRESETS, WhiBoEnsembleClassifier, ensemble_component_grid
+from ._ensemble import (
+    ENSEMBLE_PRESETS,
+    WhiBoEnsembleClassifier,
+    ensemble_component_grid,
+)
+from ._gradient import LOSS_REG, REWEIGHTING_REG, GradientStep
+from ._regressor import REGRESSION_PRESETS, WhiBoEnsembleRegressor
 
 __all__ = [
-    "WhiBoEnsembleClassifier",
-    "ENSEMBLE_PRESETS",
-    "ensemble_component_grid",
-    "FeatureMap",
-    "SAMPLING",
-    "FEATURE_SAMPLING",
-    "REWEIGHTING",
     "COMBINATION",
+    "ENSEMBLE_PRESETS",
     "ENSEMBLE_PRUNING",
+    "FEATURE_SAMPLING",
+    "LOSS_REG",
+    "REGRESSION_PRESETS",
+    "REWEIGHTING",
+    "REWEIGHTING_REG",
+    "SAMPLING",
+    "FeatureMap",
+    "GradientStep",
+    "WhiBoEnsembleClassifier",
+    "WhiBoEnsembleRegressor",
+    "ensemble_component_grid",
 ]

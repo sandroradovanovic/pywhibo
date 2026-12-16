@@ -22,7 +22,7 @@ algorithms are one parameter away. Every estimator is a regular scikit-learn est
 | Decision trees | `WhiBoTreeClassifier`, `WhiBoTreeRegressor` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/01_trees.pdf) |
 | Clustering | `WhiBoClustering` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/02_clustering.pdf) |
 | Rule induction (separate-and-conquer) | `WhiBoRuleClassifier` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/03_rules.pdf) |
-| Ensembles | `WhiBoEnsembleClassifier` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/04_ensembles.pdf) |
+| Ensembles | `WhiBoEnsembleClassifier`, `WhiBoEnsembleRegressor` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/04_ensembles.pdf) |
 | Nearest neighbours | `WhiBoKNNClassifier`, `WhiBoKNNRegressor` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/05_neighbors.pdf) |
 | Bayesian network classifiers | `WhiBoBayesClassifier` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/06_bayes.pdf) |
 
@@ -175,6 +175,22 @@ Members default to `WhiBoTreeClassifier`; any scikit-learn classifier works. Pre
 `bagging`, `random_forest`, `adaboost`, `random_subspace`, `rotation_forest`,
 `balanced_bagging`. A true per-node Random Forest is
 `WhiBoEnsembleClassifier.from_preset("bagging", base_params={"attribute_selection": "random"})`.
+
+`WhiBoEnsembleRegressor` shares the sampling components and adds **gradient boosting**:
+`reweighting="gradient"` (Friedman's gradient boosting), `"treeboost"` (with leaf line
+search, as in scikit-learn) or `"newton"` (second-order, as in XGBoost), with `loss`
+`"squared_error"`, `"absolute_error"`, `"huber"`, `"quantile"` or `"poisson"`. Presets
+`gbm`, `stochastic_gbm` and `xgboost` reproduce scikit-learn's `GradientBoostingRegressor`
+and `XGBRegressor(tree_method="exact")` on continuous data, and every other combination
+(rotated features with Newton steps, Huber loss with random subspaces, ...) is one
+parameter away:
+
+```python
+from pywhibo import WhiBoEnsembleRegressor
+
+reg = WhiBoEnsembleRegressor.from_preset("xgboost", loss="huber",
+                                         feature_sampling="rotation").fit(X, y)
+```
 
 ## Nearest neighbours: `WhiBoKNNClassifier`, `WhiBoKNNRegressor`
 

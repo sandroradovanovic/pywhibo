@@ -15,6 +15,7 @@ Estimators
    WhiBoClustering
    WhiBoRuleClassifier
    WhiBoEnsembleClassifier
+   WhiBoEnsembleRegressor
    WhiBoKNNClassifier
    WhiBoKNNRegressor
    WhiBoBayesClassifier

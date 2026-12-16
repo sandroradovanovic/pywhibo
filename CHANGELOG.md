@@ -19,6 +19,14 @@ listed under **Changed**.
   trees).
 - `pruning="critical_gain"` in both trees: critical value pruning with a fixed critical value
   `critical_gain` (XGBoost's `gamma` with exact splits).
+- `apply(X)` in both trees: the leaf each sample reaches.
+- `WhiBoEnsembleRegressor`: independent members (bagging, random subspace, rotation forest;
+  average or median) and **gradient boosting**. The *reweight instances* sub-problem takes
+  the gradient steps `"gradient"`, `"treeboost"` (leaf line search) and `"newton"`
+  (second order), with the losses `squared_error`, `absolute_error`, `huber`, `quantile` and
+  `poisson`, `init`, early stopping (`n_iter_no_change`) and `staged_predict`. The presets
+  `gbm`, `stochastic_gbm` and `xgboost` reproduce scikit-learn's `GradientBoostingRegressor`
+  and `XGBRegressor(tree_method="exact")` on continuous data.
 
 ### Changed
 

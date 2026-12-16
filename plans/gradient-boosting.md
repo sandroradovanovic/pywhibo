@@ -146,6 +146,31 @@ absolute (an attribute on the registered function), and the tree will use it as 
 | `xgboost_hist` | `xgboost` with `numerical_split="quantile"` and gamma as `min_gain` (approximation of `tree_method="hist"`; bin edges differ) |
 | `lightgbm` | `xgboost` with leaf-wise growth (`max_leaf_nodes=31`, no depth limit), `numerical_split="quantile"`, later `sampling="goss"` (approximation; Ke et al. 2017) |
 
+## Decisions taken during implementation
+
+* Phase 1 (done): `criterion="newton_gain"`, `leaf_prediction="newton"`, `min_weight_leaf`,
+  `pruning="critical_gain"`; one XGBoost tree reproduced to ~1e-7.
+* Phase 2 (done): `WhiBoEnsembleRegressor` (`ensemble/_regressor.py`, components in
+  `ensemble/_gradient.py`, catalogue family `"ensemble_regression"`).
+  * Defaults follow the classifier (`n_estimators=10`, `learning_rate=1.0`,
+    `sampling="bootstrap"`); the presets set the boosting values. With a gradient step and
+    no base estimator, members are `WhiBoTreeRegressor(max_depth=3)`.
+  * The regressor's `combination` and `loss` registries are not search genes: `"auto"`
+    combination picks `additive` for gradient steps, and `loss` (with `learning_rate`) is
+    nested under each gradient step. So a search never pairs a gradient step with
+    averaging. **The classifier's `combination` and `ensemble_pruning` are search genes**;
+    phase 3 must nest or drop them for gradient steps (open).
+  * TreeBoost needs `apply(X)`; added to both WhiBo trees (scikit-learn trees have it).
+  * scikit-learn conventions copied for parity: without sample weights the initial
+    constant is `np.median`/`np.percentile`; leaf line searches and the Huber threshold use
+    the inverted-CDF weighted percentile with unit weights.
+  * Parity found: `gbm` = `GradientBoostingRegressor` to 1e-15 for squared error and
+    weighted Huber; absolute/quantile agree until the first exactly tied split (scikit-learn
+    breaks ties by a random feature order). `xgboost` = `XGBRegressor(exact)` to ~1e-7
+    until float32 rounding decides a near tie between thresholds (round ~26 of 100 on 400
+    cases); the scores then still agree within 0.01 R^2. XGBoost's default `base_score`
+    is the mean, which is `init="auto"`.
+
 ## Phases
 
 Each phase ends with passing tests and a commit on this branch.

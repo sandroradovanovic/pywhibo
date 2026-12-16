@@ -1065,6 +1065,32 @@ class _BaseWhiBoTree(BaseEstimator):
         check_is_fitted(self)
         return sum(node.is_leaf for node in iter_nodes(self.tree_))
 
+    def apply(self, X):
+        """Index of the leaf each sample ends up in.
+
+        Nodes are numbered in the order of :func:`~pywhibo.tree._pruning.iter_nodes`
+        (root first). A missing value follows the surrogate splits or the
+        default (largest) branch, also with ``missing_values="c45"``, so every
+        sample reaches exactly one leaf. Gradient boosting uses it to set the
+        value of each leaf (TreeBoost).
+        """
+        check_is_fitted(self)
+        X, _ = self._validate_X(X, reset=False)
+        number = {id(node): i for i, node in enumerate(iter_nodes(self.tree_))}
+        out = np.empty(X.shape[0], dtype=np.intp)
+        stack = [(self.tree_, np.arange(X.shape[0]))]
+        while stack:
+            node, rows = stack.pop()
+            if node.is_leaf:
+                out[rows] = number[id(node)]
+                continue
+            if len(rows) == 0:
+                continue
+            child_of = node.route(X[rows])
+            for c, child in enumerate(node.children):
+                stack.append((child, rows[child_of == c]))
+        return out
+
     def weighted_average_tree_depth(self):
         """WATD of the paper: leaf depth averaged over training cases."""
         check_is_fitted(self)
