@@ -27,6 +27,9 @@ Component search
    :nosignatures:
 
    ComponentSearchCV
+   BayesianComponentSearchCV
+   FitnessSurrogate
+   FitnessEvaluator
    search_space_from_catalogue
 
 Catalogue
