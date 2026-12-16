@@ -59,7 +59,7 @@ Runnable examples are in [examples/](examples/); the Sphinx documentation is in
 |---|---|---|
 | Remove insignificant attributes | `remove_insignificant` | `None`, `"chi2_anova"`, `SignificanceFilter(...)` |
 | Select attribute | `attribute_selection` | `None` (joint search), `"significance"` (QUEST), `"guide"` (GUIDE curvature tests), `"ctree"` (conditional inference), `"permutation"` (Frank & Witten permutation tests), `"random"` (Random Forest, `max_features`) |
-| Create split (numerical) | `numerical_split` | `"binary"`, `"quantile"`, `"random"` (Extra-Trees), `"multiway_mdl"` (Fayyad-Irani), `"chaid"`, a list |
+| Create split (numerical) | `numerical_split` | `"binary"`, `"quantile"`, `"binned"` (global histograms, XGBoost `hist`/LightGBM), `"random"` (Extra-Trees), `"multiway_mdl"` (Fayyad-Irani), `"chaid"`, a list |
 | Create split (oblique) | `oblique_split` | `None` (axis-parallel), `"oc1"` (OC1), `"cart_lc"` (CART-LC), `"householder"` (HHCART), `"lda"`, `"logistic"`, `"random_projection"` (Forest-RC/SPORF); `max_oblique_features`, `oblique_trials` |
 | Create split (categorical) | `categorical_split` | `"binary"` (CART), `"multiway"` (ID3/C4.5), `"significant"` (CHAID), `"pca_ordering"` (Coppersmith et al.), `"all"`, a list |
 | Evaluate split | `split_evaluation` | `"information_gain"`, `"gain_ratio"`, `"gini"`, `"chi_square"`, `"distance"` (Mantaras), `"hellinger"` (HDDT), `"ccp"`, `"ccp_gini"` (CCPDT), `"twoing"`, `"dkm"`, `"g_statistic"`, `"kolmogorov_smirnov"`, `"misclassification"`, `"tsallis"`, `"renyi"` (`entropy_order`), `"grassberger"`, `"asymmetric_entropy"`, `"auc"` (AUCsplit), `"bayes"` (Buntine) |
@@ -165,15 +165,16 @@ optimization phase are simplified; FOIL is propositional.
 
 | Sub-problem | Parameter | Components |
 |---|---|---|
-| Sample instances | `sampling` | `"none"`, `"bootstrap"`, `"subsample"`, `"balanced_bootstrap"` |
+| Sample instances | `sampling` | `"none"`, `"bootstrap"`, `"subsample"`, `"balanced_bootstrap"`, `"goss"` (LightGBM; gradient boosting) |
 | Sample features | `feature_sampling` | `None`, `"random_subspace"`, `"rotation"` (Rotation Forest) |
 | Reweight instances | `reweighting` | `None`, `"adaboost"` (SAMME), `"samme_r"`, gradient steps `"gradient"`, `"treeboost"`, `"newton"` |
 | Combine members | `combination` | `"majority_vote"`, `"weighted_vote"`, `"average_proba"`, `"log_proba_sum"`, `"stacking"`, `"additive"` (gradient steps) |
 | Prune ensemble | `ensemble_pruning` | `None`, `"accuracy_ordering"`, `"kappa"`, `"reduce_error"` |
+| Boost (gradient boosting) | `boosting` | `"plain"`, `"dart"` (dropouts), `"ordered"` (CatBoost) |
 
 Members default to `WhiBoTreeClassifier`; any scikit-learn classifier works. Presets:
 `bagging`, `random_forest`, `adaboost`, `random_subspace`, `rotation_forest`,
-`balanced_bagging`, `gbm`, `stochastic_gbm`, `xgboost`. A true per-node Random Forest is
+`balanced_bagging`, `gbm`, `stochastic_gbm`, `xgboost`, `dart`, `lightgbm`, `catboost`. A true per-node Random Forest is
 `WhiBoEnsembleClassifier.from_preset("bagging", base_params={"attribute_selection": "random"})`.
 
 With a gradient step the classifier is a gradient boosting classifier of regression trees
@@ -186,9 +187,13 @@ on continuous data.
 search, as in scikit-learn) or `"newton"` (second-order, as in XGBoost), with `loss`
 `"squared_error"`, `"absolute_error"`, `"huber"`, `"quantile"` or `"poisson"`. Presets
 `gbm`, `stochastic_gbm` and `xgboost` reproduce scikit-learn's `GradientBoostingRegressor`
-and `XGBRegressor(tree_method="exact")` on continuous data, and every other combination
-(rotated features with Newton steps, Huber loss with random subspaces, ...) is one
-parameter away:
+and `XGBRegressor(tree_method="exact")` on continuous data. The `dart`, `lightgbm` and
+`catboost` presets assemble the components of DART, LightGBM (leaf-wise trees, histogram
+splits, GOSS) and CatBoost (oblivious trees, ordered boosting); the regression tree adds
+`monotonic_cst` and `oblivious=True`. Every other combination (rotated features with Newton
+steps, Huber loss with random subspaces, LightGBM trees with ordered boosting, ...) is one
+parameter away; see the
+[gradient boosting guide](https://pywhibo.readthedocs.io/en/latest/user_guide/gradient_boosting.html):
 
 ```python
 from pywhibo import WhiBoEnsembleRegressor

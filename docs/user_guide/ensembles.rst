@@ -302,7 +302,7 @@ classic AdaBoost.
 
 The gradient steps ``gradient``, ``treeboost`` and ``newton`` are reweighting
 components too: they turn the ensemble into gradient boosting of regression
-trees and are described in :ref:`ensemble-gradient-classification`.
+trees and are described in :doc:`gradient_boosting`.
 
 **How to choose**: ``None`` with bagging/feature sampling for robust,
 parallel ensembles; ``adaboost`` with stumps or shallow trees (``max_depth`` 1-3)
@@ -721,218 +721,32 @@ Common errors and surprises
 
 .. _ensemble-regression:
 
-Regression ensembles and gradient boosting
-------------------------------------------
+Regression ensembles
+--------------------
 
 :class:`~pywhibo.WhiBoEnsembleRegressor` is the regression counterpart. Its
 members default to :class:`~pywhibo.WhiBoTreeRegressor`, and it shares instance
 sampling (``none``, ``bootstrap``, ``subsample``) and feature sampling with the
 classifier. With ``reweighting=None`` the members are independent and
 ``combination`` is ``"average"`` (default) or ``"median"``; ``oob_score_`` is
-the out-of-bag :math:`R^2`.
-
-When *reweight instances* is a **gradient step**, the ensemble is gradient
-boosting (Friedman, 2001). It builds an additive model
-
-.. math::
-
-   F_M(x) = F_0 + \eta \sum_{m=1}^{M} f_m(x),
-
-where :math:`F_0` is ``init`` (the optimal constant of the loss by default),
-:math:`\eta` is ``learning_rate`` and every member :math:`f_m` is a regression
-tree fitted to the derivatives of ``loss`` at the current predictions
-:math:`F_{m-1}`: the gradients :math:`g_i` and the second derivatives
-:math:`h_i`. The steps differ in how the tree is fitted:
-
-``gradient`` (Friedman, 2001)
-   The tree is fitted by least squares to the negative gradient
-   :math:`-g_i` and keeps its own leaf values. Works with any regressor as
-   base estimator.
-
-``treeboost`` (Friedman, 2001; scikit-learn's gradient boosting)
-   The same tree, but each leaf :math:`R_j` gets the constant that minimizes the
-   loss on its cases, :math:`\gamma_j = \arg\min_\gamma \sum_{i \in R_j}
-   L(y_i, F_{m-1}(x_i) + \gamma)`: the mean residual for squared error, the
-   median for absolute error, the quantile for the pinball loss and Friedman's
-   approximation for Huber. Needs a tree with an ``apply`` method.
-
-``newton`` (Chen & Guestrin, 2016; XGBoost)
-   A second-order step: the tree is fitted with weights :math:`h_i` and
-   targets :math:`-g_i/h_i`. Then every node has :math:`\sum w = H` and
-   :math:`\sum w y = -G`, so a :class:`~pywhibo.WhiBoTreeRegressor` with
-   ``criterion="newton_gain"`` and ``leaf_prediction="newton"`` grows exactly
-   XGBoost's trees (see :doc:`trees`). Needs a loss with a positive second
-   derivative.
-
-The combination of a gradient step is always ``"additive"`` (``"auto"``
-chooses it); averaging or a median raises ``ValueError``. The losses:
-
-.. list-table::
-   :header-rows: 1
-   :widths: 18 32 25 25
-
-   * - ``loss``
-     - Use
-     - Initial value
-     - Steps
-   * - ``squared_error``
-     - mean regression
-     - mean
-     - all (Newton = TreeBoost)
-   * - ``absolute_error``
-     - robust, median regression
-     - median
-     - ``gradient``, ``treeboost``
-   * - ``huber``
-     - robust; quadratic below the ``alpha`` quantile of the absolute
-       residuals (re-set each round), linear above
-     - median
-     - all
-   * - ``quantile``
-     - the ``alpha`` quantile (prediction intervals)
-     - ``alpha`` quantile
-     - ``gradient``, ``treeboost``
-   * - ``poisson``
-     - counts, log link
-     - log of the mean
-     - all
-
-``subsample`` sampling gives Friedman's (2002) stochastic gradient boosting;
-``random_subspace`` is XGBoost's ``colsample_bytree``, and the base tree's
-``attribute_selection="random"`` is ``colsample_bynode``. ``n_iter_no_change``
-stops early when the loss on a held-out ``validation_fraction`` has not
-improved by ``tol`` for that many rounds; ``staged_predict`` yields the
-predictions after every round, and ``train_score_`` (``validation_score_``)
-the loss.
+the out-of-bag :math:`R^2`. The presets ``bagging``, ``random_forest``,
+``random_subspace`` and ``rotation_forest`` exist for regression too.
 
 .. code-block:: python
 
    from pywhibo import WhiBoEnsembleRegressor
 
-   gbm = WhiBoEnsembleRegressor.from_preset("gbm")              # Friedman (2001)
-   sgb = WhiBoEnsembleRegressor.from_preset("stochastic_gbm")   # Friedman (2002)
-   xgb = WhiBoEnsembleRegressor.from_preset("xgboost")          # Chen & Guestrin (2016)
-
-   # a new combination: Newton boosting of rotated, Huber-robust depth-4 trees
-   WhiBoEnsembleRegressor.from_preset(
-       "xgboost", loss="huber", feature_sampling="rotation",
-       base_params={"max_depth": 4}).fit(X, y)
-
-How close the presets are to the original implementations, on continuous data
-(the parity tests of the package):
-
-* ``gbm`` equals scikit-learn's ``GradientBoostingRegressor`` (same depth,
-  learning rate and loss) to rounding error for squared error and Huber. With
-  absolute error and quantile loss the trees are fitted to gradients of
-  :math:`\pm 1`, splits often tie exactly, and scikit-learn breaks ties by a
-  random feature order: the models agree until the first tie.
-* ``xgboost`` equals ``XGBRegressor(tree_method="exact")`` (depth 6,
-  ``eta=0.3``, ``lambda=1``, ``min_child_weight=1``, ``gamma=0``; ``base_score``
-  the mean) to XGBoost's float32 precision, until float32 rounding decides a
-  near tie between two thresholds (after about 20 rounds on 400 cases); the
-  accuracy of the two models is then the same. ``reg_alpha``, ``gamma``
-  (``critical_gain``) and ``min_child_weight`` (``min_weight_leaf``) are set on
-  the base tree. Missing values are handled as in XGBoost
-  (``missing_values="learned_direction"`` in the base tree): with 20-30 % of
-  the values missing, in training and in new data, the presets agree to
-  float32 precision until the same kind of near tie. XGBoost's histogram
-  method is not reproduced yet.
-* ``random_forest`` draws one feature subset per tree; use the base tree's
-  ``attribute_selection="random"`` for per-node sampling.
-
-The gradient steps, with the losses and learning rates they search, are part
-of :func:`~pywhibo.search_space_from_catalogue`, so
-:class:`~pywhibo.ComponentSearchCV` can choose between independent members and
-gradient boosting.
+   forest = WhiBoEnsembleRegressor.from_preset("random_forest", n_estimators=100)
 
 
-.. _ensemble-gradient-classification:
+Gradient boosting
+-----------------
 
-Gradient boosting classification
---------------------------------
-
-With a gradient step as ``reweighting``, :class:`~pywhibo.WhiBoEnsembleClassifier`
-is a gradient boosting classifier. The model is a raw score per class,
-
-.. math::
-
-   F_k(x) = F_{0,k} + \eta \sum_{m=1}^{M} f_{m,k}(x), \qquad
-   p(x) = \mathrm{softmax}(F(x)) \quad (\text{binary: } p = \sigma(F)),
-
-and every round fits one **regression** tree per class (one tree in total for
-binary problems) to the derivatives of the ``loss``, exactly as in
-:ref:`ensemble-regression`. The members are therefore regressors: the default
-base estimator becomes :class:`~pywhibo.WhiBoTreeRegressor` with
-``max_depth=3``, and any scikit-learn regressor can be passed instead
-(``newton`` needs one that accepts ``sample_weight``, ``treeboost`` one with an
-``apply`` method).
-
-.. list-table:: Classification losses
-   :header-rows: 1
-   :widths: 18 40 42
-
-   * - ``loss``
-     - Hessian
-     - Notes
-   * - ``log_loss`` (default)
-     - :math:`p_k (1 - p_k)`
-     - binomial / multinomial deviance; scikit-learn's leaf values, with the
-       :math:`(K-1)/K` factor for :math:`K > 2` classes
-   * - ``softprob``
-     - :math:`2 p_k (1 - p_k)` for :math:`K > 2`
-     - the same deviance with XGBoost's ``multi:softprob`` Hessian; equals
-       ``log_loss`` for binary problems
-   * - ``exponential``
-     - :math:`e^{-y' F}`
-     - AdaBoost's loss (binary only), :math:`p = \sigma(2F)`
-
-``init="auto"`` starts from the (weighted) class prior: its logit for binary
-problems, the centred log prior :math:`\log p_k - \frac{1}{K}\sum_j \log p_j`
-for more classes, half the logit for ``exponential``. The combination is always
-``additive`` (``combination`` must be ``"auto"`` or ``"additive"``), and
-ensemble pruning is not allowed: members of a boosted sum cannot be dropped.
-
-Presets: ``gbm`` (``treeboost``, ``log_loss``, learning rate 0.1, 100 rounds of
-depth-3 trees), ``stochastic_gbm`` (the same with half-samples) and ``xgboost``
-(``newton``, ``softprob``, learning rate 0.3, 100 rounds of depth-6 Newton
-trees with ``reg_lambda=1`` and ``min_weight_leaf=1``). Everything else
-combines freely, for example Newton boosting with rotations or random
-subspaces.
-
-.. code-block:: python
-
-   from pywhibo import WhiBoEnsembleClassifier
-
-   gbc = WhiBoEnsembleClassifier.from_preset("gbm").fit(X, y)
-   gbc.decision_function(X[:3])          # raw scores (1-D for binary problems)
-   for proba in gbc.staged_predict_proba(X_test):
-       ...                                # after 1, 2, ... rounds
-
-   # early stopping on a stratified 10% validation split
-   WhiBoEnsembleClassifier.from_preset("xgboost", n_estimators=1000,
-                                       n_iter_no_change=10).fit(X, y).n_estimators_
-
-Fitted attributes: ``estimators_`` holds the trees round by round
-(``n_trees_per_round_`` per round), ``init_`` the initial raw scores, ``loss_``
-the loss, ``n_estimators_`` the rounds kept and ``train_score_``
-(``validation_score_``) the loss per round. ``decision_function``,
-``staged_decision_function``, ``staged_predict`` and ``staged_predict_proba``
-are available only after gradient boosting.
-
-Parity (the tests of the package, on continuous data):
-
-* ``gbm`` equals scikit-learn's ``GradientBoostingClassifier`` with the same
-  settings to rounding error, on every round, for binary and multiclass
-  ``log_loss`` and for ``exponential``, with and without sample weights.
-* ``xgboost`` equals ``XGBClassifier(tree_method="exact")`` (``binary:logistic``
-  and ``multi:softprob``) to XGBoost's float32 precision on every round tested,
-  with and without sample weights, also with missing values in training and in
-  new data (``missing_values="learned_direction"`` in the base tree).
-
-In :func:`~pywhibo.search_space_from_catalogue` the gradient steps are alleles
-of ``reweighting`` that search ``learning_rate`` and ``loss``; the combination
-and ensemble pruning are nested under the other reweighting alleles, so
-:class:`~pywhibo.ComponentSearchCV` only generates valid ensembles.
+When *reweight instances* is a **gradient step** (``gradient``, ``treeboost``
+or ``newton``), both ensembles are gradient boosting machines: every member is
+a regression tree fitted to the derivatives of a loss, and the members are
+added up. Friedman's GBM, stochastic GBM, XGBoost, DART, LightGBM and CatBoost
+are presets. Gradient boosting has its own page: :doc:`gradient_boosting`.
 
 
 References

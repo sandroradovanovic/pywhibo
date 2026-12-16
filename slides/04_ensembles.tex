@@ -21,9 +21,9 @@
   \small
   \begin{columns}[T]
     \column{0.48\textwidth}
-    \tableofcontents[sections={1-5}]
+    \tableofcontents[sections={1-6}]
     \column{0.48\textwidth}
-    \tableofcontents[sections={6-10}]
+    \tableofcontents[sections={7-11}]
   \end{columns}
 \end{frame}
 
@@ -856,6 +856,363 @@
 \end{frame}
 
 % =====================================================================
+\section{Gradient boosting}
+% =====================================================================
+
+\begin{frame}{From AdaBoost to gradient boosting}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \small
+    An \alert{additive model} of $M$ regression trees $f_m$:
+    \begin{formula}
+      \[ F_M(x) = F_0 + \eta \sum_{m=1}^{M} f_m(x) \]
+    \end{formula}
+    $F_0$: best constant of the loss; $\eta$: learning rate (shrinkage).
+    Round $m$ moves every prediction against the derivatives of the loss
+    $L(y, F)$ at the current model:
+    \begin{formula}
+      \[ g_i = \frac{\partial L(y_i, F)}{\partial F}\Big|_{F_{m-1}(x_i)}, \qquad
+         h_i = \frac{\partial^2 L(y_i, F)}{\partial F^2}\Big|_{F_{m-1}(x_i)} \]
+    \end{formula}
+    The tree $f_m$ is fitted to them: the step generalises to the whole input
+    space. \src{Friedman (2001)}
+    \column{0.41\textwidth}
+    \begin{idea}[Gradient descent in function space]
+      The parameters are the $n$ predictions $F(x_i)$; the gradient says how each
+      should move. A tree is a smooth, compact approximation of that move.
+    \end{idea}
+    \begin{intuition}
+      AdaBoost is gradient boosting of the exponential loss
+      $e^{-yF}$: the case weights $w_i \propto e^{-y_i F(x_i)}$ are the gradients.
+    \end{intuition}
+    \small In WhiBo a \textbf{gradient step} is just another component of
+    \emph{reweight instances}.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Each tree fits what the sum still gets wrong}
+  \includegraphics[width=\linewidth]{ensembles/gradient_boosting_fit.png}
+  \figcaption{Squared error, depth-2 trees, $\eta = 0.5$. For squared error the
+  negative gradient $-g_i = y_i - F_{m-1}(x_i)$ is the residual.}
+  \vspace{1mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \small
+    \begin{itemize}
+      \item Every tree is weak (four leaves), the sum is not.
+      \item Shrinkage leaves room for later trees to correct earlier ones.
+    \end{itemize}
+    \column{0.48\textwidth}
+    \begin{pitfall}[Rounds are a complexity parameter]
+      After enough rounds the sum fits the noise: choose $M$ by validation
+      (early stopping) together with $\eta$.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Three gradient steps}
+  \small
+  \begin{tabularx}{\textwidth}{@{}p{2.1cm}L p{3.3cm}@{}}
+    \toprule
+    Step & The tree of round $m$ & Source \\
+    \midrule
+    \comp{gradient} & least squares fit to $-g_i$; the tree keeps its own leaf
+      values; any regressor works & Friedman (2001) \\
+    \comp{treeboost} & the same structure, then a \alert{line search per leaf}:
+      $\gamma_j = \arg\min_\gamma \sum_{i \in R_j} L(y_i, F_{m-1}(x_i) + \gamma)$
+      (mean, median, quantile of the residuals) & Friedman (2001); scikit-learn \\
+    \comp{newton} & second order: weights $h_i$, targets $-g_i/h_i$; Newton
+      gain and leaf values (next slide) & Chen \& Guestrin (2016); XGBoost \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{3mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \begin{intuition}
+      \comp{treeboost} fixes the \emph{size} of the step leaf by leaf; \comp{newton}
+      uses the curvature already when choosing the \emph{splits}.
+    \end{intuition}
+    \column{0.48\textwidth}
+    \begin{idea}[Why weights $h_i$ and targets $-g_i/h_i$]
+      Then in every node $\sum w = H$ and $\sum w y = -G$: the ordinary weighted
+      tree sees exactly the sums XGBoost needs.
+    \end{idea}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Newton trees: XGBoost's gain and leaf value}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \small
+    Quadratic approximation of the loss, L2 penalty on the leaf values
+    $w_j$ ($G_j, H_j$: sums of $g_i, h_i$ in leaf $j$):
+    \begin{formula}
+      \vspace{-4pt}
+      \begin{align*}
+        \tilde L &= \sum_j \Big( G_j w_j + \tfrac12 (H_j + \lambda) w_j^2 \Big) \\
+        w_j^\ast &= -\frac{G_j}{H_j + \lambda}, \qquad
+        \tilde L^\ast = -\frac12 \sum_j \frac{G_j^2}{H_j + \lambda}
+      \end{align*}
+    \end{formula}
+    Splitting a node into $L$ and $R$ reduces $\tilde L^\ast$; the
+    \comp{newton\_gain} criterion is
+    \begin{formula}
+      \[ \frac{T(G_L)^2}{H_L+\lambda} + \frac{T(G_R)^2}{H_R+\lambda}
+         - \frac{T(G)^2}{H+\lambda} \]
+    \end{formula}
+    \footnotesize $T$: soft threshold by the L1 penalty $\alpha$.
+    \column{0.41\textwidth}
+    \small\textbf{XGBoost as tree components}
+    \begin{itemize}\footnotesize
+      \item gain: \comp{newton\_gain}, leaf: \comp{newton}
+      \item \param{min\_child\_weight}: minimum $H$ per leaf (\comp{min\_weight\_leaf})
+      \item \param{gamma}: post-pruning of splits with gain $< \gamma$
+            (\comp{critical\_gain})
+      \item missing values: \comp{learned\_direction}, every split learns
+            where missing values go
+    \end{itemize}
+    \begin{pitfall}[A factor of two]
+      XGBoost's gain omits the $\tfrac12$; $\gamma$ is compared with the gain
+      as XGBoost computes it.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Losses: one tree learner, many problems}
+  \scriptsize\renewcommand{\arraystretch}{1.05}
+  \begin{tabularx}{\textwidth}{@{}l l l l L@{}}
+    \toprule
+    \param{loss} & $L(y, F)$ & $g$ & $h$ & Use; $F_0$ \\
+    \midrule
+    \comp{squared\_error} & $\tfrac12 (y - F)^2$ & $F - y$ & $1$ & mean regression; mean \\
+    \comp{absolute\_error} & $|y - F|$ & $\operatorname{sign}(F - y)$ & --- & median; median \\
+    \comp{huber} & quadratic below $\delta$, linear above & clipped $F - y$ & $1$ & robust; median \\
+    \comp{quantile} & pinball loss at $\alpha$ & $\ind{y < F} - \alpha$ & --- & intervals; $\alpha$-quantile \\
+    \comp{poisson} & $e^F - yF$ & $e^F - y$ & $e^F$ & counts, log link; $\log \bar y$ \\
+    \midrule
+    \comp{log\_loss} & $-\sum_k y_k \log p_k$ & $p_k - y_k$ & $p_k(1 - p_k)$ & classification; log prior \\
+    \comp{softprob} & the same & $p_k - y_k$ & $2p_k(1 - p_k)$ & XGBoost, multiclass \\
+    \comp{exponential} & $e^{-y' F}$ & $-y' e^{-y'F}$ & $e^{-y'F}$ & AdaBoost's loss, binary \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{2mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \small Classification: $p = \mathrm{softmax}(F)$; one regression tree
+    \emph{per class} and round.
+    \column{0.48\textwidth}
+    \begin{pitfall}[No curvature]
+      $h = 0$ for absolute and quantile loss: use \comp{treeboost}.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Shrinkage, rounds and the presets}
+  \centering\includegraphics[width=0.82\linewidth]{ensembles/gradient_boosting_curves.png}
+  \figcaption{Friedman \#1 data, 1000 training and 1000 validation cases. Left:
+  \comp{gbm} with four learning rates. Right: the presets with default settings.}
+  \small\raggedright
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \begin{intuition}
+      $\eta = 1$ overfits within a few rounds; $\eta = 0.1$ ends lowest.
+    \end{intuition}
+    \column{0.48\textwidth}
+    \begin{idea}
+      The presets differ only in components: the gaps are component effects.
+    \end{idea}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The boost sub-problem: plain, DART, ordered}
+  \small
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \textbf{\comp{dart}: dropouts for trees} \src{(Rashmi \& Gilad-Bachrach 2015)}
+
+    Later trees of plain boosting fix only a few cases (\emph{over-specialisation}).
+    Each round:
+    \begin{itemize}\footnotesize
+      \item drop each earlier tree with probability \param{drop\_rate}
+            (none with probability \param{skip\_drop});
+      \item derivatives at the model \emph{without} the $k$ dropped trees;
+      \item rescale (XGBoost's \texttt{normalize\_type="tree"}):
+    \end{itemize}
+    \begin{formula}
+      \[ f_m \leftarrow \frac{\eta}{k + \eta} f_m, \qquad
+         f_j \leftarrow \frac{k}{k + \eta} f_j \ \ (j \text{ dropped}) \]
+    \end{formula}
+    \column{0.46\textwidth}
+    \textbf{\comp{ordered}: no prediction shift} \src{(Prokhorenkova et al.\ 2018)}
+
+    Plain boosting takes $g_i$ at a model fitted on $y_i$ itself: the
+    derivatives on training cases are optimistic.
+    \begin{itemize}\footnotesize
+      \item one random permutation $\sigma$ of the cases;
+      \item the tree \emph{structure} is chosen with $g_i$ taken at leaf values
+            estimated from the cases before $i$ in $\sigma$;
+      \item the final leaf values use the plain derivatives.
+    \end{itemize}
+    \begin{intuition}
+      Like out-of-fold predictions, but in one pass: no case sees its own
+      target while the splits are chosen.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{GOSS: sample the cases that still have something to say}
+  \begin{columns}[c]
+    \column{0.5\textwidth}
+    \centering
+    \begin{tikzpicture}[x=0.19cm, y=0.95cm]
+      % bars of |g h| sorted descending
+      \foreach \i/\v in {1/2.6,2/2.3,3/2.1,4/1.9,5/1.7,6/1.5,7/1.3,8/1.15,9/1.0,
+                         10/0.9,11/0.8,12/0.7,13/0.62,14/0.55,15/0.48,16/0.42,
+                         17/0.36,18/0.31,19/0.27,20/0.23,21/0.2,22/0.17,23/0.14,
+                         24/0.12,25/0.1,26/0.08,27/0.07,28/0.05,29/0.04,30/0.03} {
+        \ifnum\i<7
+          \fill[wbOrange] (\i-0.4, 0) rectangle (\i+0.4, \v);
+        \else
+          \fill[wbGrey!35] (\i-0.4, 0) rectangle (\i+0.4, \v);
+        \fi
+      }
+      \foreach \i/\v in {9/1.0,14/0.55,19/0.27,25/0.1,28/0.05} {
+        \fill[wbBlue] (\i-0.4, 0) rectangle (\i+0.4, \v);
+      }
+      \draw[thick, wbDark!70] (0.3, 0) -- (30.7, 0);
+      \draw[decorate, decoration={brace, amplitude=4pt, mirror}] (0.6,-0.1) -- (6.4,-0.1)
+        node[midway, below=4pt, font=\scriptsize, wbOrange] {top $a$: all kept};
+      \draw[decorate, decoration={brace, amplitude=4pt, mirror}] (6.6,-0.1) -- (30.4,-0.1)
+        node[midway, below=4pt, font=\scriptsize, wbBlue] {rest: share $b$ drawn, weight $\frac{1-a}{b}$};
+      \node[font=\scriptsize, anchor=south west] at (12, 2.1) {cases sorted by $|g_i h_i|$};
+    \end{tikzpicture}
+    \column{0.46\textwidth}
+    \small
+    \comp{goss} sampling \src{(Ke et al.\ 2017; LightGBM)}: cases with small
+    derivatives are already fitted well. Keep the share $a$ = \param{top\_rate}
+    with the largest $|g_i h_i|$, draw $b$ = \param{other\_rate} of all cases
+    from the rest, and up-weight them:
+    \begin{formula}
+      \[ \tilde G = \sum_{i \in A} g_i + \frac{1-a}{b} \sum_{i \in B} g_i
+         \approx \sum_{i=1}^n g_i \]
+    \end{formula}
+    \footnotesize The first $1/\eta$ rounds use all cases. Uniform
+    \comp{subsample} sampling is Friedman's (2002) stochastic gradient boosting.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The trees of XGBoost, LightGBM and CatBoost}
+  \centering
+  \begin{tikzpicture}[level distance=6.5mm, scale=0.9,
+      every node/.style={node circle, minimum size=3.5mm, font=\tiny},
+      edge from parent/.style={draw, wbDark!60}]
+    % level-wise (depth-limited)
+    \begin{scope}
+      \node {} [sibling distance=16mm]
+        child {node {} [sibling distance=8mm] child {node[leaf]{}} child {node[leaf]{}}}
+        child {node {} [sibling distance=8mm] child {node[leaf]{}} child {node[leaf]{}}};
+      \node[draw=none, fill=none, font=\scriptsize, align=center] at (0,-2.75)
+        {depth-wise\\\textcolor{wbGrey}{XGBoost: \param{max\_depth}}};
+    \end{scope}
+    % leaf-wise
+    \begin{scope}[xshift=4.8cm]
+      \node {} [sibling distance=14mm]
+        child {node[leaf]{}}
+        child {node {} [sibling distance=10mm]
+          child {node {} [sibling distance=7mm] child {node[leaf]{}} child {node[leaf]{}}}
+          child {node[leaf]{}}};
+      \node[draw=none, fill=none, font=\scriptsize, align=center] at (0,-2.75)
+        {leaf-wise (best first)\\\textcolor{wbGrey}{LightGBM: \param{max\_leaf\_nodes}}};
+    \end{scope}
+    % oblivious
+    \begin{scope}[xshift=9.6cm]
+      \node[fill=wbBlue!20] {} [sibling distance=16mm]
+        child {node[fill=wbOrange!30] {} [sibling distance=8mm] child {node[leaf]{}} child {node[leaf]{}}}
+        child {node[fill=wbOrange!30] {} [sibling distance=8mm] child {node[leaf]{}} child {node[leaf]{}}};
+      \node[draw=none, fill=none, font=\scriptsize, align=center] at (0,-2.75)
+        {oblivious: one test per level\\\textcolor{wbGrey}{CatBoost: \param{oblivious}}};
+    \end{scope}
+  \end{tikzpicture}
+
+  \small
+  \begin{columns}[T]
+    \column{0.56\textwidth}
+    \begin{itemize}\scriptsize
+      \item \comp{binned}: bin edges once per tree, a histogram per node
+            instead of a sort (XGBoost \texttt{hist}, LightGBM).
+      \item \comp{learned\_direction}: missing values follow the branch each
+            split learned (XGBoost).
+      \item \param{monotonic\_cst}: predictions only rise (or fall) with a feature.
+    \end{itemize}
+    \column{0.40\textwidth}
+    \begin{idea}
+      What separates the libraries is mostly in the \emph{tree}: here these are
+      ordinary tree components.
+    \end{idea}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Known boosting algorithms as component assignments}
+  \scriptsize\renewcommand{\arraystretch}{1.05}
+  \begin{tabularx}{\textwidth}{@{}l l l l L l@{}}
+    \toprule
+    Algorithm & Step & Scheme & Sampling & Tree & Agreement \\
+    \midrule
+    GBM {\tiny\color{wbGrey}2001} & treeboost & plain & none & Friedman MSE, depth 3 & exact$^1$ \\
+    Stochastic GBM {\tiny\color{wbGrey}2002} & treeboost & plain & subsample 0.5 & as GBM & --- \\
+    XGBoost {\tiny\color{wbGrey}2016} & newton & plain & none & Newton, depth 6, $\lambda = 1$, learned direction & float32$^2$ \\
+    DART {\tiny\color{wbGrey}2015} & newton & dart & none & as XGBoost & rule only \\
+    LightGBM {\tiny\color{wbGrey}2017} & newton & plain & none / goss & Newton, 31 leaves leaf-wise, 255 bins & components \\
+    CatBoost {\tiny\color{wbGrey}2018} & newton & ordered & none & Newton, oblivious depth 6, $\lambda = 3$, bins & components \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{1mm}
+  {\color{wbGrey}\tiny $^1$scikit-learn's gradient boosting, to rounding error on every round.
+  $^2$XGBoost \texttt{tree\_method="exact"}, to its float32 precision, also with missing values.
+  ``Components'': the ideas are reproduced, not the libraries (bin edges, CatBoost's
+  split score and categorical statistics differ).}
+  \vspace{1mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \begin{idea}
+      One cell changed is a new algorithm: LightGBM's trees with ordered
+      boosting, XGBoost with rotations, \dots
+    \end{idea}
+    \column{0.48\textwidth}
+    \begin{intuition}
+      The search nests \comp{goss}, \comp{dart}, \comp{ordered} under the
+      gradient steps: only valid ensembles.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Gradient boosting: strengths and pitfalls}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \small
+    \gain often the most accurate model on tabular data\\
+    \gain any differentiable loss: robust, quantile, count, multiclass\\
+    \gain early stopping and staged predictions come for free\\
+    \loss sequential, many rounds: slower than averaging\\
+    \loss many interacting parameters ($\eta$, $M$, depth, $\lambda$, sampling)\\[4pt]
+    \begin{usewhen}[How to choose]
+      \comp{treeboost} for any loss; \comp{newton} with regularised, deeper
+      trees; \comp{dart} when late trees overfit; \comp{ordered} on small or
+      noisy data; \comp{binned} and \comp{goss} on large data.
+    \end{usewhen}
+    \column{0.46\textwidth}
+    \begin{pitfall}[A boosted sum is not a vote]
+      The combination is always additive, and members cannot be pruned
+      afterwards: each tree corrects the ones before it.
+    \end{pitfall}
+    \begin{pitfall}[Exact parity is fragile]
+      Ties between equal gains and float rounding can change a split; parity
+      with a library holds on continuous data and identical settings.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
 \section{Combination}
 % =====================================================================
 
@@ -1333,6 +1690,8 @@
         \item averaging decorrelated members removes \emph{variance} (down to $\rho\sigma^2$);
         \item boosting fits the errors of previous members and removes \emph{bias};
               with two classes and $\eta = 1$ the misclassified cases get half of the new weight;
+        \item gradient boosting fits trees to the derivatives of any loss; GBM, XGBoost,
+              DART, LightGBM and CatBoost are choices of step, scheme, sampling and tree;
         \item the combiner decides how good the \emph{probabilities} are;
         \item pruning trades a little accuracy, or none, for a much smaller model.
       \end{itemize}
@@ -1351,13 +1710,19 @@
     \item Breiman, L. (2001). Random forests. \emph{Machine Learning} 45:5--32.
     \item Bühlmann, P., Yu, B. (2002). Analyzing bagging. \emph{Annals of Statistics} 30:927--961.
     \item Chen, C., Liaw, A., Breiman, L. (2004). Using random forest to learn imbalanced data. Technical Report 666, Department of Statistics, UC Berkeley.
+    \item Chen, T., Guestrin, C. (2016). XGBoost: a scalable tree boosting system. \emph{KDD}, 785--794.
     \item Delibašić, B., Jovanović, M., Vukićević, M., Suknović, M., Obradović, Z. (2011). Component-based decision trees for classification. \emph{Intelligent Data Analysis} 15(5).
     \item Freund, Y., Schapire, R. E. (1997). A decision-theoretic generalization of on-line learning and an application to boosting. \emph{Journal of Computer and System Sciences} 55:119--139.
     \item Friedman, J., Hastie, T., Tibshirani, R. (2000). Additive logistic regression: a statistical view of boosting. \emph{Annals of Statistics} 28:337--407.
+    \item Friedman, J. H. (2001). Greedy function approximation: a gradient boosting machine. \emph{Annals of Statistics} 29:1189--1232.
+    \item Friedman, J. H. (2002). Stochastic gradient boosting. \emph{Computational Statistics \& Data Analysis} 38:367--378.
     \item Ho, T. K. (1998). The random subspace method for constructing decision forests. \emph{IEEE Transactions on Pattern Analysis and Machine Intelligence} 20:832--844.
     \item Jovanović, M., Delibašić, B., Vukićević, M., Suknović, M., Martić, M. (2014). Evolutionary approach for automated component-based decision tree algorithm design. \emph{Intelligent Data Analysis} 18(1):63--77.
+    \item Ke, G., Meng, Q., Finley, T., Wang, T., Chen, W., Ma, W., Ye, Q., Liu, T.-Y. (2017). LightGBM: a highly efficient gradient boosting decision tree. \emph{NeurIPS}, 3146--3154.
     \item Margineantu, D. D., Dietterich, T. G. (1997). Pruning adaptive boosting. \emph{ICML}, 211--218.
     \item Martínez-Muñoz, G., Hernández-Lobato, D., Suárez, A. (2009). An analysis of ensemble pruning techniques based on ordered aggregation. \emph{IEEE Transactions on Pattern Analysis and Machine Intelligence} 31:245--259.
+    \item Prokhorenkova, L., Gusev, G., Vorobev, A., Dorogush, A. V., Gulin, A. (2018). CatBoost: unbiased boosting with categorical features. \emph{NeurIPS}, 6638--6648.
+    \item Rashmi, K. V., Gilad-Bachrach, R. (2015). DART: dropouts meet multiple additive regression trees. \emph{AISTATS}, PMLR 38:489--497.
     \item Rodriguez, J. J., Kuncheva, L. I., Alonso, C. J. (2006). Rotation forest: a new classifier ensemble method. \emph{IEEE Transactions on Pattern Analysis and Machine Intelligence} 28:1619--1630.
     \item Ting, K. M., Witten, I. H. (1999). Issues in stacked generalization. \emph{Journal of Artificial Intelligence Research} 10:271--289.
     \item Wolpert, D. H. (1992). Stacked generalization. \emph{Neural Networks} 5:241--259.

@@ -35,6 +35,7 @@ regular scikit-learn estimator.
    user_guide/clustering
    user_guide/rules
    user_guide/ensembles
+   user_guide/gradient_boosting
    user_guide/neighbors
    user_guide/bayes
    user_guide/search

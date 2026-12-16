@@ -12,10 +12,20 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
-from sklearn.datasets import load_breast_cancer, make_classification, make_moons
+from sklearn.datasets import (
+    load_breast_cancer,
+    make_classification,
+    make_friedman1,
+    make_moons,
+)
 from sklearn.model_selection import StratifiedKFold, cross_val_score, cross_validate
 
-from pywhibo import WhiBoEnsembleClassifier, WhiBoTreeClassifier
+from pywhibo import (
+    WhiBoEnsembleClassifier,
+    WhiBoEnsembleRegressor,
+    WhiBoTreeClassifier,
+    WhiBoTreeRegressor,
+)
 from pywhibo.ensemble import REWEIGHTING
 
 OUT = Path(__file__).resolve().parent.parent / "_static" / "figures" / "ensembles"
@@ -234,9 +244,84 @@ def ensemble_pruning():
     save(fig, "ensemble_pruning.png")
 
 
+def gradient_boosting_fit():
+    """1-D squared-error boosting: each tree fits the residuals of the model so far."""
+    rng = np.random.RandomState(0)
+    x = np.sort(rng.uniform(0, 6, 120))
+    y = np.sin(x) + 0.25 * rng.randn(120)
+    X = x[:, None]
+    grid = np.linspace(0, 6, 600)[:, None]
+    gb = WhiBoEnsembleRegressor(WhiBoTreeRegressor(max_depth=2), reweighting="treeboost",
+                                sampling="none", learning_rate=0.5, n_estimators=50,
+                                random_state=0).fit(X, y)
+    staged_train = list(gb.staged_predict(X))
+    staged_grid = list(gb.staged_predict(grid))
+    fig, axes = plt.subplots(1, 3, figsize=(11, 3.1))
+    ax = axes[0]
+    ax.scatter(x, y, s=8, color=PALETTE[7], alpha=0.5, label="data")
+    ax.axhline(gb.init_, color=PALETTE[1], lw=1.5, label=r"$F_0$ (mean)")
+    ax.plot(grid, staged_grid[0], color=PALETTE[0], lw=1.8, label=r"$F_1 = F_0 + \eta f_1$")
+    ax.set_title("round 1: a depth-2 tree, shrunk by $\\eta = 0.5$")
+    ax.legend(fontsize=7.5, loc="lower left")
+    ax = axes[1]
+    resid = y - staged_train[0]
+    ax.scatter(x, resid, s=8, color=PALETTE[5], alpha=0.6, label=r"residuals $y - F_1$")
+    tree = gb.estimators_[1]
+    ax.plot(grid, tree.predict(grid), color=PALETTE[2], lw=1.8, label=r"tree $f_2$")
+    ax.axhline(0, color="0.5", lw=0.8)
+    ax.set_title("round 2: the next tree fits the residuals")
+    ax.legend(fontsize=7.5, loc="lower left")
+    ax = axes[2]
+    ax.scatter(x, y, s=8, color=PALETTE[7], alpha=0.35)
+    for m, colour in ((2, 1), (5, 4), (50, 0)):
+        ax.plot(grid, staged_grid[m - 1], color=PALETTE[colour], lw=1.6, label=f"$F_{{{m}}}$")
+    ax.plot(grid, np.sin(grid), color="0.3", ls="--", lw=1, label="true function")
+    ax.set_title("the sum after 2, 5 and 50 rounds")
+    ax.legend(fontsize=7.5, loc="lower left")
+    save(fig, "gradient_boosting_fit.png")
+
+
+def gradient_boosting_curves():
+    """Validation loss per round: learning rates, and the boosting schemes."""
+    X, y = make_friedman1(n_samples=2000, noise=1.0, random_state=0)
+    X_tr, X_va, y_tr, y_va = X[:1000], X[1000:], y[:1000], y[1000:]
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.3))
+    ax = axes[0]
+    rounds = 300
+    for lr, colour in ((1.0, 5), (0.3, 1), (0.1, 0), (0.03, 2)):
+        gb = WhiBoEnsembleRegressor.from_preset("gbm", learning_rate=lr, n_estimators=rounds,
+                                                random_state=0).fit(X_tr, y_tr)
+        mse = [np.mean((y_va - p) ** 2) for p in gb.staged_predict(X_va)]
+        ax.plot(range(1, rounds + 1), mse, color=PALETTE[colour], lw=1.5,
+                label=f"$\\eta$ = {lr}")
+    ax.set_ylim(1.5, 6)
+    ax.set_xlabel("boosting round")
+    ax.set_ylabel("validation MSE")
+    ax.set_title("shrinkage: smaller steps, more rounds, lower error")
+    ax.legend(fontsize=7.5)
+    ax = axes[1]
+    labels = {"gbm": "gbm (TreeBoost)", "xgboost": "xgboost (Newton)", "dart": "dart",
+              "lightgbm": "lightgbm (leaf-wise, bins)", "catboost": "catboost (ordered)"}
+    names = ["gbm", "xgboost", "dart", "lightgbm", "catboost"]
+    scores = []
+    for name in names:
+        gb = WhiBoEnsembleRegressor.from_preset(name, random_state=0).fit(X_tr, y_tr)
+        scores.append(np.mean((y_va - gb.predict(X_va)) ** 2))
+    ax.barh(range(len(names)), scores, color=PALETTE[0])
+    ax.set_yticks(range(len(names)), [labels[n] for n in names])
+    ax.invert_yaxis()
+    for i, v in enumerate(scores):
+        ax.text(v, i, f" {v:.2f}", va="center", fontsize=8)
+    ax.set_xlabel("validation MSE (100 rounds)")
+    ax.set_title("presets on the same data")
+    save(fig, "gradient_boosting_curves.png")
+
+
 if __name__ == "__main__":
     decision_boundaries()
     n_estimators_curve()
     adaboost_weights()
     combination_methods()
     ensemble_pruning()
+    gradient_boosting_fit()
+    gradient_boosting_curves()

@@ -59,6 +59,9 @@ listed under **Changed**.
 - `search_space_from_catalogue` lets an estimator restructure its genes; the ensemble
   classifier nests the combination and ensemble pruning under the non-gradient
   reweighting components, so searches only build valid ensembles.
+- A *Gradient boosting* user guide page (the idea and mathematics, steps, losses, boosting
+  schemes, GOSS, tree components, presets and how close each is to the original), and a
+  gradient boosting section in the ensembles slide deck.
 
 ### Changed
 

@@ -335,6 +335,15 @@ halfway between consecutive distinct values.
    best threshold is missed (in the figure below, 8 quantiles miss the cut
    between classes 0 and 1).
 
+``"binned"`` (global histograms; XGBoost's ``hist``, LightGBM)
+   The bin edges are computed **once per tree**, from the quantiles of each
+   feature over the whole training set (at most ``n_quantiles`` bins), and
+   every node scores only the bin boundaries. The node statistics are summed
+   per bin (a histogram), so a node costs one pass over its cases instead of a
+   sort. With at least as many bins as distinct values the splits are those of
+   ``"binary"``; on large data sets the bins lose little and the trees grow
+   about twice as fast. Searched values: 32, 64, 255.
+
 ``"random"`` (Extra-Trees)
    One threshold is drawn uniformly between the node's minimum and maximum
    (Geurts, Ernst & Wehenkel, 2006). The only optimisation left is the choice
@@ -1557,8 +1566,8 @@ statistics :math:`(w, wy, wy^2)`. Its components:
   outliers), ``"newton"`` (the Newton step :math:`-T(G)/(H + \lambda)`, the
   mean when ``reg_lambda = reg_alpha = 0``), or a callable
   ``f(y, sample_weight)``.
-* ``numerical_split``: ``"binary"``, ``"quantile"``, ``"random"`` (or a
-  list); ``categorical_split``: ``"binary"`` (categories ordered by their mean
+* ``numerical_split``: ``"binary"``, ``"quantile"``, ``"binned"``,
+  ``"random"`` (or a list); ``categorical_split``: ``"binary"`` (categories ordered by their mean
   target, exact for squared error) or ``"multiway"``.
 * ``attribute_selection``: None, ``"random"``, ``"guide"`` (curvature tests
   on the signs of the residuals) or ``"permutation"``; ``missing_values``: as
@@ -1567,6 +1576,20 @@ statistics :math:`(w, wy, wy^2)`. Its components:
   ``"cv_cost_complexity"``, ``"optimal_size"`` (with squared error as the
   error measure) or ``"critical_gain"``.
 * Stop criteria as for the classifier; ``stop_alpha`` uses the ANOVA F test.
+* ``monotonic_cst``: one value per feature, ``1`` (predictions may only
+  increase with the feature), ``-1`` (only decrease) or ``0`` (free), as in
+  scikit-learn's and LightGBM's histogram boosting. A split on a constrained
+  feature is kept only if its child values are in the right order; the
+  children are then bounded by the midpoint of the two values, so every leaf
+  below respects the constraint. Numerical features with ``"binary"`` or
+  ``"binned"`` splits and the ``"mean"`` or ``"newton"`` leaf only; not with
+  oblique or oblivious trees. An ensemble of such trees is monotonic too.
+* ``oblivious=True``: CatBoost's symmetric (oblivious) trees. All nodes of a
+  level share one split, chosen by the summed gain over the level, so a tree
+  of depth :math:`d` is a table of :math:`2^d` leaves indexed by :math:`d`
+  binary tests. Needs ``max_depth``; not with ``max_leaf_nodes`` or oblique
+  splits. Oblivious trees are weak alone, but very regular and fast to
+  evaluate, and a good member of a boosted ensemble.
 
 With ``criterion="newton_gain"``, ``leaf_prediction="newton"``,
 ``min_weight_leaf`` (``min_child_weight``) and ``pruning="critical_gain"``
@@ -1830,6 +1853,7 @@ Speed
   ``xgboost`` ensemble preset (100 rounds, 20 000 x 20) takes about 11 s
   instead of 53 s, and the ``gbm`` preset about 6 s instead of 25 s.
 * ``numerical_split="quantile"`` reduces the candidates on large nodes;
+  ``"binned"`` computes the bins once per tree and searches histograms;
   ``attribute_selection="significance"`` searches one attribute per node.
 * ``categorical_split="binary"`` is exponential up to
   ``max_exhaustive_categories``; lower it for attributes with many categories.
