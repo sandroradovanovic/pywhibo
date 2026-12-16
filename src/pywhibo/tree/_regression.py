@@ -238,7 +238,8 @@ CATEGORICAL_SPLIT_REG.add(
     description=CATEGORICAL_SPLIT.info("multiway").description,
     source="ID3 / C4.5", reference="Quinlan (1993), C4.5: Programs for Machine Learning.",
 )
-NUMERICAL_SPLIT_REG = _mirror(NUMERICAL_SPLIT, "numerical_split", ["binary", "quantile", "random"])
+NUMERICAL_SPLIT_REG = _mirror(NUMERICAL_SPLIT, "numerical_split",
+                              ["binary", "quantile", "binned", "random"])
 ATTRIBUTE_SELECTION_REG = _mirror(ATTRIBUTE_SELECTION, "attribute_selection",
                                   ["random", "guide", "permutation"], optional=True)
 MISSING_VALUES_REG = _mirror(MISSING_VALUES, "missing_values",

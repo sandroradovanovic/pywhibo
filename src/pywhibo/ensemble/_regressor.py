@@ -24,10 +24,14 @@ from sklearn.utils.validation import (
 
 from ._boosting import (
     _MAX_SEED,
+    BOOSTING_REG,
     ScalarLoss,
     _with_seed,
+    check_scheme,
+    check_scheme_base,
     fit_boosting,
     members_accept_nan,
+    nest_gradient_genes,
 )
 from ._gradient import (
     COMBINATION_REG,
@@ -55,6 +59,14 @@ REGRESSION_PRESETS = {
                        "learning_rate": 0.1, "n_estimators": 100},
     "xgboost": {"sampling": "none", "feature_sampling": None, "reweighting": "newton",
                 "loss": "squared_error", "learning_rate": 0.3, "n_estimators": 100},
+    "dart": {"sampling": "none", "feature_sampling": None, "reweighting": "newton",
+             "loss": "squared_error", "learning_rate": 0.3, "n_estimators": 100,
+             "boosting": "dart", "drop_rate": 0.1},
+    "lightgbm": {"sampling": "none", "feature_sampling": None, "reweighting": "newton",
+                 "loss": "squared_error", "learning_rate": 0.1, "n_estimators": 100},
+    "catboost": {"sampling": "none", "feature_sampling": None, "reweighting": "newton",
+                 "loss": "squared_error", "learning_rate": 0.1, "n_estimators": 100,
+                 "boosting": "ordered"},
 }
 
 #: Base-estimator parameters of the presets (used when no base estimator is given).
@@ -64,7 +76,15 @@ REGRESSION_PRESET_BASE_PARAMS = {
     "xgboost": {"criterion": "newton_gain", "leaf_prediction": "newton", "reg_lambda": 1.0,
                 "min_weight_leaf": 1.0, "max_depth": 6, "pruning": "critical_gain",
                 "critical_gain": 0.0, "missing_values": "learned_direction"},
+    "lightgbm": {"criterion": "newton_gain", "leaf_prediction": "newton",
+                 "max_depth": None, "max_leaf_nodes": 31, "min_samples_leaf": 20,
+                 "min_weight_leaf": 1e-3, "numerical_split": "binned", "n_quantiles": 255,
+                 "missing_values": "learned_direction"},
+    "catboost": {"criterion": "newton_gain", "leaf_prediction": "newton", "reg_lambda": 3.0,
+                 "max_depth": 6, "oblivious": True, "numerical_split": "binned",
+                 "n_quantiles": 254, "missing_values": "learned_direction"},
 }
+REGRESSION_PRESET_BASE_PARAMS["dart"] = REGRESSION_PRESET_BASE_PARAMS["xgboost"]
 
 #: Depth of the default base tree of gradient boosting (Friedman's and scikit-learn's default).
 GRADIENT_DEFAULT_DEPTH = 3
@@ -104,11 +124,16 @@ class WhiBoEnsembleRegressor(MetaEstimatorMixin, RegressorMixin, BaseEstimator):
         ``WhiBoTreeRegressor(max_depth=3)`` for gradient boosting.
     n_estimators : int, default=10
         Number of members (boosting rounds).
-    sampling : {"none", "bootstrap", "subsample"} or callable, default="bootstrap"
+    sampling : {"none", "bootstrap", "subsample", "goss"} or callable, default="bootstrap"
         *Sample instances*. With gradient boosting, ``"subsample"`` is
-        Friedman's (2002) stochastic gradient boosting.
+        Friedman's (2002) stochastic gradient boosting and ``"goss"``
+        LightGBM's gradient-based one-side sampling.
     max_samples : int or float, default=1.0
         Sample size: an int, or a fraction of the training set.
+    top_rate, other_rate : float, default=0.2, 0.1
+        Shares of the cases ``sampling="goss"`` keeps by largest gradient and
+        draws at random from the rest (LightGBM's ``top_rate`` and
+        ``other_rate``).
     feature_sampling : None, "random_subspace", "rotation" or callable, default=None
         *Sample features*, per member (per tree: XGBoost's ``colsample_bytree``).
     max_features : int, float, "sqrt" or "log2", default=0.5
@@ -132,6 +157,16 @@ default="squared_error"
         Initial raw prediction of gradient boosting: the loss's optimal
         constant (mean, median, quantile, log of the mean), zero, or a number
         (XGBoost's ``base_score``).
+    boosting : {"plain", "dart", "ordered"}, default="plain"
+        Boosting scheme of gradient boosting: the derivatives at the current
+        model; DART (each round drops earlier trees with probability
+        ``drop_rate``, none with probability ``skip_drop``; XGBoost's
+        ``booster="dart"``); or CatBoost's ordered boosting (the derivatives of
+        a case at a model estimated from the cases before it in a random
+        permutation).
+    drop_rate, skip_drop : float, default=0.1, 0.0
+        Parameters of ``boosting="dart"`` (XGBoost's ``rate_drop`` and
+        ``skip_drop``).
     learning_rate : float, default=1.0
         Shrinkage of every boosting member.
     combination : "auto", "average", "median", "additive" or callable, default="auto"
@@ -185,6 +220,8 @@ default="squared_error"
         n_estimators=10,
         sampling="bootstrap",
         max_samples=1.0,
+        top_rate=0.2,
+        other_rate=0.1,
         feature_sampling=None,
         max_features=0.5,
         rotation_group_size=3,
@@ -192,6 +229,9 @@ default="squared_error"
         loss="squared_error",
         alpha=0.9,
         init="auto",
+        boosting="plain",
+        drop_rate=0.1,
+        skip_drop=0.0,
         learning_rate=1.0,
         combination="auto",
         n_iter_no_change=None,
@@ -204,6 +244,8 @@ default="squared_error"
         self.n_estimators = n_estimators
         self.sampling = sampling
         self.max_samples = max_samples
+        self.top_rate = top_rate
+        self.other_rate = other_rate
         self.feature_sampling = feature_sampling
         self.max_features = max_features
         self.rotation_group_size = rotation_group_size
@@ -211,6 +253,9 @@ default="squared_error"
         self.loss = loss
         self.alpha = alpha
         self.init = init
+        self.boosting = boosting
+        self.drop_rate = drop_rate
+        self.skip_drop = skip_drop
         self.learning_rate = learning_rate
         self.combination = combination
         self.n_iter_no_change = n_iter_no_change
@@ -319,7 +364,10 @@ default="squared_error"
         feature_sampling = FEATURE_SAMPLING_REG.get(
             "none" if self.feature_sampling is None else self.feature_sampling)
         options = {"max_samples": self.max_samples, "max_features": self.max_features,
-                       "rotation_group_size": self.rotation_group_size}
+                   "rotation_group_size": self.rotation_group_size, "top_rate": self.top_rate,
+                   "other_rate": self.other_rate, "drop_rate": self.drop_rate,
+                   "skip_drop": self.skip_drop}
+        scheme = check_scheme(self, BOOSTING_REG, sampling, step is not None)
         rng = check_random_state(self.random_state)
         for attr in ("oob_score_", "oob_prediction_", "init_", "train_score_",
                      "validation_score_", "loss_"):
@@ -329,8 +377,9 @@ default="squared_error"
             self._fit_independent(base, X, y, None if sample_weight is None else w, rng,
                                   sampling, feature_sampling, options)
         else:
+            check_scheme_base(scheme, base)
             self._fit_boosting(base, X, y, w, sample_weight is not None, rng, step, sampling,
-                               feature_sampling, options)
+                               feature_sampling, options, scheme)
         return self
 
     # ------------------------------------------------------------------
@@ -366,7 +415,7 @@ default="squared_error"
     # ------------------------------------------------------------------
 
     def _fit_boosting(self, base, X, y, w, weighted, rng, step, sampling, feature_sampling,
-                      options):
+                      options, scheme):
         loss = LOSS_REG.get(self.loss)(alpha=self.alpha)
         loss.check_target(y)
         self.loss_ = loss
@@ -375,7 +424,7 @@ default="squared_error"
             n_estimators=self.n_estimators, learning_rate=self.learning_rate, init=self.init,
             sampling=sampling, feature_sampling=feature_sampling, options=options,
             n_iter_no_change=self.n_iter_no_change,
-            validation_fraction=self.validation_fraction, tol=self.tol)
+            validation_fraction=self.validation_fraction, tol=self.tol, scheme=scheme)
         self._boosting = fitted
         self.init_ = float(fitted.init[0])
         members = [r[0] for r in fitted.rounds]
@@ -413,6 +462,14 @@ default="squared_error"
                           ensure_all_finite=self._finite())
         for raw in self._boosting.staged_raw(X):
             yield self.loss_.inverse_link(raw[:, 0])
+
+    @staticmethod
+    def _search_space_hook(genes):
+        """Nest gradient-only components (``goss``, the boosting schemes) under the gradient
+        steps, so that a search only builds valid ensembles."""
+        return nest_gradient_genes(
+            genes, lambda a: a is not None and isinstance(REWEIGHTING_REG.get(a), GradientStep),
+            SAMPLING_REG, BOOSTING_REG)
 
     def _finite(self):
         return members_accept_nan(

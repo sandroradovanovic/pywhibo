@@ -33,7 +33,8 @@ def imbalanced():
     return make_classification(n_samples=300, n_features=6, weights=[0.9, 0.1], random_state=0)
 
 
-@pytest.mark.parametrize("sampling", SAMPLING.names())
+@pytest.mark.parametrize("sampling", [n for n in SAMPLING.names()
+                                      if not getattr(SAMPLING.get(n), "gradient_based", False)])
 def test_sampling_components(iris, sampling):
     X, y = iris
     clf = WhiBoEnsembleClassifier(FAST_TREE, n_estimators=5, sampling=sampling, random_state=0)
@@ -215,7 +216,7 @@ def test_grid_and_catalogue():
 
     names = {r.parameter for r in registries("ensemble")}
     assert names == {"sampling", "feature_sampling", "reweighting", "combination",
-                     "ensemble_pruning", "loss"}
+                     "ensemble_pruning", "loss", "boosting"}
     for registry in registries("ensemble"):
         for info in registry:
             assert info.description and info.source and info.reference

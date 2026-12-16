@@ -218,6 +218,24 @@ absolute (an attribute on the registered function), and the tree will use it as 
   phases 2-3. Added: named algorithms in `run_component_experiment` and
   `preset_algorithms`; docs in the experiments and search guides. Not added: boosting rounds
   as the budget of the multi-fidelity search (its resource is the data sample).
+* Phase 7 (done):
+  * Tree: `numerical_split="binned"` (global edges once per tree, midpoints between distinct
+    values or at quantiles; histogram search vectorized over features; training partitions
+    equal exact search when bins >= distinct values); `monotonic_cst` (scikit-learn's
+    HistGradientBoosting rule: clipped child values must respect the constraint, children
+    bounded at the mid-point, leaves clipped; numba for unconstrained features only);
+    `oblivious=True` (level-wise, one split by total gain; histogram path with bins;
+    missing values left; empty leaves inherit the nearest non-empty ancestor's value).
+  * Ensembles: `sampling="goss"` (|g h| ranking, (1 - a) / b amplification through the fit
+    weights, no sampling in the first 1 / learning_rate rounds, as LightGBM);
+    `boosting="dart"` (XGBoost's drop rule and normalize_type="tree");
+    `boosting="ordered"` (one random permutation; structure from derivatives at prefix leaf
+    estimates, `_ordered_values`; final leaves from the plain derivatives, by the member's
+    leaf rule or TreeBoost's line search). Shared search hook `nest_gradient_genes`.
+  * Presets: `lightgbm` (leaf-wise 31 leaves, 255 bins, min 20 cases), `catboost` (ordered,
+    oblivious depth 6, lambda 3, 254 bins), `dart` (xgboost + dart). No parity is claimed
+    with LightGBM or CatBoost (different binning, CatBoost's cosine score and categorical
+    statistics are not reproduced).
 
 ## Phases
 

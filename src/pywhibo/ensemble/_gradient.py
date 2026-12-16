@@ -335,7 +335,7 @@ def _mirror(source, names, **kwargs):
     return registry
 
 
-SAMPLING_REG = _mirror(SAMPLING, ["none", "bootstrap", "subsample"])
+SAMPLING_REG = _mirror(SAMPLING, ["none", "bootstrap", "subsample", "goss"])
 FEATURE_SAMPLING_REG = _mirror(FEATURE_SAMPLING, ["none", "random_subspace", "rotation"],
                                optional=True)
 

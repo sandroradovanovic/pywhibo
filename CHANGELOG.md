@@ -40,6 +40,18 @@ listed under **Changed**.
 - `engine` parameter of `WhiBoTreeRegressor`: with numba installed, a compiled,
   multi-threaded split search for `squared_error`, `friedman_mse` and `newton_gain`
   (identical trees; gradient boosting about 5x faster).
+- Components of LightGBM, CatBoost and DART:
+  - `numerical_split="binned"` in both trees: global bin edges (at most `n_quantiles` bins per
+    feature) and histogram split search, as XGBoost's `hist` and LightGBM;
+  - `monotonic_cst` in `WhiBoTreeRegressor` (monotonic predictions; also for boosted
+    ensembles of such trees);
+  - `oblivious=True` in `WhiBoTreeRegressor`: CatBoost's symmetric trees;
+  - `sampling="goss"` (LightGBM's gradient-based one-side sampling, with `top_rate` and
+    `other_rate`) in both ensembles;
+  - a *boost* sub-problem, `boosting="plain"`, `"dart"` (with `drop_rate`, `skip_drop`) or
+    `"ordered"` (CatBoost's ordered boosting), in both ensembles;
+  - presets `lightgbm`, `catboost` and `dart` in both ensembles.
+  The search space nests `goss` and the boosting schemes under the gradient steps.
 - `run_component_experiment` accepts named algorithms (a dict of estimators, each combined
   with `param_grid`), and `preset_algorithms` builds them from the presets of any WhiBo
   estimator, so presets such as `gbm` and `xgboost` can be compared with the 5x2cv design.

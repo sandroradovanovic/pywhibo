@@ -280,6 +280,128 @@ def is_gradient_step(component):
 # ----------------------------------------------------------------------
 
 
+# ----------------------------------------------------------------------
+# Boosting schemes: which model the derivatives are taken at
+# ----------------------------------------------------------------------
+
+
+class BoostingScheme:
+    """A boosting scheme (``plain``, ``dart`` or ``ordered``); the loop is in
+    :func:`fit_boosting`."""
+
+    def __init__(self, name):
+        self.name = name
+
+    def __repr__(self):
+        return f"BoostingScheme({self.name!r})"
+
+
+PLAIN = BoostingScheme("plain")
+DART = BoostingScheme("dart")
+ORDERED = BoostingScheme("ordered")
+
+_SCHEME_DOCS = [
+    ("plain", PLAIN, ("standard", "gbdt"),
+     "Derivatives at the current model; every tree keeps its weight.",
+     "Gradient boosting", "Friedman (2001), Annals of Statistics 29:1189-1232.", {}),
+    ("dart", DART, ("dropout",),
+     ("Each round drops every earlier tree with probability drop_rate (none with probability "
+      "skip_drop), takes the derivatives at the model without them, and scales the new tree "
+      "by 1 / (k + learning_rate) and the k dropped trees by k / (k + learning_rate) "
+      "(XGBoost's normalize_type='tree')."),
+     "DART", ("Rashmi & Gilad-Bachrach (2015), DART: dropouts meet multiple additive "
+              "regression trees, AISTATS, pp. 489-497."),
+     {"drop_rate": [0.05, 0.1, 0.2]}),
+    ("ordered", ORDERED, ("ordered_boosting", "catboost"),
+     ("Ordered boosting: a random permutation of the cases; the derivatives of a case are "
+      "taken at a model whose leaf values are estimated from the cases before it, so the "
+      "tree structure is chosen without the case's own target (no prediction shift). The "
+      "leaf values of the final model use the plain derivatives."),
+     "CatBoost", ("Prokhorenkova et al. (2018), CatBoost: unbiased boosting with categorical "
+                  "features, NeurIPS, pp. 6638-6648."), {}),
+]
+
+
+def _scheme_registry(family):
+    registry = Registry("boost", family=family, parameter="boosting", searchable=False)
+    for name, scheme, aliases, description, source, reference, search in _SCHEME_DOCS:
+        registry.add(name, scheme, aliases, description=description, source=source,
+                     reference=reference, search=search)
+    return registry
+
+
+BOOSTING = _scheme_registry("ensemble")
+BOOSTING_REG = _scheme_registry("ensemble_regression")
+
+
+def check_scheme(estimator, registry, sampling, gradient):
+    """Validate the boosting scheme and GOSS parameters; return the scheme."""
+    import numbers
+
+    scheme = registry.get(estimator.boosting)
+    for name, low_open in (("drop_rate", True), ("skip_drop", False), ("top_rate", False),
+                           ("other_rate", True)):
+        value = getattr(estimator, name)
+        ok = isinstance(value, numbers.Real) and (0.0 < value <= 1.0 if low_open
+                                                  else 0.0 <= value < 1.0)
+        if not ok:
+            interval = "(0, 1]" if low_open else "[0, 1)"
+            raise ValueError(f"{name} must be in {interval}, got {value!r}.")
+    if estimator.top_rate + estimator.other_rate > 1.0:
+        raise ValueError("top_rate + other_rate must be <= 1.")
+    if not gradient:
+        if scheme is not PLAIN:
+            raise ValueError(f"boosting={estimator.boosting!r} is a gradient boosting scheme: "
+                             "use it with reweighting='gradient', 'treeboost' or 'newton'.")
+        if getattr(sampling, "gradient_based", False):
+            raise ValueError("sampling='goss' samples by gradient: use it with a gradient "
+                             "boosting step (reweighting='gradient', 'treeboost' or 'newton').")
+    return scheme
+
+
+def check_scheme_base(scheme, base):
+    if scheme is ORDERED and not hasattr(base, "apply"):
+        raise ValueError("boosting='ordered' estimates leaf values from earlier cases and needs "
+                         f"a tree with an apply method, not {type(base).__name__}.")
+
+
+def nest_gradient_genes(genes, is_gradient_allele, sampling_registry, boosting_registry):
+    """Search space hook shared by both ensembles.
+
+    Nests *sample instances* under the reweighting alleles (``goss`` only under the
+    gradient steps) and adds the boosting schemes (with ``drop_rate``) under the gradient
+    steps, so that a search never pairs a gradient-only component with independent
+    members or AdaBoost.
+    """
+    by_name = {g.name: g for g in genes}
+    step = by_name.get("reweighting")
+    sampling = by_name.get("sampling")
+    if step is None:
+        return genes
+    plain_sampling, gradient_sampling = {}, {}
+    if sampling is not None:
+        for allele, cond in zip(sampling.alleles, sampling.conditional):
+            gradient_only = allele is not None and getattr(
+                sampling_registry.get(allele), "gradient_based", False)
+            targets = (gradient_sampling,) if gradient_only else (plain_sampling, gradient_sampling)
+            for target in targets:
+                target.setdefault("sampling", []).append(allele)
+                for param, values in cond.items():
+                    target.setdefault(param, list(values))
+    schemes = {"boosting": boosting_registry.names()}
+    for info in boosting_registry:
+        for param, values in info.search.items():
+            schemes.setdefault(param, list(values))
+    conditional = []
+    for allele, cond in zip(step.alleles, step.conditional):
+        if is_gradient_allele(allele):
+            conditional.append({**cond, **gradient_sampling, **schemes})
+        else:
+            conditional.append({**cond, **plain_sampling})
+    step.conditional = conditional
+    return [g for g in genes if g.name != "sampling"]
+
+
 class BoostedTree:
     """One gradient boosting member: a fitted regressor on a feature view, with optional
     leaf values set by TreeBoost's line search, scaled by the learning rate."""
@@ -343,14 +465,87 @@ def _line_search(est, Z, idx, y, raw, w, loss, g, k):
     return values
 
 
+def _leaf_rule(est):
+    """``(newton, reg_lambda, reg_alpha)`` of a member's leaf values from its statistics."""
+    rule = getattr(est, "leaf_prediction", "mean")
+    newton = isinstance(rule, str) and rule.strip().lower() in ("newton", "xgboost",
+                                                                 "newton_step")
+    if newton:
+        return True, float(getattr(est, "reg_lambda", 0.0)), float(getattr(est, "reg_alpha", 0.0))
+    return False, 0.0, 0.0
+
+
+def _rule_value(s0, s1, rule):
+    """Leaf value from ``s0 = sum w`` and ``s1 = sum w y`` (mean or Newton step)."""
+    newton, reg_lambda, reg_alpha = rule
+    if newton and reg_alpha:
+        s1 = np.sign(s1) * np.maximum(np.abs(s1) - reg_alpha, 0.0)
+    den = s0 + (reg_lambda if newton else 0.0)
+    return np.divide(s1, den, out=np.zeros(np.broadcast(s1, den).shape), where=den > 0)
+
+
+def _leaf_bounds(est):
+    """Bounds of the leaf values per leaf index (monotonic constraints), or None."""
+    tree = getattr(est, "tree_", None)
+    if tree is None or not hasattr(tree, "bounds"):  # not a WhiBo tree
+        return None
+    from ..tree._pruning import iter_nodes
+
+    nodes = list(iter_nodes(tree))
+    if all(node.bounds is None for node in nodes):
+        return None
+    lo = np.array([-np.inf if n.bounds is None else n.bounds[0] for n in nodes])
+    hi = np.array([np.inf if n.bounds is None else n.bounds[1] for n in nodes])
+    return lo, hi
+
+
+def _refit_leaves(est, Z, idx, target, weights):
+    """Leaf values of a fitted member from new targets (the member's own leaf rule)."""
+    leaves = est.apply(Z[idx])
+    size = int(leaves.max()) + 1
+    s0 = np.bincount(leaves, weights=weights[idx], minlength=size)
+    s1 = np.bincount(leaves, weights=weights[idx] * target[idx], minlength=size)
+    values = _rule_value(s0, s1, _leaf_rule(est))
+    values[np.bincount(leaves, minlength=size) == 0] = np.nan
+    bounds = _leaf_bounds(est)
+    if bounds is not None:
+        values = np.clip(values, bounds[0][:size], bounds[1][:size])
+    return values
+
+
+def _ordered_values(est, Z, rank, counts, target, weights):
+    """Ordered (prefix) leaf value of every case: estimated from the in-bag cases that come
+    before it in the permutation and fall into the same leaf."""
+    n = len(rank)
+    leaves = est.apply(Z)
+    order = np.lexsort((rank, leaves))            # by leaf, then by permutation position
+    contrib0 = (counts * weights)[order]
+    contrib1 = (counts * weights * target)[order]
+    s0 = np.cumsum(contrib0) - contrib0           # exclusive prefix sums ...
+    s1 = np.cumsum(contrib1) - contrib1
+    group = leaves[order]
+    starts = np.flatnonzero(np.r_[True, group[1:] != group[:-1]])
+    first = np.repeat(starts, np.diff(np.r_[starts, n]))
+    s0 = s0 - (np.cumsum(contrib0) - contrib0)[first]   # ... restarted in every leaf
+    s1 = s1 - (np.cumsum(contrib1) - contrib1)[first]
+    values = np.empty(n)
+    values[order] = _rule_value(s0, s1, _leaf_rule(est))
+    bounds = _leaf_bounds(est)
+    if bounds is not None:
+        values = np.clip(values, bounds[0][leaves], bounds[1][leaves])
+    return values
+
+
 def fit_boosting(base, X, y, w, weighted, rng, step, loss, *, n_estimators, learning_rate, init,
                  sampling, feature_sampling, options, n_iter_no_change=None,
-                 validation_fraction=0.1, tol=1e-4, stratify=False):
+                 validation_fraction=0.1, tol=1e-4, stratify=False, scheme=PLAIN):
     """Gradient boosting of ``base`` (cloned per tree) on ``(X, y)``.
 
     ``loss`` is a boosting loss (``n_outputs`` raw values per case); ``weighted``
     tells whether ``w`` came from the user (without sample weights the initial
-    constant follows scikit-learn's unweighted conventions).
+    constant follows scikit-learn's unweighted conventions). ``scheme`` is the
+    boosting scheme (:data:`PLAIN`, :data:`DART` or :data:`ORDERED`); ``options``
+    carries the component parameters (``max_samples``, ``drop_rate``, ``top_rate``, ...).
     """
     step.check(loss)
     K = loss.n_outputs
@@ -366,37 +561,94 @@ def fit_boosting(base, X, y, w, weighted, rng, step, loss, *, n_estimators, lear
         init_raw = np.zeros(K)
     else:
         init_raw = np.full(K, float(init))
-    raw = np.tile(init_raw, (len(y), 1))
+    n = len(y)
+    raw = np.tile(init_raw, (n, 1))
     rounds, train_scores, val_scores = [], [], []
     if n_iter_no_change is not None:
         raw_val = np.tile(init_raw, (len(y_val), 1))
         history = np.full(n_iter_no_change, np.inf)
     supports_weights = has_fit_parameter(base, "sample_weight")
+    gradient_sampling = getattr(sampling, "gradient_based", False)
+    if scheme is ORDERED:
+        rank = np.empty(n, dtype=np.intp)
+        rank[rng.permutation(n)] = np.arange(n)
+        raw_ordered = raw.copy()
     for m in range(n_estimators):
-        idx = sampling(y, rng, options["max_samples"])
+        dropped = []
+        if scheme is DART and rounds and not (options.get("skip_drop", 0.0) > 0
+                                              and rng.rand() < options["skip_drop"]):
+            dropped = [i for i in range(len(rounds)) if rng.rand() < options["drop_rate"]]
+        raw_fit = raw
+        if dropped:
+            dropped_raw = np.zeros_like(raw)
+            for i in dropped:
+                for k, member in enumerate(rounds[i]):
+                    dropped_raw[:, k] += member.predict(X)
+            raw_fit = raw - dropped_raw
+        elif scheme is ORDERED:
+            raw_fit = raw_ordered
+        loss.prepare(y, raw_fit, w)
+        g, h = loss.derivatives(y, raw_fit)
+        if gradient_sampling:
+            idx, amplify = sampling(y, rng, options["max_samples"], gradients=g, hessians=h,
+                                    top_rate=options["top_rate"],
+                                    other_rate=options["other_rate"], iteration=m,
+                                    learning_rate=learning_rate)
+        else:
+            idx, amplify = sampling(y, rng, options["max_samples"]), None
         fmap = feature_sampling(X[idx], rng, max_features=options["max_features"],
                                 rotation_group_size=options["rotation_group_size"])
         Z = fmap.transform(X)
-        loss.prepare(y, raw, w)
-        g, h = loss.derivatives(y, raw)
-        members = []
+        fitted = []
         for k in range(K):
             target, weights = step.tree_problem(g[:, k], None if h is None else h[:, k], w)
-            if not (weights[idx] > 0).any():
+            fit_weights = weights[idx] if amplify is None else weights[idx] * amplify
+            if not (fit_weights > 0).any():
                 break  # nothing left to fit (e.g. every Hessian is zero)
             est = _with_seed(clone(base), rng.randint(_MAX_SEED))
             if supports_weights:
-                est.fit(Z[idx], target[idx], sample_weight=weights[idx])
+                est.fit(Z[idx], target[idx], sample_weight=fit_weights)
             else:
                 est.fit(Z[idx], target[idx])
-            leaf_values = None
-            if step.leaf_search:
-                leaf_values = _line_search(est, Z, idx, y, raw, w, loss, g, k)
-            members.append(BoostedTree(est, fmap, learning_rate, leaf_values))
-        if len(members) < K:
+            fitted.append((est, target, weights))
+        if len(fitted) < K:
             break
+        scale = learning_rate / (len(dropped) + learning_rate) if dropped else learning_rate
+        if scheme is ORDERED:
+            loss.prepare(y, raw, w)
+            g_plain, h_plain = loss.derivatives(y, raw)  # the final model's leaf values
+        members = []
+        for k, (est, target, weights) in enumerate(fitted):
+            leaf_values = None
+            if scheme is ORDERED:
+                if step.leaf_search:
+                    leaf_values = _line_search(est, Z, idx, y, raw, w, loss, g_plain, k)
+                else:
+                    plain_target, plain_weights = step.tree_problem(
+                        g_plain[:, k], None if h_plain is None else h_plain[:, k], w)
+                    leaf_values = _refit_leaves(est, Z, idx, plain_target, plain_weights)
+            elif step.leaf_search:
+                leaf_values = _line_search(est, Z, idx, y, raw_fit, w, loss, g, k)
+            members.append(BoostedTree(est, fmap, scale, leaf_values))
+        if dropped:
+            factor = len(dropped) / (len(dropped) + learning_rate)
+            if n_iter_no_change is not None:
+                for i in dropped:
+                    for k, member in enumerate(rounds[i]):
+                        raw_val[:, k] -= (1.0 - factor) * member.predict(X_val)
+            for i in dropped:
+                for member in rounds[i]:
+                    member.scale *= factor
+            raw = raw_fit + factor * dropped_raw
         for k, member in enumerate(members):
             raw[:, k] += member.predict(X)
+        if scheme is ORDERED:
+            bag = np.bincount(idx, minlength=n).astype(float)
+            if amplify is not None:
+                bag = np.bincount(idx, weights=amplify, minlength=n)
+            for k, (est, target, weights) in enumerate(fitted):
+                raw_ordered[:, k] += learning_rate * _ordered_values(est, Z, rank, bag, target,
+                                                                     weights)
         rounds.append(members)
         train_scores.append(loss.loss(y, raw, w))
         if n_iter_no_change is not None:

@@ -102,7 +102,7 @@ class TreeNode:
 
     __slots__ = ("counts", "depth", "feature", "threshold", "thresholds", "groups", "children",
                  "score", "default_child", "lut", "surrogates", "value", "model", "error",
-                 "oblique")
+                 "oblique", "bounds")
 
     def __init__(self, counts, depth):
         self.counts = counts
@@ -120,6 +120,7 @@ class TreeNode:
         self.model = None
         self.error = None
         self.oblique = None
+        self.bounds = None  # (lower, upper) of the leaf values under monotonic constraints
 
     @property
     def is_leaf(self):
@@ -480,6 +481,9 @@ class _BaseWhiBoTree(BaseEstimator):
         self._criterion = _bind_options(self._criterion, options)
         if not self._is_classifier_tree:  # classification leaves carry attributes of their own
             self._leaf_fn = _bind_options(self._leaf_fn, options)
+        self._plain_criterion = self._criterion
+        self._setup_bins(X, w)
+        self._setup_monotonic()
         if self.min_weight_leaf > 0:
             self._criterion = self._with_min_weight_leaf(self._criterion)
             if self._is_classifier_tree:
@@ -526,10 +530,107 @@ class _BaseWhiBoTree(BaseEstimator):
         self.feature_importances_ = self._importances()
         for attr in ("_criterion", "_numba_criterion", "_cat_splitters", "_num_splitters", "_ria",
                      "_selection", "_rng", "_prune_fn", "_leaf_fn", "_has_missing",
-                     "_unit_weights", "_oblique", "_class_prior", "_absolute_gain"):
+                     "_unit_weights", "_oblique", "_class_prior", "_absolute_gain",
+                     "_plain_criterion", "_bin_edges", "_bin_codes", "_monotonic",
+                     "_node_bounds", "_leaf_rule"):
             if hasattr(self, attr):
                 delattr(self, attr)
         return self
+
+    # ------------------------------------------------------------------
+    # Global bins (numerical_split="binned") and monotonic constraints
+    # ------------------------------------------------------------------
+
+    def _binned(self):
+        return getattr(self, "_bin_edges", None) is not None
+
+    def _setup_bins(self, X, w):
+        """Bin edges of every numerical feature, once per tree (``numerical_split="binned"``)."""
+        self._bin_edges = self._bin_codes = None
+        if not any(name == "binned" for name, _ in self._num_splitters):
+            return
+        rows = w > 0
+        n_bins = int(self.n_quantiles)
+        edges = []
+        for j in range(X.shape[1]):
+            if self.categorical_features_[j]:
+                edges.append(None)
+                continue
+            col = X[rows, j]
+            col = col[~np.isnan(col)]
+            uniq = np.unique(col)
+            if len(uniq) < 2:
+                edges.append(np.empty(0))
+                continue
+            if len(uniq) > n_bins:
+                q = np.quantile(col, np.linspace(0.0, 1.0, n_bins + 1)[1:-1])
+                pos = np.unique(np.clip(np.searchsorted(uniq, q, side="right") - 1, 0,
+                                        len(uniq) - 2))
+            else:
+                pos = np.arange(len(uniq) - 1)
+            lo, hi = uniq[pos], uniq[pos + 1]
+            mid = lo + (hi - lo) / 2.0
+            edges.append(np.where(mid >= hi, lo, mid))
+        self._bin_edges = edges
+        self._bin_codes = np.zeros(X.shape, dtype=np.intp)
+        for j, e in enumerate(edges):
+            if e is not None and len(e):
+                # code c: e[c - 1] < x <= e[c]; missing values get the last code (unused)
+                self._bin_codes[:, j] = np.searchsorted(e, X[:, j], side="left")
+
+    def _setup_monotonic(self):
+        self._monotonic = None
+        self._node_bounds = None
+        cst = getattr(self, "monotonic_cst", None)
+        if cst is None:
+            return
+        cst = np.asarray(cst)
+        if cst.shape != (self.n_features_in_,) or not np.isin(cst, (-1, 0, 1)).all():
+            raise ValueError("monotonic_cst must have one value in {-1, 0, 1} per feature.")
+        cst = cst.astype(np.intp)
+        if not cst.any():
+            return
+        if (cst[self.categorical_features_] != 0).any():
+            raise ValueError("monotonic_cst applies to numerical features only.")
+        if any(name not in ("binary", "binned") for name, _ in self._num_splitters):
+            raise ValueError("monotonic_cst needs numerical_split='binary' or 'binned'.")
+        if self._oblique is not None:
+            raise ValueError("monotonic_cst cannot be combined with oblique splits.")
+        if getattr(self, "oblivious", False):
+            raise ValueError("monotonic_cst cannot be combined with oblivious trees.")
+        rule = self._leaf_rule_name()
+        if rule not in ("mean", "newton"):
+            raise ValueError("monotonic_cst needs leaf_prediction='mean' or 'newton'.")
+        self._monotonic = cst
+
+    def _leaf_rule_name(self):
+        from ._regression import LEAF_PREDICTION
+
+        spec = getattr(self, "leaf_prediction", None)
+        return LEAF_PREDICTION.canonical(spec) if isinstance(spec, str) else None
+
+    def _stats_value(self, stats, bounds=None):
+        """Leaf value (mean or Newton step) of regression statistics, clipped to ``bounds``."""
+        stats = np.asarray(stats, dtype=float)
+        if self._leaf_rule_name() == "newton":
+            from ._regression import _soft_threshold
+
+            num = _soft_threshold(stats[..., 1], self.reg_alpha)
+            den = stats[..., 0] + self.reg_lambda
+        else:
+            num, den = stats[..., 1], stats[..., 0]
+        value = np.divide(num, den, out=np.zeros(np.broadcast(num, den).shape), where=den > 0)
+        if bounds is not None:
+            value = np.clip(value, bounds[0], bounds[1])
+        return value
+
+    def _monotone_ok(self, j, left, right):
+        """Where splitting on ``j`` into ``left`` / ``right`` keeps ``monotonic_cst``; or None."""
+        if self._monotonic is None or self._monotonic[j] == 0:
+            return None
+        bounds = self._node_bounds
+        vl, vr = self._stats_value(left, bounds), self._stats_value(right, bounds)
+        return vl <= vr if self._monotonic[j] > 0 else vl >= vr
 
     def _with_min_weight_leaf(self, criterion):
         """``criterion`` scoring -inf every split with a branch lighter than ``min_weight_leaf``."""
@@ -551,6 +652,8 @@ class _BaseWhiBoTree(BaseEstimator):
         return node
 
     def _grow(self, X, y, w, idx):
+        if getattr(self, "oblivious", False):
+            return self._grow_oblivious(X, y, w, idx)
         root = self._new_node(y, idx, w[idx], 0)
         if self.max_leaf_nodes is None:
             stack = [(root, idx, w[idx])]
@@ -585,6 +688,142 @@ class _BaseWhiBoTree(BaseEstimator):
             for item in children:
                 push(*item)
         return root
+
+    def _grow_oblivious(self, X, y, w, idx):
+        """Oblivious (symmetric) tree: one split, the best by total gain, for a whole level.
+
+        CatBoost's tree structure. Every node of a level is split on the same feature and
+        threshold (a node whose cases all fall on one side gets an empty child); missing
+        values go left. ``min_samples_leaf`` and ``min_weight_leaf`` do not apply.
+        """
+        root = self._new_node(y, idx, w[idx], 0)
+        level = [(root, idx, w[idx])]
+        numeric = np.flatnonzero(~self.categorical_features_)
+        criterion = self._plain_criterion
+        for _depth in range(self.max_depth):
+            nodes = [item for item in level if len(item[1]) > 0]
+            if not nodes or not len(numeric):
+                break
+            all_idx = np.concatenate([item[1] for item in nodes])
+            all_w = np.concatenate([item[2] for item in nodes])
+            node_of = np.repeat(np.arange(len(nodes)), [len(item[1]) for item in nodes])
+            stats = self._sample_stats(y, all_idx, all_w)
+            parents = [item[0].counts for item in nodes]
+            weights = np.array([item[0].n_samples for item in nodes])
+            best = None
+            binned = (np.array([j for j in numeric if len(self._bin_edges[j])], dtype=np.intp)
+                      if self._binned() else np.empty(0, dtype=np.intp))
+            if len(binned):
+                best = self._oblivious_binned(X, all_idx, node_of, stats, parents, weights,
+                                              criterion, binned)
+            for j in numeric:
+                if j in binned:
+                    continue
+                found = self._oblivious_candidate(X, all_idx, node_of, stats, parents, weights,
+                                                  criterion, j)
+                if found is not None and (best is None or found[0] > best[0] + TIE_TOLERANCE
+                                          * max(1.0, abs(best[0]))
+                                          or (found[0] >= best[0] - TIE_TOLERANCE
+                                              * max(1.0, abs(best[0])) and found[1] < best[1])):
+                    best = found
+            if best is None:
+                break
+            total, j, threshold, node_scores = best
+            gain = total if self._absolute_gain else total / max(weights.sum(), 1e-300)
+            if not gain > self.min_gain:
+                break
+            next_level = []
+            for (node, nidx, nwn), score in zip(nodes, node_scores):
+                next_level += self._apply_split(X, y, nidx, nwn, node,
+                                                (float(score), int(j), [threshold], None, None, 0))
+            for node, nidx, nwn in level:  # empty nodes are split too, to keep the symmetry
+                if len(nidx) == 0:
+                    next_level += self._apply_split(X, y, nidx, nwn, node,
+                                                    (0.0, int(j), [threshold], None, None, 0))
+            level = next_level
+        return root
+
+    def _oblivious_binned(self, X, all_idx, node_of, stats, parents, weights, criterion,
+                          features):
+        """Best bin edge over binned ``features`` for a whole level, from (node, feature, bin)
+        histograms: ``(total, j, threshold, scores)`` or None. Missing values go left."""
+        n_nodes, n_f, dim = len(parents), len(features), stats.shape[1]
+        n_edges = np.array([len(self._bin_edges[j]) for j in features])
+        width = int(n_edges.max()) + 1
+        codes = self._bin_codes[np.ix_(all_idx, features)]
+        codes = np.where(np.isnan(X[np.ix_(all_idx, features)]), 0, codes)
+        cells = ((node_of[:, None] * n_f + np.arange(n_f)) * width + codes).ravel()
+        size = n_nodes * n_f * width
+        hist = np.empty((n_nodes, n_f, width, dim))
+        for c in range(dim):
+            hist[..., c] = np.bincount(cells, weights=np.repeat(stats[:, c], n_f),
+                                       minlength=size).reshape(n_nodes, n_f, width)
+        sizes = np.bincount(cells, minlength=size).reshape(n_nodes, n_f, width).sum(axis=0)
+        left = np.cumsum(hist, axis=2)[:, :, :-1]        # (nodes, features, width - 1, dim)
+        total = np.zeros((n_f, width - 1))
+        node_scores = np.empty((n_nodes, n_f, width - 1))
+        for k, parent in enumerate(parents):
+            right = parent - left[k]
+            sc = np.asarray(criterion(parent, np.stack([left[k], right], axis=-2).reshape(
+                -1, 2, dim)), dtype=np.float64).reshape(n_f, width - 1)
+            sc = np.where(np.isfinite(sc), sc, 0.0)
+            node_scores[k] = sc
+            total += sc if self._absolute_gain else sc * weights[k]
+        left_sizes = np.cumsum(sizes, axis=1)[:, :-1]
+        ok = ((sizes[:, :-1] > 0) & (left_sizes < len(all_idx))
+              & (np.arange(width - 1)[None, :] < n_edges[:, None]))
+        total[~ok] = -np.inf
+        top = total.max()
+        if not np.isfinite(top):
+            return None
+        hits = np.argwhere(total >= top - TIE_TOLERANCE * max(1.0, abs(top)))
+        f, t = hits[0]                                     # lowest feature, then lowest edge
+        return (float(total[f, t]), int(features[f]), float(self._bin_edges[features[f]][t]),
+                node_scores[:, f, t])
+
+    def _oblivious_candidate(self, X, all_idx, node_of, stats, parents, weights, criterion, j):
+        """Best threshold of feature ``j`` for a whole level: ``(total, j, threshold, scores)``."""
+        col = X[all_idx, j]
+        missing = np.isnan(col)
+        if self._binned() and len(self._bin_edges[j]):
+            key = np.where(missing, -1, self._bin_codes[all_idx, j]).astype(float)
+        else:
+            key = np.where(missing, -np.inf, col)
+        order = np.argsort(key, kind="mergesort")
+        key = key[order]
+        n, n_nodes, dim = len(order), len(parents), stats.shape[1]
+        if n < 2:
+            return None
+        ok = (key[:-1] < key[1:]) & (key[:-1] > -np.inf) & (key[:-1] >= 0 if self._binned()
+                                                          and len(self._bin_edges[j]) else True)
+        if not ok.any():
+            return None
+        cum = np.zeros((n, n_nodes, dim))
+        cum[np.arange(n), node_of[order]] = stats[order]
+        left = np.cumsum(cum, axis=0)[:-1]
+        total = np.zeros(n - 1)
+        node_scores = np.empty((n - 1, n_nodes))
+        for k, parent in enumerate(parents):
+            right = parent - left[:, k]
+            sc = np.asarray(criterion(parent, np.stack([left[:, k], right], axis=-2)),
+                            dtype=np.float64).reshape(-1)
+            sc = np.where(np.isfinite(sc), sc, 0.0)
+            node_scores[:, k] = sc
+            total += sc if self._absolute_gain else sc * weights[k]
+        total[~ok] = -np.inf
+        top = total.max()
+        if not np.isfinite(top):
+            return None
+        t = int(np.argmax(total >= top - TIE_TOLERANCE * max(1.0, abs(top))))
+        if self._binned() and len(self._bin_edges[j]):
+            threshold = float(self._bin_edges[j][int(key[t])])
+        else:
+            lo, hi = col[order[t]], col[order[t + 1]]
+            threshold = lo + (hi - lo) / 2.0
+            if threshold >= hi:
+                threshold = lo
+            threshold = float(threshold)
+        return float(top), int(j), threshold, node_scores[t]
 
     def _stop(self, node, n):
         if n < self.min_samples_split:
@@ -633,6 +872,7 @@ class _BaseWhiBoTree(BaseEstimator):
         n = len(idx)
         if self._stop(node, n):
             return None
+        self._node_bounds = node.bounds
         features = self._candidate_features(X, y, idx, wn, node)
         if len(features) == 0:
             return None
@@ -802,13 +1042,15 @@ class _BaseWhiBoTree(BaseEstimator):
         n, min_leaf = len(idx), self.min_samples_leaf
         left = np.cumsum(stats, axis=0)[:-1]            # t + 1 smallest known values
         sizes = np.arange(1, nk)
+        edges = self._bin_edges[j] if self._binned() else None
+        codes = self._bin_codes[kidx[order], j] if edges is not None else None
         # Statistics that cannot be negative (class counts) are kept so despite rounding.
         nonnegative = bool((stats >= 0).all() and (missing_stats >= 0).all())
         # Missing right (default 1), missing left (default 0), known left / missing right.
         lefts = [left, left + missing, known_total[None, :]]
         rights = [counts - left, known_total - left, missing[None, :]]
         left_sizes = [sizes, sizes + n_missing, np.array([nk])]
-        valid_t = values[:-1] < values[1:]
+        valid_t = values[:-1] < values[1:] if codes is None else codes[:-1] < codes[1:]
         valids = [valid_t, valid_t, np.array([n_missing > 0])]
         scores = []
         for lft, rgt, ls, ok in zip(lefts, rights, left_sizes, valids):
@@ -821,6 +1063,9 @@ class _BaseWhiBoTree(BaseEstimator):
             sc = np.asarray(self._criterion(counts, np.stack([lft, rgt], axis=-2)),
                             dtype=np.float64).reshape(-1)
             sc[~ok | np.isnan(sc)] = -np.inf
+            keep = self._monotone_ok(j, lft, rgt)
+            if keep is not None:
+                sc[~keep] = -np.inf
             scores.append(sc)
         right_first, left_first, known_split = scores
         # XGBoost's enumeration order; the first candidate that reaches the best score wins.
@@ -840,6 +1085,8 @@ class _BaseWhiBoTree(BaseEstimator):
             return [(float(top), int(j), [top_value + abs(top_value) + 1e-6], None, 1)]
         else:
             t, default = m - 1 - (k - m - 1), 0
+        if codes is not None:
+            return [(float(ordered[k]), int(j), [float(edges[codes[t]])], None, default)]
         lo, hi = values[t], values[t + 1]
         threshold = lo + (hi - lo) / 2.0
         if threshold >= hi:
@@ -886,6 +1133,9 @@ class _BaseWhiBoTree(BaseEstimator):
             if name == "binary":
                 out += self._best_binary_splits(X, y, idx, wn, counts, features)
                 continue
+            if name == "binned" and self._binned():
+                out += self._binned_splits(y, idx, wn, counts, features)
+                continue
             for j in features:
                 values = X[idx, j]
                 order = np.argsort(values, kind="mergesort")
@@ -902,6 +1152,16 @@ class _BaseWhiBoTree(BaseEstimator):
         size_ok = (sizes >= min_leaf) & (n - sizes >= min_leaf)
         if not size_ok.any():
             return []
+        if self._monotonic is not None and self._numba_criterion is not None:
+            constrained = self._monotonic[features] != 0
+            if constrained.any():  # the kernel does not know the constraints
+                numba_criterion, self._numba_criterion = self._numba_criterion, None
+                try:
+                    out = self._best_binary_splits(X, y, idx, wn, counts, features[constrained])
+                finally:
+                    self._numba_criterion = numba_criterion
+                return out + self._best_binary_splits(X, y, idx, wn, counts,
+                                                      features[~constrained])
         if self._numba_criterion is not None:
             weights = None if self._unit_weights else wn
             if self._is_classifier_tree:
@@ -944,6 +1204,11 @@ class _BaseWhiBoTree(BaseEstimator):
             scores = np.asarray(self._criterion(counts, children), dtype=np.float64)
             scores = scores.reshape(ok.shape)
             scores[~ok | np.isnan(scores)] = -np.inf
+            if self._monotonic is not None:
+                for f, j in enumerate(batch):
+                    keep = self._monotone_ok(j, left[:, f], right[:, f])
+                    if keep is not None:
+                        scores[~keep, f] = -np.inf
             # Lowest threshold whose score ties with the feature's best (same rule as numba).
             top = scores.max(axis=0)
             tolerance = np.where(np.isfinite(top), TIE_TOLERANCE * np.maximum(1.0, np.abs(top)), 0.0)
@@ -955,6 +1220,55 @@ class _BaseWhiBoTree(BaseEstimator):
                 if threshold >= hi:
                     threshold = lo
                 out.append((scores[t, f], int(batch[f]), [float(threshold)], None))
+        return out
+
+    def _binned_splits(self, y, idx, wn, counts, features):
+        """Best bin edge of every numerical feature, from the node's bin histograms.
+
+        All features at once: one weighted ``bincount`` per statistic over
+        (feature, bin) cells, one call of the split evaluation.
+        """
+        features = np.asarray([j for j in features if self._bin_edges[j] is not None
+                               and len(self._bin_edges[j])], dtype=np.intp)
+        n = len(idx)
+        if len(features) == 0 or n < 2:
+            return []
+        min_leaf = self.min_samples_leaf
+        stats = self._sample_stats(y, idx, wn)
+        dim = stats.shape[1]
+        nonnegative = not self._unit_weights and bool((stats >= 0).all())
+        n_edges = np.array([len(self._bin_edges[j]) for j in features])
+        width = int(n_edges.max()) + 1
+        n_f = len(features)
+        cells = (self._bin_codes[np.ix_(idx, features)] + np.arange(n_f) * width).ravel()
+        hist = np.empty((n_f, width, dim))
+        for c in range(dim):
+            hist[:, :, c] = np.bincount(cells, weights=np.repeat(stats[:, c], n_f),
+                                        minlength=n_f * width).reshape(n_f, width)
+        sizes = np.bincount(cells, minlength=n_f * width).reshape(n_f, width)
+        left = np.cumsum(hist, axis=1)[:, :-1]                  # (n_f, width - 1, dim)
+        left_sizes = np.cumsum(sizes, axis=1)[:, :-1]
+        right = counts - left
+        if nonnegative:
+            np.maximum(right, 0.0, out=right)
+        # an edge after an empty bin repeats the previous partition
+        ok = ((sizes[:, :-1] > 0) & (left_sizes >= min_leaf) & (n - left_sizes >= min_leaf)
+              & (np.arange(width - 1)[None, :] < n_edges[:, None]))
+        if not ok.any():
+            return []
+        scores = np.asarray(self._criterion(counts, np.stack([left, right], axis=-2).reshape(
+            -1, 2, dim)), dtype=np.float64).reshape(n_f, width - 1)
+        scores[~ok | np.isnan(scores)] = -np.inf
+        out = []
+        for f, j in enumerate(features):
+            keep = self._monotone_ok(j, left[f], right[f])
+            if keep is not None:
+                scores[f, ~keep] = -np.inf
+            top = scores[f].max()
+            if not np.isfinite(top):
+                continue
+            t = int(np.argmax(scores[f] >= top - TIE_TOLERANCE * max(1.0, abs(top))))
+            out.append((float(scores[f, t]), int(j), [float(self._bin_edges[j][t])], None))
         return out
 
     def _categorical_candidates(self, col, j, y, idx, wn, counts):
@@ -1027,8 +1341,16 @@ class _BaseWhiBoTree(BaseEstimator):
                 cw = wn[sel]
             cidx = idx[sel]
             child = self._new_node(y, cidx, cw, node.depth + 1)
+            child.bounds = node.bounds
             node.children.append(child)
             items.append((child, cidx, cw))
+        if (self._monotonic is not None and oblique is None and thresholds is not None
+                and self._monotonic[feature] != 0):
+            lo, hi = node.bounds if node.bounds is not None else (-np.inf, np.inf)
+            vl, vr = (float(self._stats_value(c.counts, (lo, hi))) for c in node.children)
+            mid = (vl + vr) / 2.0
+            low, high = node.children if self._monotonic[feature] > 0 else node.children[::-1]
+            low.bounds, high.bounds = (lo, mid), (mid, hi)
         return items
 
     def _surrogates(self, X, idx, wn, feature, child_of, n_children):
@@ -1833,6 +2155,20 @@ default="error"
         Leaf budget of ``pruning="optimal_size"`` (None: cross-validation).
     pruning_fraction, ccp_alpha, pruning_folds, critical_gain
         Parameters of the pruning components.
+    monotonic_cst : array-like of int of shape (n_features,), default=None
+        Monotonic constraint of every feature: 1 increasing, -1 decreasing,
+        0 none (XGBoost's ``monotone_constraints``, scikit-learn's
+        ``monotonic_cst``). Splits whose children values violate a constraint
+        are skipped, and children inherit bounds at the mid-point of their
+        values, so the prediction is monotonic. Needs numerical features,
+        ``numerical_split`` ``"binary"`` or ``"binned"`` and
+        ``leaf_prediction`` ``"mean"`` or ``"newton"``.
+    oblivious : bool, default=False
+        Grow an oblivious (symmetric) tree, CatBoost's structure: every level
+        uses one split, the one with the largest total gain over the level's
+        nodes; missing values go left. Needs ``max_depth``;
+        ``min_samples_leaf``, ``min_weight_leaf`` and ``max_leaf_nodes`` do
+        not apply.
     categorical_features : "auto", None, array-like of int, str or bool, default="auto"
     engine : {"auto", "numpy", "numba"}, default="auto"
         Implementation of the binary numerical split search. ``"numba"`` uses a
@@ -1891,6 +2227,8 @@ default="error"
         pruning_folds=5,
         pruning_leaves=None,
         critical_gain=0.0,
+        monotonic_cst=None,
+        oblivious=False,
         categorical_features="auto",
         engine="auto",
         random_state=None,
@@ -1924,6 +2262,8 @@ default="error"
         self.pruning_folds = pruning_folds
         self.pruning_leaves = pruning_leaves
         self.critical_gain = critical_gain
+        self.monotonic_cst = monotonic_cst
+        self.oblivious = oblivious
         self.categorical_features = categorical_features
         self.engine = engine
         self.random_state = random_state
@@ -1972,6 +2312,13 @@ default="error"
             raise ValueError("engine must be 'auto', 'numpy' or 'numba'.")
         if self.engine == "numba" and not _numba.AVAILABLE:
             raise ImportError("engine='numba' requires numba: pip install numba")
+        if self.oblivious:
+            if self.max_depth is None:
+                raise ValueError("oblivious trees need max_depth.")
+            if self.max_leaf_nodes is not None:
+                raise ValueError("oblivious trees grow level by level; leave max_leaf_nodes=None.")
+            if self.oblique_split is not None:
+                raise ValueError("oblivious trees use axis-parallel splits only.")
         for name in ("reg_lambda", "reg_alpha"):
             value = getattr(self, name)
             if not isinstance(value, numbers.Real) or not value >= 0 or not np.isfinite(value):
@@ -2028,6 +2375,21 @@ default="error"
                 rows = rows_of.get(id(leaf), np.zeros(0, dtype=np.intp))
                 leaf.value = float(self._leaf_fn(y[rows], w[rows])) if len(rows) else float(
                     leaf.counts[1] / max(leaf.counts[0], 1e-300))
+        if self.oblivious:
+            # An empty leaf of a symmetric tree takes the value of its nearest non-empty ancestor.
+            stack = [(self.tree_, 0.0)]
+            while stack:
+                node, inherited = stack.pop()
+                own = (float(self._stats_value(node.counts)) if node.counts[0] > 0
+                       else inherited)
+                if node.is_leaf:
+                    if node.counts[0] <= 0:
+                        node.value = own
+                else:
+                    stack.extend((child, own) for child in node.children)
+        for leaf in leaves:
+            if leaf.bounds is not None:
+                leaf.value = float(np.clip(leaf.value, *leaf.bounds))
 
     def predict(self, X):
         """Predicted value of each sample (fractionally combined for C4.5 missing)."""

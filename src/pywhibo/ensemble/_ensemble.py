@@ -24,7 +24,16 @@ from sklearn.utils.validation import (
     validate_data,
 )
 
-from ._boosting import LOSS, fit_boosting, is_gradient_step, members_accept_nan
+from ._boosting import (
+    BOOSTING,
+    LOSS,
+    check_scheme,
+    check_scheme_base,
+    fit_boosting,
+    is_gradient_step,
+    members_accept_nan,
+    nest_gradient_genes,
+)
 from ._components import (
     COMBINATION,
     ENSEMBLE_PRUNING,
@@ -57,6 +66,14 @@ ENSEMBLE_PRESETS = {
                            n_estimators=100, combination="auto"),
     "xgboost": dict(sampling="none", feature_sampling=None, reweighting="newton",
                     loss="softprob", learning_rate=0.3, n_estimators=100, combination="auto"),
+    "dart": dict(sampling="none", feature_sampling=None, reweighting="newton",
+                 loss="softprob", learning_rate=0.3, n_estimators=100, boosting="dart",
+                 drop_rate=0.1, combination="auto"),
+    "lightgbm": dict(sampling="none", feature_sampling=None, reweighting="newton",
+                     loss="log_loss", learning_rate=0.1, n_estimators=100, combination="auto"),
+    "catboost": dict(sampling="none", feature_sampling=None, reweighting="newton",
+                     loss="log_loss", learning_rate=0.1, n_estimators=100, boosting="ordered",
+                     combination="auto"),
 }
 
 #: Base-estimator parameters a preset uses when no base estimator is given. Boosting needs a
@@ -69,7 +86,15 @@ PRESET_BASE_PARAMS = {
     "xgboost": {"criterion": "newton_gain", "leaf_prediction": "newton", "reg_lambda": 1.0,
                 "min_weight_leaf": 1.0, "max_depth": 6, "pruning": "critical_gain",
                 "critical_gain": 0.0, "missing_values": "learned_direction"},
+    "lightgbm": {"criterion": "newton_gain", "leaf_prediction": "newton",
+                 "max_depth": None, "max_leaf_nodes": 31, "min_samples_leaf": 20,
+                 "min_weight_leaf": 1e-3, "numerical_split": "binned", "n_quantiles": 255,
+                 "missing_values": "learned_direction"},
+    "catboost": {"criterion": "newton_gain", "leaf_prediction": "newton", "reg_lambda": 3.0,
+                 "max_depth": 6, "oblivious": True, "numerical_split": "binned",
+                 "n_quantiles": 254, "missing_values": "learned_direction"},
 }
+PRESET_BASE_PARAMS["dart"] = PRESET_BASE_PARAMS["xgboost"]
 
 #: Depth of the default (regression) member of gradient boosting.
 GRADIENT_DEFAULT_DEPTH = 3
@@ -153,11 +178,15 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
     n_estimators : int, default=10
         Number of members trained (before ensemble pruning).
     sampling : str or callable, default="bootstrap"
-        *Sample instances*: ``"none"``, ``"bootstrap"``, ``"subsample"`` or
-        ``"balanced_bootstrap"``.
+        *Sample instances*: ``"none"``, ``"bootstrap"``, ``"subsample"``,
+        ``"balanced_bootstrap"`` or, with gradient boosting, ``"goss"``.
     max_samples : int, float, default=1.0
         Sample size: an int, or a fraction of the training set (of the smallest
         class for ``"balanced_bootstrap"``).
+    top_rate, other_rate : float, default=0.2, 0.1
+        Shares of the cases ``sampling="goss"`` keeps by largest gradient and
+        draws at random from the rest (LightGBM's ``top_rate`` and
+        ``other_rate``).
     feature_sampling : None, str or callable, default=None
         *Sample features*: ``None``/``"none"``, ``"random_subspace"`` or
         ``"rotation"``.
@@ -183,6 +212,16 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
     init : "auto", "zero" or float, default="auto"
         Initial raw score of gradient boosting: from the class prior (log-odds,
         or the symmetric multinomial logit), zero, or a number.
+    boosting : {"plain", "dart", "ordered"}, default="plain"
+        Boosting scheme of gradient boosting: the derivatives at the current
+        model; DART (each round drops earlier trees with probability
+        ``drop_rate``, none with probability ``skip_drop``; XGBoost's
+        ``booster="dart"``); or CatBoost's ordered boosting (the derivatives of
+        a case at a model estimated from the cases before it in a random
+        permutation).
+    drop_rate, skip_drop : float, default=0.1, 0.0
+        Parameters of ``boosting="dart"`` (XGBoost's ``rate_drop`` and
+        ``skip_drop``).
     combination : "auto", str or callable, default="auto"
         *Combine members*: ``"majority_vote"``, ``"weighted_vote"``,
         ``"average_proba"``, ``"log_proba_sum"`` or ``"stacking"``. ``"auto"``
@@ -261,6 +300,8 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
         n_estimators=10,
         sampling="bootstrap",
         max_samples=1.0,
+        top_rate=0.2,
+        other_rate=0.1,
         feature_sampling=None,
         max_features=0.5,
         rotation_group_size=3,
@@ -268,6 +309,9 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
         learning_rate=1.0,
         loss="log_loss",
         init="auto",
+        boosting="plain",
+        drop_rate=0.1,
+        skip_drop=0.0,
         combination="auto",
         ensemble_pruning=None,
         pruning_fraction=0.5,
@@ -282,6 +326,8 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
         self.n_estimators = n_estimators
         self.sampling = sampling
         self.max_samples = max_samples
+        self.top_rate = top_rate
+        self.other_rate = other_rate
         self.feature_sampling = feature_sampling
         self.max_features = max_features
         self.rotation_group_size = rotation_group_size
@@ -289,6 +335,9 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
         self.learning_rate = learning_rate
         self.loss = loss
         self.init = init
+        self.boosting = boosting
+        self.drop_rate = drop_rate
+        self.skip_drop = skip_drop
         self.combination = combination
         self.ensemble_pruning = ensemble_pruning
         self.pruning_fraction = pruning_fraction
@@ -397,7 +446,10 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
             gradient = allele is not None and is_gradient_step(REWEIGHTING.get(allele))
             conditional.append(dict(cond) if gradient else {**cond, **nested})
         step.conditional = conditional
-        return [g for g in genes if g.name not in ("combination", "ensemble_pruning")]
+        genes = [g for g in genes if g.name not in ("combination", "ensemble_pruning")]
+        return nest_gradient_genes(
+            genes, lambda a: a is not None and is_gradient_step(REWEIGHTING.get(a)), SAMPLING,
+            BOOSTING)
 
     def _combination_spec(self, reweighting):
         if isinstance(self.combination, str) and self.combination == "auto":
@@ -426,7 +478,10 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
         reweighting = self._optional(REWEIGHTING, self.reweighting, none_component=False)
         prune = self._optional(ENSEMBLE_PRUNING, self.ensemble_pruning, none_component=False)
         options = dict(max_samples=self.max_samples, max_features=self.max_features,
-                       rotation_group_size=self.rotation_group_size)
+                       rotation_group_size=self.rotation_group_size, top_rate=self.top_rate,
+                       other_rate=self.other_rate, drop_rate=self.drop_rate,
+                       skip_drop=self.skip_drop)
+        scheme = check_scheme(self, BOOSTING, sampling, is_gradient_step(reweighting))
         rng = check_random_state(self.random_state)
         for attr in ("oob_score_", "oob_decision_function_", "_boosting", "init_", "loss_",
                      "n_estimators_", "n_trees_per_round_", "train_score_",
@@ -436,7 +491,8 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
                 delattr(self, attr)
         if is_gradient_step(reweighting):
             return self._fit_gradient(X, y_enc, weights, sample_weight is not None, rng,
-                                      reweighting, prune, sampling, feature_sampling, options)
+                                      reweighting, prune, sampling, feature_sampling, options,
+                                      scheme)
         base = self._default_base() if self.base_estimator is None else self.base_estimator
         combiner = resolve_combination(self._combination_spec(reweighting))
 
@@ -498,7 +554,7 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
         return self
 
     def _fit_gradient(self, X, y, weights, weighted, rng, step, prune, sampling,
-                      feature_sampling, options):
+                      feature_sampling, options, scheme):
         """Gradient boosting: regression trees on the loss derivatives, added up."""
         if prune is not None:
             raise ValueError("Gradient boosting members correct each other and cannot be "
@@ -519,6 +575,7 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
         if step.leaf_search and not hasattr(base, "apply"):
             raise ValueError("reweighting='treeboost' sets the leaf values of the members and "
                              f"needs a tree with an apply method, not {type(base).__name__}.")
+        check_scheme_base(scheme, base)
         loss = LOSS.get(self.loss)(self.n_classes_)
         w = np.ones(len(y)) if weights is None else weights.astype(float)
         fitted = fit_boosting(
@@ -526,7 +583,8 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
             n_estimators=self.n_estimators, learning_rate=self.learning_rate, init=self.init,
             sampling=sampling, feature_sampling=feature_sampling, options=options,
             n_iter_no_change=self.n_iter_no_change,
-            validation_fraction=self.validation_fraction, tol=self.tol, stratify=True)
+            validation_fraction=self.validation_fraction, tol=self.tol, stratify=True,
+            scheme=scheme)
         self._boosting = fitted
         self.loss_ = loss
         self.init_ = fitted.init

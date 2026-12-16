@@ -102,7 +102,11 @@ def test_extract_component_rules(results):
 
 
 def test_preset_algorithms_lists_all_presets():
-    from pywhibo import WhiBoEnsembleClassifier, WhiBoEnsembleRegressor, WhiBoRuleClassifier
+    from pywhibo import (
+        WhiBoEnsembleClassifier,
+        WhiBoEnsembleRegressor,
+        WhiBoRuleClassifier,
+    )
     from pywhibo.ensemble import ENSEMBLE_PRESETS, REGRESSION_PRESETS
     from pywhibo.experiments import preset_algorithms
 
