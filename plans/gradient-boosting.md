@@ -158,8 +158,8 @@ absolute (an attribute on the registered function), and the tree will use it as 
   * The regressor's `combination` and `loss` registries are not search genes: `"auto"`
     combination picks `additive` for gradient steps, and `loss` (with `learning_rate`) is
     nested under each gradient step. So a search never pairs a gradient step with
-    averaging. **The classifier's `combination` and `ensemble_pruning` are search genes**;
-    phase 3 must nest or drop them for gradient steps (open).
+    averaging. The classifier's `combination` and `ensemble_pruning` genes are solved in
+    phase 3.
   * TreeBoost needs `apply(X)`; added to both WhiBo trees (scikit-learn trees have it).
   * scikit-learn conventions copied for parity: without sample weights the initial
     constant is `np.median`/`np.percentile`; leaf line searches and the Huber threshold use
@@ -170,6 +170,24 @@ absolute (an attribute on the registered function), and the tree will use it as 
     until float32 rounding decides a near tie between thresholds (round ~26 of 100 on 400
     cases); the scores then still agree within 0.01 R^2. XGBoost's default `base_score`
     is the mean, which is `init="auto"`.
+* Phase 3 (done): gradient boosting in `WhiBoEnsembleClassifier`.
+  * The boosting loop moved to `ensemble/_boosting.py` (`fit_boosting`, `BoostingFit`),
+    shared by both estimators; regression losses go through `ScalarLoss`. One sample and
+    one feature map per round, K trees per round.
+  * Losses (`LOSS` registry, family `"ensemble"`): `log_loss` (scikit-learn's leaves,
+    (K-1)/K factor), `softprob` (XGBoost's multiclass Hessian `2p(1-p)`, verified; equals
+    `log_loss` for binary) and `exponential` (binary only).
+  * Members are regressors (default `WhiBoTreeRegressor(max_depth=3)`); combination must be
+    `auto`/`additive`, pruning is refused. `decision_function` and the staged methods exist
+    only after gradient fitting (`available_if`). Early stopping splits stratified.
+  * Search: a class hook `_search_space_hook(genes)`, called by
+    `search_space_from_catalogue`, removes the `combination` and `ensemble_pruning` genes
+    and nests them (with `stacking_cv`, `pruning_fraction`) under the non-gradient
+    reweighting alleles. `ensemble_component_grid()` stays the 720 non-gradient grid.
+  * Parity found: `gbm` = `GradientBoostingClassifier` to 1e-15 on all rounds (binary and
+    multiclass log loss, exponential, with and without weights); `xgboost` =
+    `XGBClassifier(exact)` to ~1e-7 on all rounds tested (binary and multiclass, weighted
+    and not).
 
 ## Phases
 

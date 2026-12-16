@@ -6,9 +6,16 @@ import numbers
 
 import numpy as np
 from joblib import Parallel, delayed
-from sklearn.base import BaseEstimator, ClassifierMixin, MetaEstimatorMixin, clone
+from sklearn.base import (
+    BaseEstimator,
+    ClassifierMixin,
+    MetaEstimatorMixin,
+    clone,
+    is_classifier,
+)
 from sklearn.model_selection import KFold, StratifiedKFold
 from sklearn.utils import check_random_state
+from sklearn.utils.metaestimators import available_if
 from sklearn.utils.multiclass import check_classification_targets
 from sklearn.utils.validation import (
     _check_sample_weight,
@@ -17,6 +24,7 @@ from sklearn.utils.validation import (
     validate_data,
 )
 
+from ._boosting import LOSS, fit_boosting, is_gradient_step
 from ._components import (
     COMBINATION,
     ENSEMBLE_PRUNING,
@@ -42,6 +50,13 @@ ENSEMBLE_PRESETS = {
                             reweighting=None, combination="average_proba"),
     "balanced_bagging": dict(sampling="balanced_bootstrap", feature_sampling=None,
                              reweighting=None, combination="majority_vote"),
+    "gbm": dict(sampling="none", feature_sampling=None, reweighting="treeboost",
+                loss="log_loss", learning_rate=0.1, n_estimators=100, combination="auto"),
+    "stochastic_gbm": dict(sampling="subsample", max_samples=0.5, feature_sampling=None,
+                           reweighting="treeboost", loss="log_loss", learning_rate=0.1,
+                           n_estimators=100, combination="auto"),
+    "xgboost": dict(sampling="none", feature_sampling=None, reweighting="newton",
+                    loss="softprob", learning_rate=0.3, n_estimators=100, combination="auto"),
 }
 
 #: Base-estimator parameters a preset uses when no base estimator is given. Boosting needs a
@@ -49,7 +64,19 @@ ENSEMBLE_PRESETS = {
 #: its first member.
 PRESET_BASE_PARAMS = {
     "adaboost": {"max_depth": 1},
+    "gbm": {"criterion": "friedman_mse", "max_depth": 3},
+    "stochastic_gbm": {"criterion": "friedman_mse", "max_depth": 3},
+    "xgboost": {"criterion": "newton_gain", "leaf_prediction": "newton", "reg_lambda": 1.0,
+                "min_weight_leaf": 1.0, "max_depth": 6, "pruning": "critical_gain",
+                "critical_gain": 0.0},
 }
+
+#: Depth of the default (regression) member of gradient boosting.
+GRADIENT_DEFAULT_DEPTH = 3
+
+
+def _gradient_fitted(estimator):
+    return hasattr(estimator, "_boosting")
 
 
 def ensemble_component_grid():
@@ -105,9 +132,18 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
     component name (or a callable): *sample instances*, *sample features*,
     *reweight instances* (boosting), *combine members* and *prune ensemble*.
     Bagging, AdaBoost, the Random Subspace Method, Rotation Forest, balanced
-    bagging and many unpublished combinations are one parameter change apart.
-    Members default to :class:`~pywhibo.WhiBoTreeClassifier`, but any
-    scikit-learn classifier can be used.
+    bagging, gradient boosting, XGBoost and many unpublished combinations are
+    one parameter change apart. Members default to
+    :class:`~pywhibo.WhiBoTreeClassifier`, but any scikit-learn classifier can
+    be used.
+
+    When *reweight instances* is a gradient step (``"gradient"``,
+    ``"treeboost"``, ``"newton"``), the ensemble is gradient boosting: the
+    members are regression trees fitted to the derivatives of ``loss`` (one per
+    class and round for multiclass log loss), their scores are added up and
+    turned into probabilities by a sigmoid or softmax. Members then default to
+    ``WhiBoTreeRegressor(max_depth=3)``, combination is ``"additive"`` and
+    there is no ensemble pruning.
 
     Parameters
     ----------
@@ -133,13 +169,25 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
         *Reweight instances*: ``None`` (independent members), ``"adaboost"``
         (SAMME) or ``"samme_r"``. Members are then trained sequentially, with
         ``sample_weight`` when the base estimator supports it and by weighted
-        resampling otherwise.
+        resampling otherwise. The gradient steps ``"gradient"`` (Friedman,
+        2001), ``"treeboost"`` (one Newton step per leaf; scikit-learn's
+        gradient boosting) and ``"newton"`` (trees fitted with weights ``h``
+        and targets ``-g / h``; XGBoost) make the ensemble gradient boosting.
     learning_rate : float, default=1.0
-        Shrinkage of the boosting member weights.
+        Shrinkage of the boosting member weights (of every tree with gradient
+        boosting).
+    loss : {"log_loss", "softprob", "exponential"}, default="log_loss"
+        Loss of gradient boosting: the log loss (binomial, or multinomial with
+        one tree per class and round), the same with XGBoost's multiclass
+        Hessian ``2 p (1 - p)``, or AdaBoost's exponential loss (binary).
+    init : "auto", "zero" or float, default="auto"
+        Initial raw score of gradient boosting: from the class prior (log-odds,
+        or the symmetric multinomial logit), zero, or a number.
     combination : "auto", str or callable, default="auto"
         *Combine members*: ``"majority_vote"``, ``"weighted_vote"``,
         ``"average_proba"``, ``"log_proba_sum"`` or ``"stacking"``. ``"auto"``
-        is ``"weighted_vote"`` for AdaBoost, ``"log_proba_sum"`` for SAMME.R
+        is ``"weighted_vote"`` for AdaBoost, ``"log_proba_sum"`` for SAMME.R,
+        ``"additive"`` for gradient boosting (the only combination it allows)
         and ``"average_proba"`` otherwise.
     ensemble_pruning : None, str or callable, default=None
         *Prune ensemble*: ``None``/``"none"``, ``"accuracy_ordering"``,
@@ -148,6 +196,12 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
         Share of members kept by ensemble pruning.
     stacking_cv : int, default=3
         Folds used to produce the out-of-fold probabilities for ``"stacking"``.
+    n_iter_no_change : int, default=None
+        Early stopping of gradient boosting: hold out ``validation_fraction``
+        of the training data (stratified) and stop when the validation loss
+        has not improved by ``tol`` for this many rounds.
+    validation_fraction : float, default=0.1
+    tol : float, default=1e-4
     n_jobs : int, default=None
         Members trained in parallel (threads) when there is no reweighting.
     random_state : int, RandomState instance or None, default=None
@@ -170,6 +224,16 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
         Out-of-bag accuracy of the ensemble; defined only when sampling leaves
         out-of-bag cases and there is no reweighting and no ensemble pruning.
     oob_decision_function_ : ndarray of shape (n_samples, n_classes)
+    n_estimators_ : int
+        Gradient boosting: rounds fitted (fewer after early stopping).
+    n_trees_per_round_ : int
+        Gradient boosting: 1 for binary, the number of classes for multiclass
+        log loss. ``estimators_`` lists the trees round by round.
+    init_ : ndarray of shape (n_trees_per_round_,)
+        Gradient boosting: initial raw scores.
+    train_score_, validation_score_ : ndarray
+        Gradient boosting: loss after every round (validation with early
+        stopping).
 
     Notes
     -----
@@ -202,10 +266,15 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
         rotation_group_size=3,
         reweighting=None,
         learning_rate=1.0,
+        loss="log_loss",
+        init="auto",
         combination="auto",
         ensemble_pruning=None,
         pruning_fraction=0.5,
         stacking_cv=3,
+        n_iter_no_change=None,
+        validation_fraction=0.1,
+        tol=1e-4,
         n_jobs=None,
         random_state=None,
     ):
@@ -218,22 +287,33 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
         self.rotation_group_size = rotation_group_size
         self.reweighting = reweighting
         self.learning_rate = learning_rate
+        self.loss = loss
+        self.init = init
         self.combination = combination
         self.ensemble_pruning = ensemble_pruning
         self.pruning_fraction = pruning_fraction
         self.stacking_cv = stacking_cv
+        self.n_iter_no_change = n_iter_no_change
+        self.validation_fraction = validation_fraction
+        self.tol = tol
         self.n_jobs = n_jobs
         self.random_state = random_state
 
     @classmethod
     def from_preset(cls, name, base_params=None, **overrides):
         """Classic ensemble: ``"bagging"``, ``"random_forest"``, ``"adaboost"``,
-        ``"random_subspace"``, ``"rotation_forest"`` or ``"balanced_bagging"``.
+        ``"random_subspace"``, ``"rotation_forest"``, ``"balanced_bagging"``,
+        ``"gbm"`` (Friedman, 2001), ``"stochastic_gbm"`` (Friedman, 2002) or
+        ``"xgboost"`` (Chen & Guestrin, 2016; exact splits).
 
         ``base_params`` are set on (a clone of) the base estimator, e.g.
         ``base_params={"split_evaluation": "gain_ratio"}``. Without a base
         estimator, ``"adaboost"`` uses a decision stump (``max_depth=1``): boosting a
         fully grown tree stops after one member because its training error is zero.
+        The gradient boosting presets use the regression tree of the original
+        algorithm: ``"gbm"`` a depth-3 tree with Friedman's criterion,
+        ``"xgboost"`` a depth-6 Newton tree with ``reg_lambda=1``,
+        ``min_child_weight=1`` and ``gamma=0``.
         """
         key = name.strip().lower().replace("-", "_").replace(" ", "_")
         if key not in ENSEMBLE_PRESETS:
@@ -243,14 +323,19 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
             base_params = {**PRESET_BASE_PARAMS[key], **(base_params or {})}
         if base_params:
             base = params.get("base_estimator")
-            base = cls._default_base() if base is None else clone(base)
+            base = cls._default_base(params.get("reweighting")) if base is None else clone(base)
             params["base_estimator"] = base.set_params(**base_params)
         return cls(**params)
 
     @staticmethod
-    def _default_base():
-        from ..tree import WhiBoTreeClassifier
+    def _default_base(reweighting=None):
+        from ..tree import WhiBoTreeClassifier, WhiBoTreeRegressor
 
+        step = reweighting
+        if isinstance(step, str) and step.strip() not in ("none", "!"):
+            step = REWEIGHTING.get(step)
+        if is_gradient_step(step):
+            return WhiBoTreeRegressor(max_depth=GRADIENT_DEFAULT_DEPTH)
         return WhiBoTreeClassifier()
 
     # ------------------------------------------------------------------
@@ -264,6 +349,18 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
             raise ValueError("learning_rate must be > 0.")
         if not isinstance(self.stacking_cv, numbers.Integral) or self.stacking_cv < 2:
             raise ValueError("stacking_cv must be an integer >= 2.")
+        if not (self.init in ("auto", "zero") or (isinstance(self.init, numbers.Real)
+                                                   and np.isfinite(self.init))):
+            raise ValueError("init must be 'auto', 'zero' or a finite number.")
+        if self.n_iter_no_change is not None and (
+                not isinstance(self.n_iter_no_change, numbers.Integral)
+                or self.n_iter_no_change < 1):
+            raise ValueError("n_iter_no_change must be None or an integer >= 1.")
+        if not isinstance(self.validation_fraction, numbers.Real) or not (
+                0.0 < self.validation_fraction < 1.0):
+            raise ValueError("validation_fraction must be in (0, 1).")
+        if not isinstance(self.tol, numbers.Real) or self.tol < 0:
+            raise ValueError("tol must be >= 0.")
 
     @staticmethod
     def _optional(registry, value, none_component=True):
@@ -271,7 +368,36 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
         (or to None when ``none_component`` is False)."""
         if value is None or (isinstance(value, str) and value.strip() in ("none", "!")):
             return registry.get("none") if none_component and "none" in registry else None
+        if is_gradient_step(value):
+            return value
         return registry.get(value)
+
+    @staticmethod
+    def _search_space_hook(genes):
+        """Nest *combine members* and *prune ensemble* under the reweighting components that
+        allow them, so that a search never pairs a gradient step (always additive, never
+        pruned) with a vote or a pruning method."""
+        by_name = {g.name: g for g in genes}
+        step = by_name.get("reweighting")
+        if step is None:
+            return genes
+        nested = {}
+        for name in ("combination", "ensemble_pruning"):
+            gene = by_name.get(name)
+            if gene is None:
+                continue
+            nested[name] = list(gene.alleles)
+            for cond in gene.conditional:
+                for param, values in cond.items():
+                    nested.setdefault(param, list(values))
+        if not nested:
+            return genes
+        conditional = []
+        for allele, cond in zip(step.alleles, step.conditional):
+            gradient = allele is not None and is_gradient_step(REWEIGHTING.get(allele))
+            conditional.append(dict(cond) if gradient else {**cond, **nested})
+        step.conditional = conditional
+        return [g for g in genes if g.name not in ("combination", "ensemble_pruning")]
 
     def _combination_spec(self, reweighting):
         if isinstance(self.combination, str) and self.combination == "auto":
@@ -294,15 +420,24 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
         self.n_classes_ = n_classes
         weights = None if sample_weight is None else _check_sample_weight(sample_weight, X)
 
-        base = self._default_base() if self.base_estimator is None else self.base_estimator
         sampling = SAMPLING.get(self.sampling)
         feature_sampling = self._optional(FEATURE_SAMPLING, self.feature_sampling)
         reweighting = self._optional(REWEIGHTING, self.reweighting, none_component=False)
         prune = self._optional(ENSEMBLE_PRUNING, self.ensemble_pruning, none_component=False)
-        combiner = resolve_combination(self._combination_spec(reweighting))
         options = dict(max_samples=self.max_samples, max_features=self.max_features,
                        rotation_group_size=self.rotation_group_size)
         rng = check_random_state(self.random_state)
+        for attr in ("oob_score_", "oob_decision_function_", "_boosting", "init_", "loss_",
+                     "n_estimators_", "n_trees_per_round_", "train_score_",
+                     "validation_score_", "combiner_", "pruned_members_",
+                     "estimator_weights_", "estimator_accuracies_"):
+            if hasattr(self, attr):
+                delattr(self, attr)
+        if is_gradient_step(reweighting):
+            return self._fit_gradient(X, y_enc, weights, sample_weight is not None, rng,
+                                      reweighting, prune, sampling, feature_sampling, options)
+        base = self._default_base() if self.base_estimator is None else self.base_estimator
+        combiner = resolve_combination(self._combination_spec(reweighting))
 
         if reweighting is None:
             seeds = rng.randint(_MAX_SEED, size=self.n_estimators)
@@ -359,6 +494,49 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
                 float(np.mean(decision[covered].argmax(axis=1) == y_enc[covered]))
                 if covered.any() else np.nan
             )
+        return self
+
+    def _fit_gradient(self, X, y, weights, weighted, rng, step, prune, sampling,
+                      feature_sampling, options):
+        """Gradient boosting: regression trees on the loss derivatives, added up."""
+        if prune is not None:
+            raise ValueError("Gradient boosting members correct each other and cannot be "
+                             "pruned; set ensemble_pruning=None.")
+        if not (isinstance(self.combination, str)
+                and self.combination.strip().lower() in ("auto", "additive")):
+            raise ValueError(f"combination={self.combination!r} cannot combine gradient "
+                             "boosting members, whose scores are added; use 'auto' or "
+                             "'additive'.")
+        base = self._default_base(step) if self.base_estimator is None else self.base_estimator
+        if is_classifier(base):
+            raise ValueError("Gradient boosting fits regression trees to the loss derivatives; "
+                             f"base_estimator must be a regressor, not {type(base).__name__} "
+                             "(None gives WhiBoTreeRegressor(max_depth=3)).")
+        if step.newton and not has_fit_parameter(base, "sample_weight"):
+            raise ValueError("reweighting='newton' fits the members with sample weights; "
+                             f"{type(base).__name__}.fit does not accept sample_weight.")
+        if step.leaf_search and not hasattr(base, "apply"):
+            raise ValueError("reweighting='treeboost' sets the leaf values of the members and "
+                             f"needs a tree with an apply method, not {type(base).__name__}.")
+        loss = LOSS.get(self.loss)(self.n_classes_)
+        w = np.ones(len(y)) if weights is None else weights.astype(float)
+        fitted = fit_boosting(
+            base, X, y, w, weighted, rng, step, loss,
+            n_estimators=self.n_estimators, learning_rate=self.learning_rate, init=self.init,
+            sampling=sampling, feature_sampling=feature_sampling, options=options,
+            n_iter_no_change=self.n_iter_no_change,
+            validation_fraction=self.validation_fraction, tol=self.tol, stratify=True)
+        self._boosting = fitted
+        self.loss_ = loss
+        self.init_ = fitted.init
+        self.n_trees_per_round_ = loss.n_outputs
+        self.n_estimators_ = len(fitted.rounds)
+        self.estimators_ = [m.estimator for members in fitted.rounds for m in members]
+        self.estimators_features_ = [m.feature_map for members in fitted.rounds
+                                     for m in members]
+        self.train_score_ = fitted.train_score
+        if fitted.validation_score is not None:
+            self.validation_score_ = fitted.validation_score
         return self
 
     def _boost(self, base, X, y, weights, rng, sampling, feature_sampling, reweighting, options):
@@ -420,6 +598,8 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
         """Combined class probabilities."""
         check_is_fitted(self)
         X = validate_data(self, X, dtype=np.float64, reset=False)
+        if _gradient_fitted(self):
+            return self.loss_.proba(self._boosting.raw(X))
         proba = self.combiner_.combine(self._member_probas(X), self.estimator_weights_)
         return np.nan_to_num(proba, nan=1.0 / self.n_classes_)
 
@@ -427,6 +607,37 @@ class WhiBoEnsembleClassifier(MetaEstimatorMixin, ClassifierMixin, BaseEstimator
         """Most probable class of each sample."""
         proba = self.predict_proba(X)
         return self.classes_[np.argmax(proba, axis=1)]
+
+    @staticmethod
+    def _decision(raw):
+        return raw[:, 0] if raw.shape[1] == 1 else raw
+
+    @available_if(_gradient_fitted)
+    def decision_function(self, X):
+        """Raw additive scores of gradient boosting (log-odds of the second class when
+        binary, one score per class otherwise)."""
+        X = validate_data(self, X, dtype=np.float64, reset=False)
+        return self._decision(self._boosting.raw(X))
+
+    @available_if(_gradient_fitted)
+    def staged_decision_function(self, X):
+        """Raw scores after each boosting round."""
+        X = validate_data(self, X, dtype=np.float64, reset=False)
+        for raw in self._boosting.staged_raw(X):
+            yield self._decision(raw)
+
+    @available_if(_gradient_fitted)
+    def staged_predict_proba(self, X):
+        """Class probabilities after each boosting round."""
+        X = validate_data(self, X, dtype=np.float64, reset=False)
+        for raw in self._boosting.staged_raw(X):
+            yield self.loss_.proba(raw)
+
+    @available_if(_gradient_fitted)
+    def staged_predict(self, X):
+        """Predicted classes after each boosting round."""
+        for proba in self.staged_predict_proba(X):
+            yield self.classes_[np.argmax(proba, axis=1)]
 
     def __sklearn_tags__(self):
         tags = super().__sklearn_tags__()

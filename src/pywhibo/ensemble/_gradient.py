@@ -259,9 +259,9 @@ LOSS_REG.add(
 class GradientStep:
     """How a round's tree is fitted to the loss derivatives.
 
-    ``tree_problem(loss, y, raw, w)`` returns the tree's targets and sample
-    weights; ``leaf_search`` tells whether the leaf values are then replaced by
-    the loss's line search.
+    ``tree_problem(g, h, w)`` returns the tree's targets and sample weights from
+    the first and second derivatives of the loss; ``leaf_search`` tells whether
+    the leaf values are then replaced by the loss's line search.
     """
 
     gradient_step = True
@@ -276,11 +276,9 @@ class GradientStep:
             raise ValueError(f"reweighting='{self.name}' needs a loss with a second derivative; "
                              f"the {loss.name} loss has none. Use 'gradient' or 'treeboost'.")
 
-    def tree_problem(self, loss, y, raw, w):
-        g = loss.gradient(y, raw)
+    def tree_problem(self, g, h, w):
         if not self.newton:
             return -g, w
-        h = loss.hessian(y, raw)
         positive = h > 0
         target = np.zeros_like(g)
         target[positive] = -g[positive] / h[positive]

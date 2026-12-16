@@ -14,7 +14,6 @@ from sklearn.base import (
     is_classifier,
 )
 from sklearn.metrics import r2_score
-from sklearn.model_selection import train_test_split
 from sklearn.utils import check_random_state
 from sklearn.utils.validation import (
     _check_sample_weight,
@@ -23,7 +22,7 @@ from sklearn.utils.validation import (
     validate_data,
 )
 
-from ._ensemble import _MAX_SEED, _with_seed
+from ._boosting import _MAX_SEED, ScalarLoss, _with_seed, fit_boosting
 from ._gradient import (
     COMBINATION_REG,
     FEATURE_SAMPLING_REG,
@@ -63,31 +62,6 @@ REGRESSION_PRESET_BASE_PARAMS = {
 
 #: Depth of the default base tree of gradient boosting (Friedman's and scikit-learn's default).
 GRADIENT_DEFAULT_DEPTH = 3
-
-
-class _BoostedTree:
-    """One gradient boosting member: a fitted regressor on a feature view, with optional
-    leaf values set by TreeBoost's line search, scaled by the learning rate."""
-
-    def __init__(self, estimator, feature_map, scale, leaf_values=None):
-        self.estimator = estimator
-        self.feature_map = feature_map
-        self.scale = scale
-        self.leaf_values = leaf_values
-
-    def predict(self, X):
-        Z = self.feature_map.transform(X)
-        if self.leaf_values is None:
-            return self.scale * self.estimator.predict(Z)
-        values = self.leaf_values
-        leaves = self.estimator.apply(Z)
-        out = np.empty(len(leaves))
-        known = leaves < len(values)
-        known[known] = ~np.isnan(values[leaves[known]])
-        out[known] = values[leaves[known]]
-        if not known.all():  # leaves without in-bag cases keep the tree's own value
-            out[~known] = self.estimator.predict(Z[~known])
-        return self.scale * out
 
 
 def _fit_independent(base, X, y, weights, seed, sampling, feature_sampling, options):
@@ -388,86 +362,29 @@ default="squared_error"
                       options):
         loss = LOSS_REG.get(self.loss)(alpha=self.alpha)
         loss.check_target(y)
-        step.check(loss)
         self.loss_ = loss
-        if self.n_iter_no_change is not None:
-            train, val = train_test_split(np.arange(len(y)), test_size=self.validation_fraction,
-                                          random_state=rng.randint(_MAX_SEED))
-            X_val, y_val, w_val = X[val], y[val], w[val]
-            X, y, w = X[train], y[train], w[train]
-        # Without sample weights the initial constant is an unweighted median / percentile
-        # (np.percentile), as in scikit-learn; everything else uses unit weights.
-        lw = w if weighted else None
-        if self.init == "auto":
-            self.init_ = float(loss.init_raw(y, lw))
-        elif self.init == "zero":
-            self.init_ = 0.0
-        else:
-            self.init_ = float(self.init)
-        raw = np.full(len(y), self.init_)
-        members, train_scores, val_scores = [], [], []
-        if self.n_iter_no_change is not None:
-            raw_val = np.full(len(y_val), self.init_)
-            history = np.full(self.n_iter_no_change, np.inf)
-        for m in range(self.n_estimators):
-            idx = sampling(y, rng, options["max_samples"])
-            fmap = feature_sampling(X[idx], rng, max_features=options["max_features"],
-                                    rotation_group_size=options["rotation_group_size"])
-            loss.prepare(y, raw, w)
-            target, weights = step.tree_problem(loss, y, raw, w)
-            if not (weights[idx] > 0).any():
-                break  # nothing left to fit (e.g. every Hessian is zero)
-            est = _with_seed(clone(base), rng.randint(_MAX_SEED))
-            Z = fmap.transform(X)
-            if has_fit_parameter(est, "sample_weight"):
-                est.fit(Z[idx], target[idx], sample_weight=weights[idx])
-            else:
-                est.fit(Z[idx], target[idx])
-            leaf_values = None
-            if step.leaf_search:
-                leaf_values = self._line_search(est, Z, idx, y, raw, w, loss)
-            member = _BoostedTree(est, fmap, self.learning_rate, leaf_values)
-            raw = raw + member.predict(X)
-            members.append(member)
-            train_scores.append(loss.loss(y, raw, w))
-            if self.n_iter_no_change is not None:
-                raw_val = raw_val + member.predict(X_val)
-                score = loss.loss(y_val, raw_val, w_val)
-                val_scores.append(score)
-                if np.any(score + self.tol < history):
-                    history[m % self.n_iter_no_change] = score
-                else:
-                    break
-        self._members = members
+        fitted = fit_boosting(
+            base, X, y, w, weighted, rng, step, ScalarLoss(loss),
+            n_estimators=self.n_estimators, learning_rate=self.learning_rate, init=self.init,
+            sampling=sampling, feature_sampling=feature_sampling, options=options,
+            n_iter_no_change=self.n_iter_no_change,
+            validation_fraction=self.validation_fraction, tol=self.tol)
+        self._boosting = fitted
+        self.init_ = float(fitted.init[0])
+        members = [r[0] for r in fitted.rounds]
         self.estimators_ = [mb.estimator for mb in members]
         self.estimators_features_ = [mb.feature_map for mb in members]
         self.n_estimators_ = len(members)
-        self.train_score_ = np.asarray(train_scores)
-        if self.n_iter_no_change is not None:
-            self.validation_score_ = np.asarray(val_scores)
-
-    @staticmethod
-    def _line_search(est, Z, idx, y, raw, w, loss):
-        """TreeBoost: each leaf's value minimizes the loss on its in-bag cases."""
-        leaves = est.apply(Z[idx])
-        values = np.full(int(leaves.max()) + 1, np.nan)
-        order = np.argsort(leaves, kind="mergesort")
-        bounds = np.flatnonzero(np.diff(leaves[order])) + 1
-        for group in np.split(order, bounds):
-            rows = idx[group]
-            if w[rows].sum() > 0:
-                values[leaves[group[0]]] = loss.leaf_value(y[rows], raw[rows], w[rows])
-        return values
+        self.train_score_ = fitted.train_score
+        if fitted.validation_score is not None:
+            self.validation_score_ = fitted.validation_score
 
     # ------------------------------------------------------------------
     # Prediction
     # ------------------------------------------------------------------
 
     def _raw_predict(self, X):
-        raw = np.full(X.shape[0], self.init_)
-        for member in self._members:
-            raw += member.predict(X)
-        return raw
+        return self._boosting.raw(X)[:, 0]
 
     def predict(self, X):
         """Predicted target of each sample."""
@@ -485,10 +402,8 @@ default="squared_error"
         if not hasattr(self, "init_"):
             raise AttributeError("staged_predict is available with gradient boosting only.")
         X = validate_data(self, X, dtype=np.float64, reset=False)
-        raw = np.full(X.shape[0], self.init_)
-        for member in self._members:
-            raw = raw + member.predict(X)
-            yield self.loss_.inverse_link(raw)
+        for raw in self._boosting.staged_raw(X):
+            yield self.loss_.inverse_link(raw[:, 0])
 
     def __sklearn_tags__(self):
         tags = super().__sklearn_tags__()

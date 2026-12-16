@@ -167,14 +167,19 @@ optimization phase are simplified; FOIL is propositional.
 |---|---|---|
 | Sample instances | `sampling` | `"none"`, `"bootstrap"`, `"subsample"`, `"balanced_bootstrap"` |
 | Sample features | `feature_sampling` | `None`, `"random_subspace"`, `"rotation"` (Rotation Forest) |
-| Reweight instances | `reweighting` | `None`, `"adaboost"` (SAMME), `"samme_r"` |
-| Combine members | `combination` | `"majority_vote"`, `"weighted_vote"`, `"average_proba"`, `"log_proba_sum"`, `"stacking"` |
+| Reweight instances | `reweighting` | `None`, `"adaboost"` (SAMME), `"samme_r"`, gradient steps `"gradient"`, `"treeboost"`, `"newton"` |
+| Combine members | `combination` | `"majority_vote"`, `"weighted_vote"`, `"average_proba"`, `"log_proba_sum"`, `"stacking"`, `"additive"` (gradient steps) |
 | Prune ensemble | `ensemble_pruning` | `None`, `"accuracy_ordering"`, `"kappa"`, `"reduce_error"` |
 
 Members default to `WhiBoTreeClassifier`; any scikit-learn classifier works. Presets:
 `bagging`, `random_forest`, `adaboost`, `random_subspace`, `rotation_forest`,
-`balanced_bagging`. A true per-node Random Forest is
+`balanced_bagging`, `gbm`, `stochastic_gbm`, `xgboost`. A true per-node Random Forest is
 `WhiBoEnsembleClassifier.from_preset("bagging", base_params={"attribute_selection": "random"})`.
+
+With a gradient step the classifier is a gradient boosting classifier of regression trees
+(`loss` `"log_loss"`, `"softprob"` or `"exponential"`); its `gbm` and `xgboost` presets
+reproduce scikit-learn's `GradientBoostingClassifier` and `XGBClassifier(tree_method="exact")`
+on continuous data.
 
 `WhiBoEnsembleRegressor` shares the sampling components and adds **gradient boosting**:
 `reweighting="gradient"` (Friedman's gradient boosting), `"treeboost"` (with leaf line

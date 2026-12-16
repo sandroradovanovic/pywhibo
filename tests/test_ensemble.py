@@ -48,7 +48,9 @@ def test_feature_sampling_components(iris, feature_sampling):
     assert clf.fit(X, y).score(X, y) > 0.85
 
 
-@pytest.mark.parametrize("reweighting", REWEIGHTING.names())
+# The gradient steps fit regression trees; they have tests of their own
+# (test_ensemble_gradient_classifier.py).
+@pytest.mark.parametrize("reweighting", ["adaboost", "samme_r"])
 @pytest.mark.parametrize("base", [DecisionTreeClassifier(max_depth=1),
                                   "no_sample_weight"])
 def test_reweighting_components(reweighting, base):
@@ -124,7 +126,9 @@ def test_rotation_is_orthogonal():
 @pytest.mark.parametrize("loader", [load_iris, load_wine, load_breast_cancer])
 def test_presets_with_whibo_trees(preset, loader):
     X, y = loader(return_X_y=True)
-    clf = WhiBoEnsembleClassifier.from_preset(preset, n_estimators=10, random_state=0)
+    # gradient boosting presets keep their 100 rounds (their learning rate is 0.1-0.3)
+    size = {} if preset in ("gbm", "stochastic_gbm", "xgboost") else {"n_estimators": 10}
+    clf = WhiBoEnsembleClassifier.from_preset(preset, random_state=0, **size)
     assert cross_val_score(clf, X, y, cv=3).mean() > 0.85
 
 
@@ -211,7 +215,7 @@ def test_grid_and_catalogue():
 
     names = {r.parameter for r in registries("ensemble")}
     assert names == {"sampling", "feature_sampling", "reweighting", "combination",
-                     "ensemble_pruning"}
+                     "ensemble_pruning", "loss"}
     for registry in registries("ensemble"):
         for info in registry:
             assert info.description and info.source and info.reference

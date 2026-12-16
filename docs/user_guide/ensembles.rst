@@ -7,9 +7,9 @@ which training cases each member sees (**instance sampling**), which features it
 sees (**feature sampling**), how case weights change between members
 (**instance reweighting**, i.e. boosting), how member outputs become one
 prediction (**combination**) and which members are kept (**ensemble pruning**).
-Bagging, Random Forest, AdaBoost, the Random Subspace Method, Rotation Forest
-and balanced bagging are particular choices, and every other combination is a
-valid ensemble too.
+Bagging, Random Forest, AdaBoost, the Random Subspace Method, Rotation Forest,
+balanced bagging and gradient boosting (scikit-learn's and XGBoost's) are
+particular choices, and every other combination is a valid ensemble too.
 
 Members default to :class:`~pywhibo.WhiBoTreeClassifier`, so the ensemble and
 its base algorithm can be designed together from components. Any scikit-learn
@@ -300,10 +300,15 @@ classic AdaBoost.
    concentrates the weight on the cases near the class boundary and on
    mislabelled cases.
 
+The gradient steps ``gradient``, ``treeboost`` and ``newton`` are reweighting
+components too: they turn the ensemble into gradient boosting of regression
+trees and are described in :ref:`ensemble-gradient-classification`.
+
 **How to choose**: ``None`` with bagging/feature sampling for robust,
 parallel ensembles; ``adaboost`` with stumps or shallow trees (``max_depth`` 1-3)
-on clean data; ``samme_r`` with a probabilistic base learner. Lower the
-``learning_rate`` and raise ``n_estimators`` together.
+on clean data; ``samme_r`` with a probabilistic base learner; a gradient step
+(``treeboost``, ``newton``) for the most accurate model on tabular data. Lower
+the ``learning_rate`` and raise ``n_estimators`` together.
 
 
 Combination (``combination``)
@@ -314,8 +319,8 @@ Each member's output is a vector of class probabilities (one-hot for members
 without ``predict_proba``).
 
 ``"auto"`` (default)
-   ``average_proba`` without boosting, ``weighted_vote`` with ``adaboost`` and
-   ``log_proba_sum`` with ``samme_r``.
+   ``average_proba`` without boosting, ``weighted_vote`` with ``adaboost``,
+   ``log_proba_sum`` with ``samme_r`` and ``additive`` with a gradient step.
 
 ``majority_vote`` (Breiman, 1996)
    Each member votes for its most probable class; the ensemble probability is
@@ -653,8 +658,9 @@ Searching the component space
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 :func:`~pywhibo.ensemble_component_grid` returns 4 instance sampling x 3 feature
-sampling x 3 reweighting x 5 combination x 4 pruning = 720 algorithms. Narrow it
-before a grid search:
+sampling x 3 reweighting x 5 combination x 4 pruning = 720 algorithms (the
+gradient steps are left out: they fix the combination and allow no pruning).
+Narrow it before a grid search:
 
 .. code-block:: python
 
@@ -831,6 +837,94 @@ The gradient steps, with the losses and learning rates they search, are part
 of :func:`~pywhibo.search_space_from_catalogue`, so
 :class:`~pywhibo.ComponentSearchCV` can choose between independent members and
 gradient boosting.
+
+
+.. _ensemble-gradient-classification:
+
+Gradient boosting classification
+--------------------------------
+
+With a gradient step as ``reweighting``, :class:`~pywhibo.WhiBoEnsembleClassifier`
+is a gradient boosting classifier. The model is a raw score per class,
+
+.. math::
+
+   F_k(x) = F_{0,k} + \eta \sum_{m=1}^{M} f_{m,k}(x), \qquad
+   p(x) = \mathrm{softmax}(F(x)) \quad (\text{binary: } p = \sigma(F)),
+
+and every round fits one **regression** tree per class (one tree in total for
+binary problems) to the derivatives of the ``loss``, exactly as in
+:ref:`ensemble-regression`. The members are therefore regressors: the default
+base estimator becomes :class:`~pywhibo.WhiBoTreeRegressor` with
+``max_depth=3``, and any scikit-learn regressor can be passed instead
+(``newton`` needs one that accepts ``sample_weight``, ``treeboost`` one with an
+``apply`` method).
+
+.. list-table:: Classification losses
+   :header-rows: 1
+   :widths: 18 40 42
+
+   * - ``loss``
+     - Hessian
+     - Notes
+   * - ``log_loss`` (default)
+     - :math:`p_k (1 - p_k)`
+     - binomial / multinomial deviance; scikit-learn's leaf values, with the
+       :math:`(K-1)/K` factor for :math:`K > 2` classes
+   * - ``softprob``
+     - :math:`2 p_k (1 - p_k)` for :math:`K > 2`
+     - the same deviance with XGBoost's ``multi:softprob`` Hessian; equals
+       ``log_loss`` for binary problems
+   * - ``exponential``
+     - :math:`e^{-y' F}`
+     - AdaBoost's loss (binary only), :math:`p = \sigma(2F)`
+
+``init="auto"`` starts from the (weighted) class prior: its logit for binary
+problems, the centred log prior :math:`\log p_k - \frac{1}{K}\sum_j \log p_j`
+for more classes, half the logit for ``exponential``. The combination is always
+``additive`` (``combination`` must be ``"auto"`` or ``"additive"``), and
+ensemble pruning is not allowed: members of a boosted sum cannot be dropped.
+
+Presets: ``gbm`` (``treeboost``, ``log_loss``, learning rate 0.1, 100 rounds of
+depth-3 trees), ``stochastic_gbm`` (the same with half-samples) and ``xgboost``
+(``newton``, ``softprob``, learning rate 0.3, 100 rounds of depth-6 Newton
+trees with ``reg_lambda=1`` and ``min_weight_leaf=1``). Everything else
+combines freely, for example Newton boosting with rotations or random
+subspaces.
+
+.. code-block:: python
+
+   from pywhibo import WhiBoEnsembleClassifier
+
+   gbc = WhiBoEnsembleClassifier.from_preset("gbm").fit(X, y)
+   gbc.decision_function(X[:3])          # raw scores (1-D for binary problems)
+   for proba in gbc.staged_predict_proba(X_test):
+       ...                                # after 1, 2, ... rounds
+
+   # early stopping on a stratified 10% validation split
+   WhiBoEnsembleClassifier.from_preset("xgboost", n_estimators=1000,
+                                       n_iter_no_change=10).fit(X, y).n_estimators_
+
+Fitted attributes: ``estimators_`` holds the trees round by round
+(``n_trees_per_round_`` per round), ``init_`` the initial raw scores, ``loss_``
+the loss, ``n_estimators_`` the rounds kept and ``train_score_``
+(``validation_score_``) the loss per round. ``decision_function``,
+``staged_decision_function``, ``staged_predict`` and ``staged_predict_proba``
+are available only after gradient boosting.
+
+Parity (the tests of the package, on continuous data):
+
+* ``gbm`` equals scikit-learn's ``GradientBoostingClassifier`` with the same
+  settings to rounding error, on every round, for binary and multiclass
+  ``log_loss`` and for ``exponential``, with and without sample weights.
+* ``xgboost`` equals ``XGBClassifier(tree_method="exact")`` (``binary:logistic``
+  and ``multi:softprob``) to XGBoost's float32 precision on every round tested,
+  with and without sample weights.
+
+In :func:`~pywhibo.search_space_from_catalogue` the gradient steps are alleles
+of ``reweighting`` that search ``learning_rate`` and ``loss``; the combination
+and ensemble pruning are nested under the other reweighting alleles, so
+:class:`~pywhibo.ComponentSearchCV` only generates valid ensembles.
 
 
 References

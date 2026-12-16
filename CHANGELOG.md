@@ -27,6 +27,15 @@ listed under **Changed**.
   `poisson`, `init`, early stopping (`n_iter_no_change`) and `staged_predict`. The presets
   `gbm`, `stochastic_gbm` and `xgboost` reproduce scikit-learn's `GradientBoostingRegressor`
   and `XGBRegressor(tree_method="exact")` on continuous data.
+- Gradient boosting in `WhiBoEnsembleClassifier`: the gradient steps as `reweighting`, the
+  losses `log_loss`, `softprob` (XGBoost's multiclass Hessian) and `exponential`, `init`,
+  early stopping, `decision_function`, `staged_predict`, `staged_predict_proba` and
+  `staged_decision_function`. Members are regression trees, one per class and round. The
+  presets `gbm`, `stochastic_gbm` and `xgboost` reproduce scikit-learn's
+  `GradientBoostingClassifier` and `XGBClassifier(tree_method="exact")` on continuous data.
+- `search_space_from_catalogue` lets an estimator restructure its genes; the ensemble
+  classifier nests the combination and ensemble pruning under the non-gradient
+  reweighting components, so searches only build valid ensembles.
 
 ### Changed
 

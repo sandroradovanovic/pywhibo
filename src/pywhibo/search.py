@@ -227,6 +227,11 @@ def search_space_from_catalogue(estimator, include=None, exclude=None, with_para
                 if name in exclude:
                     continue
                 genes.append(Gene(name, list(values), kind="parameter", sub_problem=name))
+    hook = getattr(type(estimator), "_search_space_hook", None)
+    if hook is not None:
+        # Lets an estimator tie sub-problems together, e.g. nest the combination of the
+        # ensemble classifier under the reweighting components that allow it.
+        genes = hook(genes)
     if not genes:
         raise ValueError("The search space is empty.")
     return genes
