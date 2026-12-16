@@ -1,5 +1,5 @@
-"""Automatic design of component-based algorithms by evolutionary search
-or Bayesian optimization.
+"""Automatic design of component-based algorithms: evolutionary search,
+Bayesian optimization and multi-fidelity search.
 
 :class:`ComponentSearchCV` searches the space of algorithms that can be
 assembled from the WhiBo reusable components with the evolutionary algorithm
@@ -26,8 +26,17 @@ of Jovanović et al. (2014) and Jovanović (2016):
 optimization (sequential model-based optimization as in SMAC, Hutter et al.
 2011): a random-forest model of the fitness over encoded chromosomes and an
 acquisition function (expected improvement) choose which algorithm to
-evaluate next. Both searches share the fitness evaluator, its surrogates and
-the final re-check on the full fitness.
+evaluate next.
+
+:class:`MultiFidelityComponentSearchCV` scores many algorithms on small
+samples of the data and only the best on the full data: successive halving,
+Hyperband, and BOHB (Bayesian optimization *with* Hyperband: the model of
+:class:`BayesianComponentSearchCV` proposes the algorithms of the Hyperband
+brackets).
+
+All searches share the fitness evaluator (with its surrogates and racing),
+the final re-check on the full fitness, ensemble selection over the best
+algorithms, a time budget and callbacks.
 
 References
 ----------
@@ -52,18 +61,31 @@ import time
 from dataclasses import dataclass, field
 
 import numpy as np
-from sklearn.base import BaseEstimator, MetaEstimatorMixin, clone
+from joblib import Parallel, delayed
+from sklearn.base import (
+    BaseEstimator,
+    ClassifierMixin,
+    MetaEstimatorMixin,
+    RegressorMixin,
+    clone,
+)
 from sklearn.metrics import check_scoring
 from sklearn.utils import check_random_state, get_tags
+from sklearn.utils._indexing import _safe_indexing
 from sklearn.utils.metaestimators import available_if
-from sklearn.utils.validation import check_is_fitted
+from sklearn.utils.validation import _num_samples, check_is_fitted
 
 from ._bayes_opt import ChromosomeEncoder, FitnessModel, acquisition, neighbours
-from ._fitness import FULL, FitnessEvaluator, FitnessSurrogate
-from ._fitness import _default_cluster_score, _evaluate  # noqa: F401  (backward compatibility)
+from ._fitness import (  # noqa: F401  (backward compatibility)
+    FULL,
+    FitnessEvaluator,
+    FitnessSurrogate,
+    _default_cluster_score,
+    _evaluate,
+)
 
-__all__ = ["BayesianComponentSearchCV", "ComponentSearchCV", "FitnessEvaluator",
-           "FitnessSurrogate", "Gene",
+__all__ = ["BayesianComponentSearchCV", "ComponentSearchCV", "EarlyStopping",
+           "FitnessEvaluator", "FitnessSurrogate", "Gene", "MultiFidelityComponentSearchCV",
            "search_space_from_catalogue"]
 
 
@@ -245,6 +267,122 @@ def _is_clusterer(estimator):
     return get_tags(estimator).estimator_type == "clusterer"
 
 
+# ---------------------------------------------------------------------------
+# Ensemble selection
+# ---------------------------------------------------------------------------
+
+
+class _FixedClassifier(ClassifierMixin, BaseEstimator):
+    """Stored class probabilities presented as a fitted classifier (for scorers)."""
+
+    def __init__(self, proba=None, classes=None):
+        self.proba = proba
+        self.classes = classes
+
+    @property
+    def classes_(self):
+        return self.classes
+
+    def predict_proba(self, X):
+        return self.proba
+
+    def predict(self, X):
+        return self.classes[np.argmax(self.proba, axis=1)]
+
+
+class _FixedRegressor(RegressorMixin, BaseEstimator):
+    """Stored predictions presented as a fitted regressor (for scorers)."""
+
+    def __init__(self, prediction=None):
+        self.prediction = prediction
+
+    def predict(self, X):
+        return self.prediction
+
+
+def _aligned_proba(est, X, classes):
+    """Class probabilities of ``est`` with one column per class of ``classes``."""
+    out = np.zeros((_num_samples(X), len(classes)))
+    columns = np.searchsorted(classes, est.classes_)
+    if hasattr(est, "predict_proba"):
+        out[:, columns] = est.predict_proba(X)
+    else:
+        out[np.arange(len(out)), np.searchsorted(classes, est.predict(X))] = 1.0
+    return out
+
+
+def _oof_predictions(estimator, params, X, y, splits, classes):
+    """Out-of-fold predictions (probabilities for classifiers); NaN rows never tested."""
+    n = _num_samples(X)
+    pred = np.full((n, len(classes)) if classes is not None else n, np.nan)
+    try:
+        for train, test in splits:
+            est = clone(estimator).set_params(**params)
+            est.fit(_safe_indexing(X, train), _safe_indexing(y, train))
+            Xt = _safe_indexing(X, test)
+            pred[test] = _aligned_proba(est, Xt, classes) if classes is not None else est.predict(Xt)
+    except Exception:  # noqa: BLE001 - an algorithm that fails is left out of the ensemble
+        return None
+    return pred
+
+
+class _ComponentEnsemble(BaseEstimator):
+    """Weighted average of fitted component-based algorithms."""
+
+    def __init__(self, estimators=None, weights=None):
+        self.estimators = estimators
+        self.weights = weights
+
+
+class _EnsembleClassifier(ClassifierMixin, _ComponentEnsemble):
+    def predict_proba(self, X):
+        return sum(w * _aligned_proba(e, X, self.classes_)
+                   for e, w in zip(self.estimators, self.weights))
+
+    def predict(self, X):
+        return self.classes_[np.argmax(self.predict_proba(X), axis=1)]
+
+
+class _EnsembleRegressor(RegressorMixin, _ComponentEnsemble):
+    def predict(self, X):
+        return sum(w * e.predict(X) for e, w in zip(self.estimators, self.weights))
+
+
+# ---------------------------------------------------------------------------
+# Callbacks
+# ---------------------------------------------------------------------------
+
+
+class EarlyStopping:
+    """Callback that stops a search when the best score stops improving.
+
+    Pass it in ``ComponentSearchCV(callbacks=[...])``. The search stops after
+    ``patience`` fitness evaluations without an improvement of more than
+    ``min_delta`` in the best mean score on the full data.
+
+    Parameters
+    ----------
+    patience : int, default=50
+    min_delta : float, default=0.0
+    """
+
+    def __init__(self, patience=50, min_delta=0.0):
+        self.patience = patience
+        self.min_delta = min_delta
+
+    def __call__(self, search, entry):
+        history = search.history_
+        best, since = -np.inf, 0
+        for h in history:
+            score = h["best_so_far"]
+            if np.isfinite(score) and score > best + self.min_delta:
+                best, since = score, h["n_evaluations"]
+        return np.isfinite(best) and history[-1]["n_evaluations"] - since >= self.patience
+
+    def __repr__(self):
+        return f"EarlyStopping(patience={self.patience}, min_delta={self.min_delta})"
+
+
 def _estimator_has(attr):
     def check(self):
         if hasattr(self, "best_estimator_"):
@@ -313,14 +451,54 @@ class _BaseComponentSearch(MetaEstimatorMixin, BaseEstimator):
     #: Name of a search step in ``history_`` / ``evaluations_``.
     _step_name = "step"
 
+    #: Algorithms considered by ensemble selection.
+    _N_ENSEMBLE_CANDIDATES = 20
+
     def _check_common_params(self):
-        if not 0.0 < self.surrogate_size <= 1.0:
+        size = getattr(self, "surrogate_size", None)
+        if size is not None and not 0.0 < size <= 1.0:
             raise ValueError("surrogate_size must be in (0, 1].")
         fe = self.final_evaluation
         if not (isinstance(fe, str) and fe == "auto") and (
             not isinstance(fe, numbers.Integral) or isinstance(fe, bool) or fe < 0
         ):
             raise ValueError("final_evaluation must be 'auto' or an integer >= 0.")
+        if self.racing not in (None, "friedman", "t-test"):
+            raise ValueError("racing must be None, 'friedman' or 't-test'.")
+        alpha = self.racing_alpha
+        if isinstance(alpha, bool) or not isinstance(alpha, numbers.Real) or not 0 < alpha < 1:
+            raise ValueError("racing_alpha must be in (0, 1).")
+        for name, low in (("racing_min_folds", 2), ("ensemble_size", 0)):
+            value = getattr(self, name)
+            if not isinstance(value, numbers.Integral) or isinstance(value, bool) or value < low:
+                raise ValueError(f"{name} must be an integer >= {low}, got {value!r}.")
+        mt = self.max_time
+        if mt is not None and (isinstance(mt, bool) or not isinstance(mt, numbers.Real)
+                               or mt <= 0):
+            raise ValueError("max_time must be None or a positive number of seconds.")
+        if any(not callable(c) for c in self._callbacks()):
+            raise TypeError("callbacks must be a callable or a list of callables.")
+
+    def _callbacks(self):
+        if self.callbacks is None:
+            return []
+        if callable(self.callbacks):
+            return [self.callbacks]
+        return list(self.callbacks)
+
+    def _progress(self):
+        """Running totals for ``history_``: best full fitness so far, evaluations so far."""
+        evaluator = self._evaluator
+        best = evaluator.best(FULL)[1] if evaluator.candidates(FULL) else float("nan")
+        return {"best_so_far": best, "n_evaluations": evaluator.n_evaluations}
+
+    def _notify(self, entry):
+        """Check the time budget and run the callbacks after a step."""
+        if self.max_time is not None and time.time() - self._start >= self.max_time:
+            self._stop_reason = "max_time"
+        for callback in self._callbacks():
+            if callback(self, entry):
+                self._stop_reason = self._stop_reason or "callback"
 
     def _surrogate_stages(self, fractions_value, name, require_fraction):
         """Surrogate stages as a list of (label, surrogate, fraction of the search).
@@ -374,8 +552,10 @@ class _BaseComponentSearch(MetaEstimatorMixin, BaseEstimator):
             start = max(start, stop)
         return levels
 
-    def _fitness(self, population, X, y, step, level, **info):
-        return self._evaluator.evaluate(population, self._decode, X, y, step, level,
+    def _fitness(self, population, X, y, step, level, folds_step=None, **info):
+        """Fitness at ``level``; ``folds_step`` (default ``step``) draws the folds."""
+        return self._evaluator.evaluate(population, self._decode, X, y,
+                                        step if folds_step is None else folds_step, level,
                                         **{self._step_name: step}, final=False, **info)
 
     def _final_evaluation(self, X, y, last_level, n_steps):
@@ -410,6 +590,8 @@ class _BaseComponentSearch(MetaEstimatorMixin, BaseEstimator):
             raise ValueError("y is required for supervised estimators.")
         if not self._clusterer and self.scoring is not None:
             check_scoring(self.estimator, self.scoring)
+        if self._clusterer and self.ensemble_size > 0:
+            raise ValueError("ensemble_size > 0 needs a supervised estimator.")
         stages = self._stages()
         self.search_space_ = self._build_space()
         seed = int(check_random_state(self.random_state).randint(np.iinfo(np.int32).max))
@@ -420,11 +602,14 @@ class _BaseComponentSearch(MetaEstimatorMixin, BaseEstimator):
         self._evaluator = FitnessEvaluator(
             self.estimator, scoring=self.scoring, cv=self.cv, classifier=self._classifier,
             clusterer=self._clusterer, surrogates=self.surrogates_, resample_cv=self.resample_cv,
-            cache=self.cache, error_score=self.error_score, n_jobs=self.n_jobs, seed=seed)
+            cache=self.cache, error_score=self.error_score, n_jobs=self.n_jobs, seed=seed,
+            racing=self.racing, racing_alpha=self.racing_alpha,
+            racing_min_folds=self.racing_min_folds)
         self.evaluations_ = self._evaluator.log
         self.n_evaluations_ = self.n_cache_hits_ = 0
         self._final_top = []
-        start = time.time()
+        self._stop_reason = None
+        start = self._start = time.time()
 
         self._search(X, y, rng, stages)
 
@@ -433,11 +618,26 @@ class _BaseComponentSearch(MetaEstimatorMixin, BaseEstimator):
         self.best_params_ = self._decode(best)
         self.n_evaluations_ = evaluator.n_evaluations
         self.n_cache_hits_ = evaluator.n_cache_hits
+        self.n_fold_fits_ = evaluator.n_fold_fits
         self.n_full_evaluations_ = sum(e["level"] == FULL for e in evaluator.log)
         self.evaluation_time_ = evaluator.time_by_level()
         self.search_time_ = time.time() - start
-        del self._evaluator, self._final_top
+        self.stop_reason_ = self._stop_reason
+        if self.ensemble_size > 0:
+            level = FULL if evaluator.candidates(FULL) else evaluator.levels()[-1]
+            pool = [c for c in evaluator.ranking(level)
+                    if np.isfinite(evaluator.mean_score(c, level))]
+            self._select_ensemble(pool[: self._N_ENSEMBLE_CANDIDATES], X, y)
+        del self._evaluator, self._final_top, self._stop_reason, self._start
 
+        if self.refit and self.ensemble_size > 0:
+            members = [clone(self.estimator).set_params(**p) for p in self.ensemble_members_]
+            for member in members:
+                member.fit(X, y, **fit_params)
+            ensemble_cls = _EnsembleClassifier if self._classifier else _EnsembleRegressor
+            self.ensemble_ = ensemble_cls(members, self.ensemble_weights_)
+            if self._classifier:
+                self.ensemble_.classes_ = np.unique(y)
         if self.refit:
             self.best_estimator_ = clone(self.estimator).set_params(**self.best_params_)
             if self._clusterer:
@@ -450,27 +650,76 @@ class _BaseComponentSearch(MetaEstimatorMixin, BaseEstimator):
                 self.classes_ = self.best_estimator_.classes_
         return self
 
+    def _select_ensemble(self, pool, X, y):
+        """Greedy forward ensemble selection with replacement (Caruana et al. 2004)."""
+        splits = self._evaluator.data(X, y, 0, FULL)[2]
+        classes = np.unique(y) if self._classifier else None
+        params = [self._decode(c) for c in pool]
+        preds = Parallel(n_jobs=self.n_jobs)(
+            delayed(_oof_predictions)(self.estimator, p, X, y, splits, classes) for p in params
+        )
+        usable = [i for i, p in enumerate(preds) if p is not None]
+        if not usable:
+            raise ValueError("No algorithm of the search could be cross-validated for the "
+                             "ensemble.")
+        tested = np.ones(_num_samples(X), dtype=bool)
+        for i in usable:
+            missing = np.isnan(preds[i])
+            tested &= ~(missing.any(axis=1) if missing.ndim == 2 else missing)
+        y_eval = _safe_indexing(y, np.flatnonzero(tested))
+        X_dummy = np.zeros((int(tested.sum()), 1))
+        P = [preds[i][tested] for i in usable]
+
+        def score(prediction):
+            fixed = (_FixedClassifier(prediction, classes) if self._classifier
+                     else _FixedRegressor(prediction))
+            try:
+                return float(self._evaluator._scorer(fixed, X_dummy, y_eval))
+            except ValueError:
+                return -np.inf
+
+        counts = np.zeros(len(usable), dtype=int)
+        total = np.zeros_like(P[0])
+        best_score = -np.inf
+        for step in range(self.ensemble_size):
+            trials = [score((total + P[j]) / (step + 1)) for j in range(len(P))]
+            j = int(np.argmax(trials))
+            counts[j] += 1
+            total = total + P[j]
+            best_score = trials[j]
+        chosen = np.flatnonzero(counts)
+        self.ensemble_members_ = [params[usable[j]] for j in chosen]
+        self.ensemble_weights_ = counts[chosen] / counts.sum()
+        self.ensemble_score_ = best_score
+
     # ------------------------------------------------------------------
-    # Delegation to the best estimator
+    # Delegation to the best estimator (or the ensemble)
     # ------------------------------------------------------------------
+
+    def _final_estimator(self):
+        """The ensemble if one was built, else the best algorithm."""
+        check_is_fitted(self, "best_estimator_")
+        return getattr(self, "ensemble_", self.best_estimator_)
 
     @available_if(_estimator_has("predict"))
     def predict(self, X):
-        check_is_fitted(self, "best_estimator_")
-        return self.best_estimator_.predict(X)
+        return self._final_estimator().predict(X)
 
     @available_if(_estimator_has("predict_proba"))
     def predict_proba(self, X):
-        check_is_fitted(self, "best_estimator_")
-        return self.best_estimator_.predict_proba(X)
+        return self._final_estimator().predict_proba(X)
 
     @available_if(_estimator_has("predict_log_proba"))
     def predict_log_proba(self, X):
-        check_is_fitted(self, "best_estimator_")
-        return self.best_estimator_.predict_log_proba(X)
+        final = self._final_estimator()
+        if final is not self.best_estimator_:
+            with np.errstate(divide="ignore"):
+                return np.log(final.predict_proba(X))
+        return final.predict_log_proba(X)
 
     @available_if(_estimator_has("decision_function"))
     def decision_function(self, X):
+        """Decision function of the best algorithm (also when an ensemble was built)."""
         check_is_fitted(self, "best_estimator_")
         return self.best_estimator_.decision_function(X)
 
@@ -481,8 +730,7 @@ class _BaseComponentSearch(MetaEstimatorMixin, BaseEstimator):
 
     @available_if(_estimator_has("score"))
     def score(self, X, y=None):
-        check_is_fitted(self, "best_estimator_")
-        return self.best_estimator_.score(X, y)
+        return self._final_estimator().score(X, y)
 
     def describe(self, format="text"):
         """Component-by-component description of the best algorithm."""
@@ -531,13 +779,21 @@ class ComponentSearchCV(_BaseComponentSearch):
     cv : int, cross-validation generator or iterable, default=10
         Folds of the fitness function (supervised estimators only;
         clusterers are scored on the whole (sub)sample).
-    strategy : {"evolutionary", "exhaustive"}, default="evolutionary"
+    strategy : {"evolutionary", "exhaustive", "random"}, default="evolutionary"
         ``"exhaustive"`` evaluates every combination of components (with the
         component parameters at the base estimator's values), as used in the
         thesis to verify the evolutionary search on small spaces.
+        ``"random"`` evaluates ``n_iter`` distinct random algorithms (random
+        search, Bergstra & Bengio 2012). Both evaluate in batches of
+        ``population_size`` on the same folds, so they can stop between
+        batches; with a ``surrogate``, every algorithm is screened with the
+        (first) surrogate and the best are re-checked on the full fitness.
     population_size : int, default=15
     n_generations : int, default=30
         Defaults of the first experiment of Jovanović et al. (2014).
+    n_iter : int, default=None
+        Number of algorithms of ``strategy="random"``; ``None`` means
+        ``population_size * n_generations``.
     crossover_rate : float, default=0.35
         Probability that a pair of selected individuals is recombined by
         uniform crossover.
@@ -554,6 +810,19 @@ class ComponentSearchCV(_BaseComponentSearch):
         tuned parameters are not discarded by component changes.
     elitism : int, default=1
         Number of best individuals copied unchanged to the next generation.
+    selection : {"roulette", "tournament"}, default="roulette"
+        Parent selection: fitness-proportionate (the thesis) or tournament
+        selection, in which the best of ``tournament_size`` random
+        individuals wins. Tournaments depend only on the ranking, so they
+        keep the selection pressure when the fitness values are close.
+    tournament_size : int, default=3
+    offspring_factor : int, default=1
+        Model-guided evolution. With ``f > 1`` every generation creates
+        ``f`` times more children than it needs (by selection, crossover and
+        mutation) and keeps those with the highest expected improvement
+        under a random-forest model of the fitness of the algorithms
+        evaluated so far (as in :class:`BayesianComponentSearchCV`); only
+        they are evaluated. ``1`` is the plain genetic algorithm.
     surrogate_generations : float or list of float, default=0.0
         Fraction of the first generations evaluated with a surrogate (a
         cheaper approximation of the full fitness). A list gives one fraction
@@ -577,6 +846,35 @@ class ComponentSearchCV(_BaseComponentSearch):
         fitness at the end; the best algorithm is chosen among full
         evaluations. ``"auto"`` is ``max(3, population_size // 3)`` when the
         last generation was evaluated with a surrogate and 0 otherwise.
+    racing : {None, "friedman", "t-test"}, default=None
+        Racing (F-Race, Birattari et al. 2002): the algorithms of a step are
+        cross-validated fold by fold, and after ``racing_min_folds`` folds
+        those significantly worse than the best one (level
+        ``racing_alpha``) are dropped; their fitness is the mean over the
+        folds they ran. ``"friedman"``: Friedman test with Conover's pairwise
+        comparisons (Wilcoxon for two algorithms); ``"t-test"``: paired
+        t-tests against the best. Already evaluated algorithms on the same
+        folds, and the best one so far, take part without being run again.
+        Supervised estimators only.
+    racing_alpha : float in (0, 1), default=0.05
+    racing_min_folds : int, default=3
+        Folds every algorithm runs before the first test.
+    ensemble_size : int, default=0
+        With a value ``> 0``, after the search an ensemble is built by
+        greedy forward selection with replacement (Caruana et al. 2004) from
+        the 20 best algorithms: ``ensemble_size`` steps, each adding the
+        algorithm that most improves the cross-validated score of the
+        averaged predictions (class probabilities for classifiers). The
+        ensemble (``ensemble_``) is used by ``predict``, ``predict_proba``
+        and ``score``. Supervised estimators only.
+    max_time : float, default=None
+        Time budget in seconds, checked after every step; the running step
+        is completed (and the final re-check is still done).
+    callbacks : callable or list of callables, default=None
+        Called as ``callback(search, entry)`` after every step, with ``entry``
+        the new record of ``history_`` (it includes ``best_so_far``, the best
+        full fitness so far, and ``n_evaluations``). A callback that returns
+        ``True`` stops the search. See :class:`EarlyStopping`.
     resample_cv : bool, default=True
         Draw new cross-validation folds (and a new surrogate sample) in each
         generation, so an algorithm that was lucky on one split is not kept
@@ -602,9 +900,11 @@ class ComponentSearchCV(_BaseComponentSearch):
         The best algorithm refitted on all data (if ``refit``).
     search_space_ : list of Gene
     history_ : list of dict
-        Per generation: ``generation``, ``phase`` ("full" or the surrogate label),
+        Per generation (batch, for the exhaustive and random strategies):
+        ``generation``, ``phase`` ("full" or the surrogate label),
         ``parameters_only``, ``population`` (parameter dicts), ``fitness``,
-        ``best`` and ``mean``.
+        ``best`` and ``mean`` of the generation, ``best_so_far`` and
+        ``n_evaluations``.
     evaluations_ : list of dict
         Every run of the fitness function: the algorithm's parameters plus
         ``score``, ``generation``, ``level`` ("full" or the surrogate label),
@@ -624,6 +924,19 @@ class ComponentSearchCV(_BaseComponentSearch):
         Total time of fitness evaluations per level, in seconds.
     search_time_ : float
         Wall-clock time of the search, in seconds.
+    n_fold_fits_ : int
+        Number of fits of an algorithm (one per fold, one per clusterer
+        evaluation); racing lowers it.
+    stop_reason_ : str or None
+        ``"max_time"`` or ``"callback"`` if the search stopped early.
+    ensemble_ : estimator
+        The fitted ensemble (if ``ensemble_size > 0`` and ``refit``).
+    ensemble_members_ : list of dict
+        Parameters of the distinct algorithms in the ensemble.
+    ensemble_weights_ : ndarray
+        Their weights (how often each was selected, normalized).
+    ensemble_score_ : float
+        Cross-validated score of the ensemble's averaged predictions.
 
     Notes
     -----
@@ -676,6 +989,7 @@ class ComponentSearchCV(_BaseComponentSearch):
         strategy="evolutionary",
         population_size=15,
         n_generations=30,
+        n_iter=None,
         crossover_rate=0.35,
         mutation_rate=1 / 6,
         component_mutation_rate=0.5,
@@ -683,10 +997,19 @@ class ComponentSearchCV(_BaseComponentSearch):
         mutate_parameters=True,
         parameter_phase=0.0,
         elitism=1,
+        selection="roulette",
+        tournament_size=3,
+        offspring_factor=1,
         surrogate_generations=0.0,
         surrogate_size=0.3,
         surrogate=None,
         final_evaluation="auto",
+        racing=None,
+        racing_alpha=0.05,
+        racing_min_folds=3,
+        ensemble_size=0,
+        max_time=None,
+        callbacks=None,
         resample_cv=True,
         cache=True,
         refit=True,
@@ -702,6 +1025,7 @@ class ComponentSearchCV(_BaseComponentSearch):
         self.strategy = strategy
         self.population_size = population_size
         self.n_generations = n_generations
+        self.n_iter = n_iter
         self.crossover_rate = crossover_rate
         self.mutation_rate = mutation_rate
         self.component_mutation_rate = component_mutation_rate
@@ -709,10 +1033,19 @@ class ComponentSearchCV(_BaseComponentSearch):
         self.mutate_parameters = mutate_parameters
         self.parameter_phase = parameter_phase
         self.elitism = elitism
+        self.selection = selection
+        self.tournament_size = tournament_size
+        self.offspring_factor = offspring_factor
         self.surrogate_generations = surrogate_generations
         self.surrogate_size = surrogate_size
         self.surrogate = surrogate
         self.final_evaluation = final_evaluation
+        self.racing = racing
+        self.racing_alpha = racing_alpha
+        self.racing_min_folds = racing_min_folds
+        self.ensemble_size = ensemble_size
+        self.max_time = max_time
+        self.callbacks = callbacks
         self.resample_cv = resample_cv
         self.cache = cache
         self.refit = refit
@@ -735,8 +1068,14 @@ class ComponentSearchCV(_BaseComponentSearch):
             if not ok:
                 raise ValueError(f"{name} must be in {'(0, 1]' if low_open else '[0, 1]'}.")
 
-        if self.strategy not in ("evolutionary", "exhaustive"):
-            raise ValueError("strategy must be 'evolutionary' or 'exhaustive'.")
+        if self.strategy not in ("evolutionary", "exhaustive", "random"):
+            raise ValueError("strategy must be 'evolutionary', 'exhaustive' or 'random'.")
+        if self.n_iter is not None:
+            integer("n_iter", self.n_iter, 1)
+        if self.selection not in ("roulette", "tournament"):
+            raise ValueError("selection must be 'roulette' or 'tournament'.")
+        integer("tournament_size", self.tournament_size, 1)
+        integer("offspring_factor", self.offspring_factor, 1)
         integer("population_size", self.population_size, 2)
         integer("n_generations", self.n_generations, 1)
         integer("elitism", self.elitism, 0)
@@ -760,6 +1099,8 @@ class ComponentSearchCV(_BaseComponentSearch):
     def _search(self, X, y, rng, stages):
         if self.strategy == "exhaustive":
             self._fit_exhaustive(X, y, stages)
+        elif self.strategy == "random":
+            self._fit_random(X, y, rng, stages)
         else:
             self._fit_evolutionary(X, y, rng, stages)
 
@@ -806,10 +1147,16 @@ class ComponentSearchCV(_BaseComponentSearch):
                     genes[gi] = (a, tuple(new_values))
         return tuple(genes)
 
-    def _select(self, population, fitness, rng):
-        n_rest = self.population_size - self.elitism
+    def _select(self, population, fitness, rng, n=None):
+        """Elites and ``n`` (default: the rest of the population) selected parents."""
+        n_rest = self.population_size - self.elitism if n is None else n
         order = np.argsort(-np.nan_to_num(fitness, nan=-np.inf), kind="stable")
         elites = [population[i] for i in order[: self.elitism]]
+        if self.selection == "tournament":
+            f = np.nan_to_num(np.asarray(fitness, dtype=float), nan=-np.inf)
+            entrants = rng.integers(len(population), size=(n_rest, self.tournament_size))
+            chosen = entrants[np.arange(n_rest), np.argmax(f[entrants], axis=1)]
+            return elites, [population[i] for i in chosen]
         f = np.where(np.isfinite(fitness), fitness, np.nan)
         if np.all(np.isnan(f)):
             weights = np.ones(len(population))
@@ -820,45 +1167,100 @@ class ComponentSearchCV(_BaseComponentSearch):
         chosen = rng.choice(len(population), size=n_rest, replace=True, p=weights)
         return elites, [population[i] for i in chosen]
 
+    def _screen(self, children, n, level, rng):
+        """The ``n`` children with the highest expected improvement (distinct if possible).
+
+        The random-forest model is fitted on the algorithms evaluated at
+        ``level`` so far; without at least two of them the first ``n``
+        children are kept.
+        """
+        evaluator = self._evaluator
+        chroms = evaluator.candidates(level)
+        scores = np.array([evaluator.mean_score(c, level) for c in chroms], dtype=float)
+        if len(chroms) < 2 or not np.isfinite(scores).any():
+            return children[:n]
+        model = FitnessModel("random_forest", random_state=int(rng.integers(2**31 - 1)))
+        model.fit(self._encoder.transform(chroms), scores)
+        mu, sigma = model.predict(self._encoder.transform(children))
+        order = np.argsort(-acquisition(mu, sigma, model.best_, "ei"), kind="stable")
+        chosen, seen, used = [], set(), set()
+        for i in order:
+            if children[i] not in seen:
+                chosen.append(children[i])
+                seen.add(children[i])
+                used.add(i)
+            if len(chosen) == n:
+                return chosen
+        chosen.extend(children[i] for i in order if i not in used)
+        return chosen[:n]
+
     def _record(self, generation, phase, parameters_only, population, fitness):
         finite = fitness[np.isfinite(fitness)]
-        entry = dict(
-            generation=generation,
-            phase=phase,
-            parameters_only=parameters_only,
-            population=[self._decode(c) for c in population],
-            fitness=fitness.tolist(),
-            best=float(np.max(finite)) if len(finite) else float("nan"),
-            mean=float(np.mean(finite)) if len(finite) else float("nan"),
-        )
+        entry = {
+            "generation": generation,
+            "phase": phase,
+            "parameters_only": parameters_only,
+            "population": [self._decode(c) for c in population],
+            "fitness": fitness.tolist(),
+            "best": float(np.max(finite)) if len(finite) else float("nan"),
+            "mean": float(np.mean(finite)) if len(finite) else float("nan"),
+            **self._progress(),
+        }
         self.history_.append(entry)
         if self.verbose:
             print(f"[ComponentSearchCV] generation {generation:3d} ({phase}): "
                   f"best={entry['best']:.4f} mean={entry['mean']:.4f} "
                   f"evaluations={self._evaluator.n_evaluations} "
                   f"cache hits={self._evaluator.n_cache_hits}")
+        self._notify(entry)
 
     def _fit_evolutionary(self, X, y, rng, stages):
         n_gen = self.n_generations
         levels = self._levels(n_gen, stages)
         n_param_only = int(round(self.parameter_phase * n_gen))
+        n_rest = self.population_size - self.elitism
+        guided = self.offspring_factor > 1
+        if guided:
+            self._encoder = ChromosomeEncoder(self.search_space_)
         population = [self._random_chromosome(rng) for _ in range(self.population_size)]
-        for g in range(n_gen):
-            parameters_only = g >= n_gen - n_param_only
-            fitness = self._fitness(population, X, y, g, levels[g])
-            self._record(g, levels[g], parameters_only, population, fitness)
-            if g == n_gen - 1:
-                self._final_evaluation(X, y, levels[g], n_gen)
+        try:
+            for g in range(n_gen):
+                parameters_only = g >= n_gen - n_param_only
+                fitness = self._fitness(population, X, y, g, levels[g])
+                self._record(g, levels[g], parameters_only, population, fitness)
+                if g == n_gen - 1 or self._stop_reason:
+                    self._final_evaluation(X, y, levels[g], g + 1)
+                    break
+                elites, rest = self._select(population, fitness, rng,
+                                            n=n_rest * self.offspring_factor if guided else None)
+                order = rng.permutation(len(rest))
+                for i in range(0, len(order) - 1, 2):
+                    if rng.random() < self.crossover_rate:
+                        a, b = order[i], order[i + 1]
+                        rest[a], rest[b] = self._crossover(rest[a], rest[b], rng)
+                next_parameters_only = (g + 1) >= n_gen - n_param_only
+                rest = [self._mutate(c, rng, next_parameters_only) for c in rest]
+                if guided:
+                    rest = self._screen(rest, n_rest, levels[g], rng)
+                population = elites + rest
+        finally:
+            self.__dict__.pop("_encoder", None)
+
+    def _evaluate_in_batches(self, population, X, y, stages):
+        """Evaluate ``population`` in batches on the same folds, then the final re-check.
+
+        With a surrogate every algorithm is screened with the (first) one
+        and the best ``final_evaluation`` ones are checked on the full fitness.
+        """
+        level = stages[0][0] if stages and self.surrogate is not None else FULL
+        size = self.population_size
+        batches = [population[i:i + size] for i in range(0, len(population), size)] or [[]]
+        for i, batch in enumerate(batches):
+            fitness = self._fitness(batch, X, y, i, level, folds_step=0)
+            self._record(i, level, False, batch, fitness)
+            if self._stop_reason:
                 break
-            elites, rest = self._select(population, fitness, rng)
-            order = rng.permutation(len(rest))
-            for i in range(0, len(order) - 1, 2):
-                if rng.random() < self.crossover_rate:
-                    a, b = order[i], order[i + 1]
-                    rest[a], rest[b] = self._crossover(rest[a], rest[b], rng)
-            next_parameters_only = (g + 1) >= n_gen - n_param_only
-            rest = [self._mutate(c, rng, next_parameters_only) for c in rest]
-            population = elites + rest
+        self._final_evaluation(X, y, level, len(batches))
 
     def _fit_exhaustive(self, X, y, stages):
         component_genes = [i for i, g in enumerate(self.search_space_) if g.kind == "component"]
@@ -877,12 +1279,19 @@ class ComponentSearchCV(_BaseComponentSearch):
                     a = next((i for i, v in enumerate(gene.alleles) if v == value), 0)
                     chrom.append((a, ()))
             population.append(tuple(chrom))
-        # With a surrogate, every combination is screened with the (first) one
-        # and the best ``final_evaluation`` ones are checked on the full fitness.
-        level = stages[0][0] if stages and self.surrogate is not None else FULL
-        fitness = self._fitness(population, X, y, 0, level)
-        self._record(0, level, False, population, fitness)
-        self._final_evaluation(X, y, level, 1)
+        self._evaluate_in_batches(population, X, y, stages)
+
+    def _fit_random(self, X, y, rng, stages):
+        n = self.n_iter if self.n_iter is not None else self.population_size * self.n_generations
+        population, tries = [], 0
+        seen = set()
+        while len(population) < n and tries < 20 * n + 100:
+            tries += 1
+            chrom = self._random_chromosome(rng)
+            if chrom not in seen:
+                seen.add(chrom)
+                population.append(chrom)
+        self._evaluate_in_batches(population, X, y, stages)
 
 
 # ---------------------------------------------------------------------------
@@ -987,6 +1396,35 @@ default="random_forest"
         because of a lucky cross-validation split. ``"auto"`` is
         ``max(3, n_iter // 20)`` when the last stage used a surrogate or the
         folds are re-drawn (``resample_cv``), else 0.
+    racing : {None, "friedman", "t-test"}, default=None
+        Racing (F-Race, Birattari et al. 2002): the algorithms of a step are
+        cross-validated fold by fold, and after ``racing_min_folds`` folds
+        those significantly worse than the best one (level
+        ``racing_alpha``) are dropped; their fitness is the mean over the
+        folds they ran. ``"friedman"``: Friedman test with Conover's pairwise
+        comparisons (Wilcoxon for two algorithms); ``"t-test"``: paired
+        t-tests against the best. Already evaluated algorithms on the same
+        folds, and the best one so far, take part without being run again.
+        Supervised estimators only.
+    racing_alpha : float in (0, 1), default=0.05
+    racing_min_folds : int, default=3
+        Folds every algorithm runs before the first test.
+    ensemble_size : int, default=0
+        With a value ``> 0``, after the search an ensemble is built by
+        greedy forward selection with replacement (Caruana et al. 2004) from
+        the 20 best algorithms: ``ensemble_size`` steps, each adding the
+        algorithm that most improves the cross-validated score of the
+        averaged predictions (class probabilities for classifiers). The
+        ensemble (``ensemble_``) is used by ``predict``, ``predict_proba``
+        and ``score``. Supervised estimators only.
+    max_time : float, default=None
+        Time budget in seconds, checked after every step; the running step
+        is completed (and the final re-check is still done).
+    callbacks : callable or list of callables, default=None
+        Called as ``callback(search, entry)`` after every step, with ``entry``
+        the new record of ``history_`` (it includes ``best_so_far``, the best
+        full fitness so far, and ``n_evaluations``). A callback that returns
+        ``True`` stops the search. See :class:`EarlyStopping`.
     resample_cv : bool, default=True
         Draw new cross-validation folds in each step.
     cache, refit, error_score, n_jobs, verbose, random_state
@@ -996,7 +1434,8 @@ default="random_forest"
     ----------
     best_params_, best_score_, best_estimator_, search_space_, evaluations_, \
 n_evaluations_, n_full_evaluations_, n_cache_hits_, surrogates_, \
-evaluation_time_, search_time_
+evaluation_time_, search_time_, n_fold_fits_, stop_reason_, ensemble_, \
+ensemble_members_, ensemble_weights_, ensemble_score_
         As in :class:`ComponentSearchCV`; the steps are called ``iteration``
         in ``evaluations_``.
     history_ : list of dict
@@ -1004,11 +1443,13 @@ evaluation_time_, search_time_
         or "random"), ``level`` (fitness level), ``population`` (parameter
         dicts of the evaluated algorithms), ``fitness``, ``acquisition``
         (``None`` outside model steps), ``best`` (best fitness so far at the
-        level), ``mean`` and ``n_evaluations`` (evaluations used so far).
+        level), ``mean``, ``n_evaluations`` (evaluations used so far) and
+        ``best_so_far`` (best full fitness so far).
 
     See Also
     --------
     ComponentSearchCV : evolutionary search over the same space.
+    MultiFidelityComponentSearchCV : successive halving, Hyperband and BOHB.
 
     References
     ----------
@@ -1054,6 +1495,12 @@ evaluation_time_, search_time_
         surrogate_size=0.3,
         surrogate=None,
         final_evaluation="auto",
+        racing=None,
+        racing_alpha=0.05,
+        racing_min_folds=3,
+        ensemble_size=0,
+        max_time=None,
+        callbacks=None,
         resample_cv=True,
         cache=True,
         refit=True,
@@ -1079,6 +1526,12 @@ evaluation_time_, search_time_
         self.surrogate_size = surrogate_size
         self.surrogate = surrogate
         self.final_evaluation = final_evaluation
+        self.racing = racing
+        self.racing_alpha = racing_alpha
+        self.racing_min_folds = racing_min_folds
+        self.ensemble_size = ensemble_size
+        self.max_time = max_time
+        self.callbacks = callbacks
         self.resample_cv = resample_cv
         self.cache = cache
         self.refit = refit
@@ -1241,32 +1694,35 @@ evaluation_time_, search_time_
             values.append(value)
         return chosen, values
 
-    def _record(self, step, phase, level, population, fitness, acq, n_used):
+    def _record(self, step, phase, level, population, fitness, acq, n_used, **extra):
         evaluator = self._evaluator
         finite = fitness[np.isfinite(fitness)]
         best_so_far = evaluator.best(level)[1]
-        entry = dict(
-            iteration=step,
-            phase=phase,
-            level=level,
-            population=[self._decode(c) for c in population],
-            fitness=fitness.tolist(),
-            acquisition=acq,
-            best=best_so_far,
-            mean=float(np.mean(finite)) if len(finite) else float("nan"),
-            n_evaluations=n_used,
-        )
+        entry = {
+            "iteration": step,
+            "phase": phase,
+            "level": level,
+            **extra,
+            "population": [self._decode(c) for c in population],
+            "fitness": fitness.tolist(),
+            "acquisition": acq,
+            "best": best_so_far,
+            "mean": float(np.mean(finite)) if len(finite) else float("nan"),
+            "n_evaluations": n_used,
+            "best_so_far": self._progress()["best_so_far"],
+        }
         self.history_.append(entry)
         if self.verbose:
-            print(f"[BayesianComponentSearchCV] iteration {step:3d} ({phase}, {level}): "
+            print(f"[{type(self).__name__}] iteration {step:3d} ({phase}, {level}): "
                   f"best={best_so_far:.4f} evaluations={n_used}")
+        self._notify(entry)
 
     def _search(self, X, y, rng, stages):
         self._encoder = ChromosomeEncoder(self.search_space_)
         levels = self._levels(self.n_iter, stages)
         used, step, previous = 0, 0, None
         try:
-            while used < self.n_iter:
+            while used < self.n_iter and not self._stop_reason:
                 level = levels[used]
                 end = next((i for i in range(used, self.n_iter) if levels[i] != level),
                            self.n_iter)
@@ -1288,6 +1744,353 @@ evaluation_time_, search_time_
                 self._record(step, phase, level, batch, fitness, acq, used)
                 step += 1
             self._final_evaluation(X, y, previous, step)
+        finally:
+            del self._encoder
+            self.__dict__.pop("_observed_order", None)
+
+
+# ---------------------------------------------------------------------------
+# Multi-fidelity search: successive halving, Hyperband, BOHB
+# ---------------------------------------------------------------------------
+
+
+class MultiFidelityComponentSearchCV(BayesianComponentSearchCV):
+    """Successive halving, Hyperband or BOHB over component-based algorithms.
+
+    (Subclassing :class:`BayesianComponentSearchCV` only shares its model
+    code; the search itself is a different one.)
+
+    Most algorithms in a component space are clearly worse than the best
+    ones, and that already shows on a small sample of the data. A
+    multi-fidelity search scores many algorithms on small samples and spends
+    the full fitness only on the survivors:
+
+    * ``method="halving"``: successive halving (Jamieson & Talwalkar 2016).
+      ``n_iter`` algorithms are scored on a sample of ``min_resource`` of the
+      data; the best ``1/eta`` of them move on to a sample ``eta`` times
+      larger, until the survivors are scored on the full data.
+    * ``method="hyperband"``: Hyperband (Li et al. 2018). Successive halving
+      assumes that the ranking on a small sample predicts the one on the
+      full data; Hyperband hedges with brackets that start at every sample
+      size, from ``min_resource`` (many algorithms) to the full data (few
+      algorithms, no halving). The brackets are repeated until ``n_iter``
+      algorithms have been sampled.
+    * ``method="bohb"``: BOHB, Bayesian optimization with Hyperband (Falkner,
+      Klein & Hutter 2018). The brackets of Hyperband, but their algorithms
+      are proposed by a ``model`` of the fitness, with the acquisition of
+      :class:`BayesianComponentSearchCV`. The model learns from the largest
+      sample on which at least ``n_initial_points`` algorithms have been
+      scored, and a fraction ``random_fraction`` of every bracket stays
+      random. (BOHB itself uses a tree-structured Parzen estimator; here a
+      random forest or any other model of
+      :class:`BayesianComponentSearchCV` is used.)
+
+    In successive halving and Hyperband the algorithms are random, with
+    every component of a sub-problem about equally often.
+
+    BOHB differs from :class:`BayesianComponentSearchCV`, which is Bayesian
+    optimization on a single fitness (the full one, or a schedule of
+    surrogates): BOHB scores most proposals on small samples only.
+
+    The samples are surrogate fitness levels of the shared
+    :class:`FitnessEvaluator` (labelled ``"r=<fraction>"``), so caching,
+    re-drawn folds, racing and the final re-check work as in the other
+    searches.
+
+    Parameters
+    ----------
+    estimator, search_space, scoring, cv
+        As in :class:`ComponentSearchCV`.
+    method : {"halving", "hyperband", "bohb"}, default="hyperband"
+    n_iter : int, default=100
+        Budget: number of sampled algorithms (most of them are only scored
+        on a small sample).
+    eta : float > 1, default=3
+        Reduction factor: one in ``eta`` algorithms survives each round, on
+        an ``eta`` times larger sample.
+    min_resource : float in (0, 1], default=None
+        Smallest sample as a fraction of the data; ``None`` means
+        ``eta ** -3`` (three rounds before the full data). Samples are never
+        smaller than the number of folds times the number of classes.
+    model : {"random_forest", "extra_trees", "gaussian_process"} or \
+regressor, default="random_forest"
+        Model of the fitness of ``method="bohb"`` (ignored otherwise).
+    n_initial_points : int, default=10
+        BOHB: algorithms that must have been scored on a sample before the
+        model is used for it.
+    random_fraction : float in [0, 1], default=1/3
+        BOHB: share of random algorithms in every bracket.
+    acquisition, xi, kappa, n_candidates, n_local_search
+        BOHB: as in :class:`BayesianComponentSearchCV`.
+    final_evaluation : int or "auto", default="auto"
+        Number of best algorithms re-evaluated with the full fitness at the
+        end (the winner is chosen among them). ``"auto"`` is 3 when the
+        folds are re-drawn (``resample_cv``) or the search stopped before
+        the full data, else 0.
+    racing : {None, "friedman", "t-test"}, default=None
+        Racing (F-Race, Birattari et al. 2002): the algorithms of a step are
+        cross-validated fold by fold, and after ``racing_min_folds`` folds
+        those significantly worse than the best one (level
+        ``racing_alpha``) are dropped; their fitness is the mean over the
+        folds they ran. ``"friedman"``: Friedman test with Conover's pairwise
+        comparisons (Wilcoxon for two algorithms); ``"t-test"``: paired
+        t-tests against the best. Already evaluated algorithms on the same
+        folds, and the best one so far, take part without being run again.
+        Supervised estimators only.
+    racing_alpha : float in (0, 1), default=0.05
+    racing_min_folds : int, default=3
+        Folds every algorithm runs before the first test.
+    ensemble_size : int, default=0
+        With a value ``> 0``, after the search an ensemble is built by
+        greedy forward selection with replacement (Caruana et al. 2004) from
+        the 20 best algorithms: ``ensemble_size`` steps, each adding the
+        algorithm that most improves the cross-validated score of the
+        averaged predictions (class probabilities for classifiers). The
+        ensemble (``ensemble_``) is used by ``predict``, ``predict_proba``
+        and ``score``. Supervised estimators only.
+    max_time : float, default=None
+        Time budget in seconds, checked after every step; the running step
+        is completed (and the final re-check is still done).
+    callbacks : callable or list of callables, default=None
+        Called as ``callback(search, entry)`` after every step, with ``entry``
+        the new record of ``history_`` (it includes ``best_so_far``, the best
+        full fitness so far, and ``n_evaluations``). A callback that returns
+        ``True`` stops the search. See :class:`EarlyStopping`.
+    resample_cv, cache, refit, error_score, n_jobs, verbose, random_state
+        As in :class:`ComponentSearchCV`.
+
+    Attributes
+    ----------
+    best_params_, best_score_, best_estimator_, search_space_, evaluations_, \
+n_evaluations_, n_full_evaluations_, n_cache_hits_, surrogates_, \
+evaluation_time_, search_time_, n_fold_fits_, stop_reason_, ensemble_, \
+ensemble_members_, ensemble_weights_, ensemble_score_
+        As in :class:`ComponentSearchCV`; ``surrogates_`` holds the samples,
+        and the steps (rounds) are called ``iteration``.
+    history_ : list of dict
+        Per round: ``iteration``, ``phase`` (the ``method``), ``level``,
+        ``bracket`` (rounds of halving of the bracket), ``resource``
+        (fraction of the data), ``population``, ``fitness``, ``acquisition``
+        (``None``), ``best`` (best fitness so far at the level), ``mean``,
+        ``n_evaluations`` and ``best_so_far``.
+
+    See Also
+    --------
+    BayesianComponentSearchCV, ComponentSearchCV
+
+    References
+    ----------
+    Jamieson K., Talwalkar A. (2016). Non-stochastic best arm identification
+    and hyperparameter optimization. AISTATS, PMLR 51:240-248.
+
+    Li L., Jamieson K., DeSalvo G., Rostamizadeh A., Talwalkar A. (2018).
+    Hyperband: a novel bandit-based approach to hyperparameter optimization.
+    Journal of Machine Learning Research 18(185):1-52.
+
+    Falkner S., Klein A., Hutter F. (2018). BOHB: robust and efficient
+    hyperparameter optimization at scale. ICML, PMLR 80:1437-1446.
+
+    Examples
+    --------
+    >>> from sklearn.datasets import load_breast_cancer
+    >>> from pywhibo import WhiBoTreeClassifier
+    >>> from pywhibo.search import MultiFidelityComponentSearchCV
+    >>> X, y = load_breast_cancer(return_X_y=True)
+    >>> search = MultiFidelityComponentSearchCV(
+    ...     WhiBoTreeClassifier(), method="halving", n_iter=9, min_resource=1 / 9,
+    ...     cv=3, random_state=0).fit(X, y)
+    >>> search.best_score_ > 0.85
+    True
+    """
+
+    def __init__(
+        self,
+        estimator,
+        search_space=None,
+        scoring=None,
+        cv=10,
+        method="hyperband",
+        n_iter=100,
+        eta=3,
+        min_resource=None,
+        model="random_forest",
+        n_initial_points=10,
+        random_fraction=1 / 3,
+        acquisition="ei",
+        xi=0.01,
+        kappa=1.96,
+        n_candidates=500,
+        n_local_search=10,
+        final_evaluation="auto",
+        racing=None,
+        racing_alpha=0.05,
+        racing_min_folds=3,
+        ensemble_size=0,
+        max_time=None,
+        callbacks=None,
+        resample_cv=True,
+        cache=True,
+        refit=True,
+        error_score=-np.inf,
+        n_jobs=None,
+        verbose=0,
+        random_state=None,
+    ):
+        self.estimator = estimator
+        self.search_space = search_space
+        self.scoring = scoring
+        self.cv = cv
+        self.method = method
+        self.n_iter = n_iter
+        self.eta = eta
+        self.min_resource = min_resource
+        self.model = model
+        self.n_initial_points = n_initial_points
+        self.random_fraction = random_fraction
+        self.acquisition = acquisition
+        self.xi = xi
+        self.kappa = kappa
+        self.n_candidates = n_candidates
+        self.n_local_search = n_local_search
+        self.final_evaluation = final_evaluation
+        self.racing = racing
+        self.racing_alpha = racing_alpha
+        self.racing_min_folds = racing_min_folds
+        self.ensemble_size = ensemble_size
+        self.max_time = max_time
+        self.callbacks = callbacks
+        self.resample_cv = resample_cv
+        self.cache = cache
+        self.refit = refit
+        self.error_score = error_score
+        self.n_jobs = n_jobs
+        self.verbose = verbose
+        self.random_state = random_state
+
+    def _check_params(self):
+        def integer(name, low):
+            value = getattr(self, name)
+            if not isinstance(value, numbers.Integral) or isinstance(value, bool) or value < low:
+                raise ValueError(f"{name} must be an integer >= {low}, got {value!r}.")
+
+        def real(value):
+            return isinstance(value, numbers.Real) and not isinstance(value, bool)
+
+        if self.method not in ("halving", "hyperband", "bohb"):
+            raise ValueError("method must be 'halving', 'hyperband' or 'bohb'.")
+        integer("n_iter", 1)
+        integer("n_initial_points", 1)
+        integer("n_candidates", 1)
+        integer("n_local_search", 0)
+        if not real(self.eta) or not self.eta > 1:
+            raise ValueError(f"eta must be a number > 1, got {self.eta!r}.")
+        mr = self.min_resource
+        if mr is not None and (not real(mr) or not 0 < mr <= 1):
+            raise ValueError("min_resource must be None or a number in (0, 1].")
+        if not real(self.random_fraction) or not 0 <= self.random_fraction <= 1:
+            raise ValueError("random_fraction must be in [0, 1].")
+        if self.acquisition not in ("ei", "pi", "ucb", "ei_per_second"):
+            raise ValueError("acquisition must be 'ei', 'pi', 'ucb' or 'ei_per_second'.")
+        if isinstance(self.model, str) and self.model not in (
+            "random_forest", "extra_trees", "gaussian_process"
+        ):
+            raise ValueError("model must be 'random_forest', 'extra_trees', "
+                             "'gaussian_process' or a regressor.")
+        for name in ("xi", "kappa"):
+            value = getattr(self, name)
+            if not real(value) or value < 0:
+                raise ValueError(f"{name} must be a number >= 0.")
+        self._check_common_params()
+
+    # ------------------------------------------------------------------
+    # Samples (fidelity levels)
+    # ------------------------------------------------------------------
+
+    def _s_max(self):
+        """Rounds of halving from the smallest sample to the full data."""
+        min_resource = self.min_resource if self.min_resource is not None else self.eta ** -3
+        return int(np.floor(np.log(1.0 / min_resource) / np.log(self.eta) + 1e-9))
+
+    @staticmethod
+    def _label(resource):
+        return f"r={resource:.4g}"
+
+    def _stages(self):
+        out = []
+        for k in range(1, self._s_max() + 1):
+            resource = float(self.eta ** -k)
+            label = self._label(resource)
+            out.append((label, FitnessSurrogate(sample_size=resource, name=label), 0.0))
+        return out
+
+    def _resource_of(self, level):
+        return 1.0 if level == FULL else float(self.surrogates_[level].sample_size)
+
+    def _n_final(self, last_level):
+        if last_level != FULL or (self.resample_cv and not self._clusterer):
+            return 3
+        return 0
+
+    # ------------------------------------------------------------------
+    # Search
+    # ------------------------------------------------------------------
+
+    def _bracket_population(self, n, rng):
+        """``n`` algorithms for a bracket: random, or (BOHB) mostly proposed by the model."""
+        if self.method != "bohb":
+            return self._initial_design(n, rng)
+        evaluator = self._evaluator
+        levels = [lv for lv in evaluator.levels()
+                  if len(evaluator.candidates(lv)) >= self.n_initial_points]
+        if not levels:
+            return self._initial_design(n, rng)
+        level = max(levels, key=self._resource_of)
+        n_model = int(np.sum(rng.random(n) >= self.random_fraction))
+        chosen = self._propose(n_model, level, rng)[0] if n_model else []
+        return chosen + self._random_unseen(rng, set(chosen), n - len(chosen))
+
+    def _successive_halving(self, population, s, X, y, step):
+        """Halving from a sample of ``eta**-s`` to the full data.
+
+        Returns the next step and the last fitness level used.
+        """
+        level = FULL
+        for i in range(s + 1):
+            resource = float(self.eta ** (i - s))
+            level = FULL if i == s else self._label(resource)
+            fitness = self._fitness(population, X, y, step, level)
+            self._record(step, self.method, level, population, fitness, None,
+                         self._evaluator.n_evaluations, bracket=s, resource=resource)
+            step += 1
+            if i == s or self._stop_reason:
+                break
+            keep = max(1, int(len(population) / self.eta))
+            order = np.argsort(-np.nan_to_num(fitness, nan=-np.inf), kind="stable")
+            population = [population[j] for j in order[:keep]]
+        return step, level
+
+    def _search(self, X, y, rng, stages):
+        self._encoder = ChromosomeEncoder(self.search_space_)
+        s_max = self._s_max()
+        sampled, step, last_level = 0, 0, None
+        try:
+            if self.method == "halving":
+                population = self._bracket_population(self.n_iter, rng)
+                step, last_level = self._successive_halving(population, s_max, X, y, step)
+            else:
+                while sampled < self.n_iter and not self._stop_reason:
+                    for s in range(s_max, -1, -1):
+                        n = int(np.ceil((s_max + 1) / (s + 1) * self.eta ** s))
+                        population = self._bracket_population(min(n, self.n_iter - sampled),
+                                                              rng)
+                        sampled += max(1, len(population))
+                        if population:
+                            step, last_level = self._successive_halving(population, s, X, y,
+                                                                        step)
+                        if sampled >= self.n_iter or self._stop_reason:
+                            break
+            if last_level is not None:
+                self._final_evaluation(X, y, last_level, step)
         finally:
             del self._encoder
             self.__dict__.pop("_observed_order", None)

@@ -9,6 +9,42 @@ listed under **Changed**.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-16
+
+### Added
+
+- `FitnessSurrogate` and `FitnessEvaluator`: cheaper fitness on a sample of the data, with
+  fewer folds or a hold-out split, as a single surrogate or a schedule of growing fidelity
+  (`surrogate=`, `surrogate_generations=`). Every evaluation is logged with its level,
+  sample size, folds and time (`evaluations_`, `evaluation_time_`).
+- `BayesianComponentSearchCV`: SMAC-style Bayesian optimization over the component space,
+  with random forest, extra trees, Gaussian process or any regressor as the model; the
+  `ei`, `pi`, `ucb` and `ei_per_second` acquisitions; batches by the constant-liar
+  heuristic; surrogate stages with warm start; and a final re-evaluation of the best
+  algorithms.
+- `MultiFidelityComponentSearchCV`: successive halving, Hyperband and BOHB
+  (`method="halving" | "hyperband" | "bohb"`) over samples of the data.
+- `ComponentSearchCV(strategy="random", n_iter=...)`: random search.
+- Racing of the cross-validation folds in all searches (`racing="friedman"` or
+  `"t-test"`, `racing_alpha`, `racing_min_folds`), after F-Race: algorithms that are
+  significantly worse than the best are dropped after a few folds. `n_fold_fits_` counts
+  the fits.
+- Ensemble selection (Caruana et al. 2004) of the best algorithms in all searches
+  (`ensemble_size=`), used by `predict`, `predict_proba` and `score`
+  (`ensemble_`, `ensemble_members_`, `ensemble_weights_`, `ensemble_score_`).
+- Tournament selection (`selection="tournament"`, `tournament_size`) and model-guided
+  offspring (`offspring_factor`) in the genetic algorithm.
+- `max_time`, `callbacks` and `EarlyStopping` in all searches; `stop_reason_` says why a
+  search stopped early.
+
+### Changed
+
+- `ComponentSearchCV(strategy="exhaustive")` evaluates the combinations in batches of
+  `population_size` on the same folds; with a surrogate, every combination is screened and
+  the best `final_evaluation` ones are re-checked with the full fitness.
+- Samples drawn for a surrogate are never smaller than needed for the folds: the number of
+  folds times the number of classes (or enough for both sides of a hold-out split).
+
 ## [0.5.2] - 2026-12-16
 
 ### Added
@@ -132,7 +168,8 @@ First public release. It includes:
 - The component catalogue, automatic algorithm design with `ComponentSearchCV`, and the
   experiments module.
 
-[Unreleased]: https://github.com/sandroradovanovic/pywhibo/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/sandroradovanovic/pywhibo/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/sandroradovanovic/pywhibo/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/sandroradovanovic/pywhibo/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/sandroradovanovic/pywhibo/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/sandroradovanovic/pywhibo/compare/v0.4.0...v0.5.0

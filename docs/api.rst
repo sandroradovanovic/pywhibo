@@ -28,6 +28,8 @@ Component search
 
    ComponentSearchCV
    BayesianComponentSearchCV
+   MultiFidelityComponentSearchCV
+   EarlyStopping
    FitnessSurrogate
    FitnessEvaluator
    search_space_from_catalogue

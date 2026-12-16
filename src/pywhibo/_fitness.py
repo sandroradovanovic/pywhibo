@@ -7,7 +7,16 @@ size and/or the number of cross-validation folds (down to one hold-out
 split). :class:`FitnessEvaluator` is independent of the search method: it
 draws the data and folds of each generation (or step), evaluates candidates
 in parallel, caches values and keeps the log, so every meta-heuristic of
-:mod:`pywhibo.search` shares it.
+:mod:`pywhibo.search` shares it. It can also *race* the candidates (F-Race,
+Birattari et al. 2002): cross-validate them fold by fold and drop those that
+are significantly worse than the best.
+
+References
+----------
+Birattari M., Stuetzle T., Paquete L., Varrentrapp K. (2002). A racing
+algorithm for configuring metaheuristics. Proceedings of GECCO 2002, 11-18.
+
+Conover W. J. (1999). Practical Nonparametric Statistics (3rd ed.). Wiley.
 """
 
 from __future__ import annotations
@@ -19,8 +28,15 @@ from dataclasses import dataclass
 
 import numpy as np
 from joblib import Parallel, delayed
+from scipy.stats import chi2, rankdata, wilcoxon
+from scipy.stats import t as student_t
 from sklearn.base import clone
-from sklearn.metrics import adjusted_rand_score, get_scorer, silhouette_score
+from sklearn.metrics import (
+    adjusted_rand_score,
+    check_scoring,
+    get_scorer,
+    silhouette_score,
+)
 from sklearn.model_selection import (
     KFold,
     ShuffleSplit,
@@ -31,7 +47,7 @@ from sklearn.model_selection import (
 )
 from sklearn.utils._indexing import _safe_indexing
 
-__all__ = ["FitnessSurrogate", "FitnessEvaluator"]
+__all__ = ["FitnessEvaluator", "FitnessSurrogate"]
 
 FULL = "full"
 
@@ -136,6 +152,75 @@ def _timed_evaluate(*args):
     return score, time.perf_counter() - start
 
 
+def _evaluate_fold(estimator, params, X, y, train, test, scorer, error_score):
+    """``(score, seconds)`` of one algorithm on one fold; NaN score if it fails."""
+    start = time.perf_counter()
+    try:
+        est = clone(estimator).set_params(**params)
+        est.fit(_safe_indexing(X, train), _safe_indexing(y, train))
+        score = float(scorer(est, _safe_indexing(X, test), _safe_indexing(y, test)))
+    except Exception:
+        if isinstance(error_score, str) and error_score == "raise":
+            raise
+        score = float("nan")
+    return score, time.perf_counter() - start
+
+
+# ---------------------------------------------------------------------------
+# Racing tests: rows of M are algorithms, columns folds (higher is better)
+# ---------------------------------------------------------------------------
+
+
+def _paired_t_losers(M, best, alpha):
+    """Rows significantly worse than row ``best`` by one-sided paired t-tests."""
+    m = M.shape[1]
+    losers = set()
+    for i in range(M.shape[0]):
+        if i == best:
+            continue
+        d = M[best] - M[i]
+        sd = d.std(ddof=1)
+        if sd == 0:
+            p = 0.0 if d.mean() > 0 else 1.0
+        else:
+            p = float(student_t.sf(d.mean() / (sd / np.sqrt(m)), m - 1))
+        if p < alpha:
+            losers.add(i)
+    return losers
+
+
+def _friedman_losers(M, best, alpha):
+    """Rows significantly worse than ``best`` by the Friedman test and its post-hoc.
+
+    The folds are the blocks. With two algorithms the Wilcoxon signed-rank
+    test is used; with more, the Friedman test (with ties) and, if it
+    rejects, Conover's (1999) comparison of rank sums, as in F-Race.
+    """
+    k, b = M.shape
+    if k == 2:
+        other = 1 - best
+        if np.all(M[best] == M[other]):
+            return set()
+        p = wilcoxon(M[best], M[other], alternative="greater").pvalue
+        return {other} if p < alpha else set()
+    R = rankdata(M, axis=0)
+    A1 = float(np.sum(R**2))
+    C1 = b * k * (k + 1) ** 2 / 4.0
+    if A1 <= C1:  # every algorithm tied on every fold
+        return set()
+    Rj = R.sum(axis=1)
+    T1 = (k - 1) * (float(np.sum(Rj**2)) - b * C1) / (A1 - C1)
+    if chi2.sf(T1, k - 1) >= alpha:
+        return set()
+    df = (b - 1) * (k - 1)
+    spread = 2 * b * (A1 - C1) / df * max(0.0, 1 - T1 / (b * (k - 1)))
+    threshold = student_t.ppf(1 - alpha / 2, df) * np.sqrt(spread)
+    return {i for i in range(k) if i != best and Rj[best] - Rj[i] > threshold}
+
+
+RACING_TESTS = {"friedman": _friedman_losers, "t-test": _paired_t_losers}
+
+
 # ---------------------------------------------------------------------------
 # The evaluator
 # ---------------------------------------------------------------------------
@@ -165,10 +250,20 @@ class FitnessEvaluator:
         The surrogates that can be used, by level label.
     resample_cv, cache : bool
     seed : int
+    racing : {None, "friedman", "t-test"}, default=None
+        Race the candidates of each call: cross-validate them fold by fold
+        and, after ``racing_min_folds`` folds, drop those significantly
+        worse (level ``racing_alpha``) than the best. Candidates of the call
+        that are already cached, and the best candidate evaluated so far on
+        the same folds, take part in the tests without being run again.
+        Supervised estimators with at least two folds only.
+    racing_alpha : float, default=0.05
+    racing_min_folds : int, default=3
     """
 
     def __init__(self, estimator, *, scoring, cv, classifier, clusterer, surrogates=None,
-                 resample_cv=True, cache=True, error_score=-np.inf, n_jobs=None, seed=0):
+                 resample_cv=True, cache=True, error_score=-np.inf, n_jobs=None, seed=0,
+                 racing=None, racing_alpha=0.05, racing_min_folds=3):
         self.estimator = estimator
         self.scoring = scoring
         self.cv = cv
@@ -182,12 +277,18 @@ class FitnessEvaluator:
         self.error_score = error_score
         self.n_jobs = n_jobs
         self.seed = seed
+        self.racing = racing
+        self.racing_alpha = racing_alpha
+        self.racing_min_folds = racing_min_folds
         self.n_evaluations = 0
         self.n_cache_hits = 0
+        self.n_fold_fits = 0
         self.log = []
         self._evaluated = {}
         self._scores = {}
         self._times = {}
+        self._fold_scores = {}
+        self._scorer = None if clusterer else check_scoring(estimator, scoring)
 
     # -- data --------------------------------------------------------------
 
@@ -206,6 +307,22 @@ class FitnessEvaluator:
             splitter.random_state = rs
         return splitter
 
+    def _min_sample_size(self, X, y, surrogate):
+        """Smallest sample on which the surrogate's cross-validation can still run."""
+        if self.clusterer:
+            return 2
+        n_classes = len(np.unique(y)) if self.classifier else 1
+        if surrogate.test_size is not None:
+            return max(2, int(np.ceil(n_classes / min(surrogate.test_size,
+                                                      1 - surrogate.test_size))))
+        cv = self.cv if surrogate.cv is None else surrogate.cv
+        try:
+            n_splits = cv if isinstance(cv, numbers.Integral) else check_cv(
+                cv, y, classifier=self.classifier).get_n_splits(X, y)
+        except (TypeError, ValueError):
+            n_splits = 2
+        return max(2, int(n_splits) * max(n_classes, 2 if not self.classifier else 1))
+
     def data(self, X, y, step, level=FULL):
         """``(X, y, splits, cache key)`` used for fitness at ``step`` and ``level``."""
         surrogate = None if level == FULL else self.surrogates[level]
@@ -215,9 +332,10 @@ class FitnessEvaluator:
         if surrogate is not None and surrogate.subsamples:
             n = X.shape[0] if hasattr(X, "shape") else len(X)
             if isinstance(surrogate.sample_size, numbers.Integral):
-                size = min(int(surrogate.sample_size), n)
+                size = int(surrogate.sample_size)
             else:
-                size = max(2, int(round(surrogate.sample_size * n)))
+                size = round(surrogate.sample_size * n)
+            size = min(n, max(size, self._min_sample_size(X, y, surrogate)))
             idx = None
             if y is not None and not self.clusterer and self.classifier:
                 from sklearn.model_selection import train_test_split
@@ -259,22 +377,87 @@ class FitnessEvaluator:
         # Duplicates inside one call are always served from one evaluation.
         self.n_cache_hits += len(candidates) - len(set(candidates))
         params = [decode(c) for c in todo]
-        results = Parallel(n_jobs=self.n_jobs)(
-            delayed(_timed_evaluate)(self.estimator, p, Xg, yg, splits, self.scoring,
-                                     self.clusterer, self.error_score)
-            for p in params
-        )
         n_samples = Xg.shape[0] if hasattr(Xg, "shape") else len(Xg)
-        n_folds = 1 if splits is None else len(splits)
-        for cand, p, (s, t) in zip(todo, params, results):
+        if self.racing is not None and splits is not None and len(splits) > 1 and todo:
+            reference = [c for c in dict.fromkeys(candidates)
+                         if c not in set(todo) and (c, key) in self._fold_scores]
+            incumbent = self._incumbent(key, level)
+            if incumbent is not None and incumbent not in todo and incumbent not in reference:
+                reference.append(incumbent)
+            fold_scores, fold_times = self._race(todo, params, reference, key, Xg, yg, splits)
+            results, n_folds = [], []
+            for cand in todo:
+                values = np.asarray(fold_scores[cand], dtype=float)
+                self._fold_scores[(cand, key)] = values
+                failed = len(values) == 0 or np.isnan(values).any()
+                results.append((float(self.error_score) if failed else float(values.mean()),
+                                float(np.sum(fold_times[cand]))))
+                n_folds.append(len(values))
+        else:
+            results = Parallel(n_jobs=self.n_jobs)(
+                delayed(_timed_evaluate)(self.estimator, p, Xg, yg, splits, self.scoring,
+                                         self.clusterer, self.error_score)
+                for p in params
+            )
+            n_folds = [1 if splits is None else len(splits)] * len(todo)
+            self.n_fold_fits += sum(n_folds)
+        for cand, p, (s, t), nf in zip(todo, params, results, n_folds):
             self.n_evaluations += 1
             self._evaluated[(cand, key)] = s
             self._scores.setdefault((cand, level), []).append(s)
             self._times.setdefault((cand, level), []).append(t)
             self.log.append({**p, "score": s, **info, "level": level,
                              "surrogate": level != FULL, "n_samples": n_samples,
-                             "n_folds": n_folds, "time": t})
+                             "n_folds": nf, "time": t})
         return np.array([self.mean_score(c, level) for c in candidates])
+
+    def _incumbent(self, key, level):
+        """Best candidate at ``level`` with complete fold scores on the folds of ``key``."""
+        complete = [c for (c, k), v in self._fold_scores.items()
+                    if k == key and np.isfinite(v).all() and (c, level) in self._scores]
+        if not complete:
+            return None
+        return max(complete, key=lambda c: np.mean(self._fold_scores[(c, key)]))
+
+    def _race(self, todo, params, reference, key, X, y, splits):
+        """Cross-validate ``todo`` fold by fold, dropping significantly worse candidates.
+
+        ``reference`` candidates have fold scores on the same folds; they take
+        part in the tests but are not run again. Returns the fold scores and
+        fold times of every candidate of ``todo`` (a NaN score marks a failed
+        fit, which drops the candidate at once).
+        """
+        params_of = dict(zip(todo, params))
+        scores = {c: [] for c in todo}
+        times = {c: [] for c in todo}
+        known = {c: self._fold_scores[(c, key)] for c in reference}
+        losers_of = RACING_TESTS[self.racing]
+        alive = list(todo)
+        for f, (train, test) in enumerate(splits):
+            results = Parallel(n_jobs=self.n_jobs)(
+                delayed(_evaluate_fold)(self.estimator, params_of[c], X, y, train, test,
+                                        self._scorer, self.error_score)
+                for c in alive
+            )
+            self.n_fold_fits += len(alive)
+            for c, (s, t) in zip(alive, results):
+                scores[c].append(s)
+                times[c].append(t)
+            alive = [c for c in alive if np.isfinite(scores[c][-1])]
+            done = f + 1
+            if not alive or done == len(splits) or done < self.racing_min_folds:
+                continue
+            others = [c for c, v in known.items()
+                      if len(v) >= done and np.isfinite(v[:done]).all()]
+            racers = alive + others
+            if len(racers) < 2:
+                continue
+            M = np.array([(scores[c] if c in scores else known[c])[:done] for c in racers],
+                         dtype=float)
+            best = int(np.argmax(M.mean(axis=1)))
+            losers = {racers[i] for i in losers_of(M, best, self.racing_alpha)}
+            alive = [c for c in alive if c not in losers]
+        return scores, times
 
     # -- results -----------------------------------------------------------
 

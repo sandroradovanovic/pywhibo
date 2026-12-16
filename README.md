@@ -227,9 +227,32 @@ search.best_params_, search.best_score_, search.describe()
 # pandas.DataFrame(search.evaluations_) is the full evaluation log
 ```
 
-`strategy="exhaustive"` tries every combination, and `search_space=` restricts the space.
-It works for every family, including clustering (scored by ARI against `y`, or by the
-silhouette).
+`strategy="exhaustive"` tries every combination, `strategy="random"` samples `n_iter`
+algorithms, and `search_space=` restricts the space. It works for every family, including
+clustering (scored by ARI against `y`, or by the silhouette).
+
+Two other searches use the same space and fitness:
+
+- `BayesianComponentSearchCV`: SMAC-style Bayesian optimization (a random forest or
+  Gaussian process model of the fitness, expected improvement, optionally per second).
+- `MultiFidelityComponentSearchCV`: successive halving, Hyperband or BOHB
+  (`method="halving" | "hyperband" | "bohb"`), which screen many algorithms on small
+  samples of the data.
+
+All three accept cheaper fitness (`surrogate=FitnessSurrogate(...)`), racing of the CV
+folds (`racing="friedman"` or `"t-test"`), an ensemble of the best algorithms
+(`ensemble_size=`), a time budget (`max_time=`) and callbacks such as `EarlyStopping`.
+The genetic algorithm also offers tournament selection and model-guided offspring
+(`selection="tournament"`, `offspring_factor=`).
+
+```python
+from pywhibo import EarlyStopping, MultiFidelityComponentSearchCV
+
+search = MultiFidelityComponentSearchCV(WhiBoTreeClassifier(), method="bohb", n_iter=300,
+                                        racing="friedman", ensemble_size=20,
+                                        callbacks=[EarlyStopping(patience=100)],
+                                        random_state=0).fit(X, y)
+```
 
 ## Reproducing the component experiments
 
@@ -307,7 +330,7 @@ WhiBoTreeClassifier(split_evaluation=purity_gain)
 If you use pywhibo in your research, please cite it as:
 
 > Radovanović, S., Jovanović, M., & Vukićević, M. (2026). *pywhibo: component-based (white-box) machine learning
-> algorithms for Python* (Version 0.5.2) [Computer software].
+> algorithms for Python* (Version 0.6.0) [Computer software].
 > https://github.com/sandroradovanovic/pywhibo
 
 ```bibtex
@@ -315,7 +338,7 @@ If you use pywhibo in your research, please cite it as:
   author  = {Radovanović, Sandro and Jovanović, Miloš and Vukićević, Milan},
   title   = {pywhibo: component-based (white-box) machine learning algorithms for Python},
   year    = {2026},
-  version = {0.5.2},
+  version = {0.6.0},
   license = {GPL-3.0-or-later},
   url     = {https://github.com/sandroradovanovic/pywhibo}
 }

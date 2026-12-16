@@ -27,10 +27,18 @@ from .experiments import (
 )
 from .neighbors import WhiBoKNNClassifier, WhiBoKNNRegressor, neighbors_component_grid
 from .rules import WhiBoRuleClassifier, rule_component_grid
-from .search import BayesianComponentSearchCV, ComponentSearchCV, FitnessEvaluator, FitnessSurrogate, search_space_from_catalogue
+from .search import (
+    BayesianComponentSearchCV,
+    ComponentSearchCV,
+    EarlyStopping,
+    FitnessEvaluator,
+    FitnessSurrogate,
+    MultiFidelityComponentSearchCV,
+    search_space_from_catalogue,
+)
 from .tree import WhiBoTreeClassifier, WhiBoTreeRegressor, tree_component_grid
 
-__version__ = "0.5.2"
+__version__ = "0.6.0"
 
 __all__ = [
     "WhiBoTreeClassifier",
@@ -49,8 +57,10 @@ __all__ = [
     "bayes_component_grid",
     "BayesianComponentSearchCV",
     "ComponentSearchCV",
+    "EarlyStopping",
     "FitnessEvaluator",
     "FitnessSurrogate",
+    "MultiFidelityComponentSearchCV",
     "search_space_from_catalogue",
     "catalogue",
     "catalogue_frame",
