@@ -335,6 +335,15 @@ halfway between consecutive distinct values.
    best threshold is missed (in the figure below, 8 quantiles miss the cut
    between classes 0 and 1).
 
+``"binned"`` (global histograms; XGBoost's ``hist``, LightGBM)
+   The bin edges are computed **once per tree**, from the quantiles of each
+   feature over the whole training set (at most ``n_quantiles`` bins), and
+   every node scores only the bin boundaries. The node statistics are summed
+   per bin (a histogram), so a node costs one pass over its cases instead of a
+   sort. With at least as many bins as distinct values the splits are those of
+   ``"binary"``; on large data sets the bins lose little and the trees grow
+   about twice as fast. Searched values: 32, 64, 255.
+
 ``"random"`` (Extra-Trees)
    One threshold is drawn uniformly between the node's minimum and maximum
    (Geurts, Ernst & Wehenkel, 2006). The only optimisation left is the choice
@@ -1154,6 +1163,11 @@ growth, so they also make fitting faster.
      - Every branch of a split must receive at least this many cases;
        candidates that violate it are discarded.
      - 1-10; 2 in C4.5
+   * - ``min_weight_leaf``
+     - 0.0
+     - Every branch of a split must receive at least this total sample
+       weight (XGBoost's ``min_child_weight`` for Newton trees).
+     - 0-20
    * - ``min_gain``
      - 0.0
      - The best split must score above this value (on the scale of the
@@ -1178,7 +1192,8 @@ growth, so they also make fitting faster.
 ``min_samples_split`` and ``min_samples_leaf`` count *cases* (rows), not
 weights. ``max_leaf_nodes`` switches growth from depth-first to *best-first*:
 the frontier node whose best split has the largest ``score * n_samples`` is
-split next, and a multiway split that would exceed the limit is skipped. This
+split next (the largest ``score`` for an absolute gain such as
+``newton_gain``, as in LightGBM's leaf-wise growth), and a multiway split that would exceed the limit is skipped. This
 gives the most informative tree of a given size, which is a convenient way to
 get a small readable tree without choosing a depth.
 
@@ -1244,6 +1259,20 @@ in categorical columns) are treated, at fit and at prediction time.
    most accurate routing when attributes are correlated; you pay a full
    surrogate search at every node.
 
+``"learned_direction"`` (XGBoost's sparsity-aware split finding; Chen & Guestrin, 2016)
+   Every split learns where missing values go. Each candidate binary
+   threshold is scored twice, with the node's missing cases in the left and
+   in the right child, and the split of the known from the missing cases is a
+   candidate as well; the best of all decides both the threshold and the
+   *default branch*. For a categorical split the missing cases join the group
+   where they score best. A split that saw no missing value sends them left,
+   or right when the attribute had missing values elsewhere in the training
+   data (XGBoost's convention). Missingness that carries information (values
+   missing *not* at random) is used directly; you pay two scorings per
+   threshold. It is the missing value component of the ``xgboost`` ensemble
+   presets, and with it a Newton tree reproduces an XGBoost tree
+   (``tree_method="exact"``) on data with missing values.
+
 .. figure:: ../_static/figures/trees/missing_values.png
    :alt: Accuracy against the share of missing values for the four strategies;
          surrogate splits stay highest, C4.5 fractional cases fall most at high
@@ -1274,9 +1303,9 @@ in categorical columns) are treated, at fit and at prediction time.
 
 Pitfalls: a model trained with ``missing_values="error"`` also refuses missing
 values at prediction; choose a strategy if they can occur later. If values are
-missing *not* at random (missingness depends on the class), encoding
-"missing" as its own category or adding an indicator column often beats all
-four strategies.
+missing *not* at random (missingness depends on the class), use
+``"learned_direction"``, or encode "missing" as its own category or add an
+indicator column; the other strategies cannot use the missingness itself.
 
 
 Label leaves
@@ -1420,6 +1449,15 @@ of its error; they differ in that estimate.
    the scale of the split evaluation; it always removes roughly that share of
    the lowest splits, whether they are noise or not.
 
+``"critical_gain"`` (XGBoost; Chen & Guestrin, 2016)
+   Critical value pruning with a fixed critical value: bottom-up, a node whose
+   children are all leaves is collapsed when its split score is below
+   ``critical_gain`` (default 0; searched 0, 0.1, 1). Collapsing cascades
+   upwards, so a weak split survives when a split below it is strong. With
+   ``newton_gain`` this is XGBoost's ``gamma`` (``min_split_loss``) with
+   exact splits; ``min_gain`` applies the same threshold during growth, which
+   is how XGBoost's histogram method uses ``gamma``.
+
 ``"fisher"`` (CCPDT; Liu et al., 2010)
    Bottom-up. A node whose children are all leaves is collapsed when its
    branch x class table is not significant at ``pruning_alpha`` (default
@@ -1506,20 +1544,65 @@ statistics :math:`(w, wy, wy^2)`. Its components:
     count targets (``y`` must be non-negative with a positive sum; a branch
     whose mean target is 0 is not allowed);
   * ``"anova_f"``: :math:`-\log_{10} p` of the one-way ANOVA F test of the
-    branch means (CHAID for continuous targets).
+    branch means (CHAID for continuous targets);
+  * ``"newton_gain"`` (XGBoost; Chen & Guestrin, 2016): for gradient
+    boosting. A tree fitted with weights :math:`h_i` (second derivatives of
+    the loss) and targets :math:`-g_i/h_i` (:math:`g_i` the first
+    derivatives) has :math:`\sum w = H` and :math:`\sum w y = -G` in every
+    node, and the gain is
 
-* ``leaf_prediction``: ``"mean"`` (default) or ``"median"`` (robust to
-  outliers), or a callable ``f(y, sample_weight)``.
-* ``numerical_split``: ``"binary"``, ``"quantile"``, ``"random"`` (or a
-  list); ``categorical_split``: ``"binary"`` (categories ordered by their mean
+    .. math::
+
+       \frac{T(G_L)^2}{H_L + \lambda} + \frac{T(G_R)^2}{H_R + \lambda}
+       - \frac{T(G)^2}{H + \lambda},
+
+    with :math:`\lambda` = ``reg_lambda`` and :math:`T` the soft threshold by
+    ``reg_alpha`` (L1). As in the xgboost package it has no factor 1/2, and it
+    is an absolute loss reduction, not one per unit of node weight. Without
+    regularization it is the squared-error reduction, so the tree equals the
+    ``"squared_error"`` tree.
+
+* ``leaf_prediction``: ``"mean"`` (default), ``"median"`` (robust to
+  outliers), ``"newton"`` (the Newton step :math:`-T(G)/(H + \lambda)`, the
+  mean when ``reg_lambda = reg_alpha = 0``), or a callable
+  ``f(y, sample_weight)``.
+* ``numerical_split``: ``"binary"``, ``"quantile"``, ``"binned"``,
+  ``"random"`` (or a list); ``categorical_split``: ``"binary"`` (categories ordered by their mean
   target, exact for squared error) or ``"multiway"``.
 * ``attribute_selection``: None, ``"random"``, ``"guide"`` (curvature tests
   on the signs of the residuals) or ``"permutation"``; ``missing_values``: as
   for the classifier.
 * ``pruning``: None, ``"reduced_error"``, ``"cost_complexity"``,
-  ``"cv_cost_complexity"`` or ``"optimal_size"``, with squared error as the
-  error measure.
+  ``"cv_cost_complexity"``, ``"optimal_size"`` (with squared error as the
+  error measure) or ``"critical_gain"``.
 * Stop criteria as for the classifier; ``stop_alpha`` uses the ANOVA F test.
+* ``monotonic_cst``: one value per feature, ``1`` (predictions may only
+  increase with the feature), ``-1`` (only decrease) or ``0`` (free), as in
+  scikit-learn's and LightGBM's histogram boosting. A split on a constrained
+  feature is kept only if its child values are in the right order; the
+  children are then bounded by the midpoint of the two values, so every leaf
+  below respects the constraint. Numerical features with ``"binary"`` or
+  ``"binned"`` splits and the ``"mean"`` or ``"newton"`` leaf only; not with
+  oblique or oblivious trees. An ensemble of such trees is monotonic too.
+* ``oblivious=True``: CatBoost's symmetric (oblivious) trees. All nodes of a
+  level share one split, chosen by the summed gain over the level, so a tree
+  of depth :math:`d` is a table of :math:`2^d` leaves indexed by :math:`d`
+  binary tests. Needs ``max_depth``; not with ``max_leaf_nodes`` or oblique
+  splits. Oblivious trees are weak alone, but very regular and fast to
+  evaluate, and a good member of a boosted ensemble.
+
+With ``criterion="newton_gain"``, ``leaf_prediction="newton"``,
+``min_weight_leaf`` (``min_child_weight``) and ``pruning="critical_gain"``
+(``gamma``), one tree of XGBoost with ``tree_method="exact"`` is reproduced
+to its float32 precision:
+
+.. code-block:: python
+
+   tree = WhiBoTreeRegressor(criterion="newton_gain", leaf_prediction="newton",
+                             reg_lambda=1.0, min_weight_leaf=1, max_depth=6,
+                             pruning="critical_gain", critical_gain=0.0)
+   # equals xgboost.XGBRegressor(n_estimators=1, tree_method="exact",
+   #                             learning_rate=1, base_score=0) on the same data
 
 .. code-block:: python
 
@@ -1534,10 +1617,11 @@ statistics :math:`(w, wy, wy^2)`. Its components:
        reg = WhiBoTreeRegressor(**kw)
        print(kw, cross_val_score(reg, X, y, cv=5, scoring="r2").mean().round(3))
 
-The regressor has no ``remove_insignificant``, ``leaf_label``,
-``class_weight`` or ``engine`` parameter, and the classification-only
+The regressor has no ``remove_insignificant``, ``leaf_label`` or
+``class_weight`` parameter, and the classification-only
 components (``multiway_mdl``, ``chaid``, the significance-based attribute
-selections and the PEP, EBP, minimum error, critical value and Fisher pruning)
+selections and the PEP, EBP, minimum error, critical value (by quantile) and Fisher
+pruning)
 are not available.
 
 
@@ -1761,9 +1845,15 @@ Speed
 * The binary numerical split search is the hot loop. With numba installed
   (``pip install pywhibo[fast]``), ``engine="auto"`` uses a compiled,
   multi-threaded kernel for the ``information_gain``, ``gain_ratio``,
-  ``gini``, ``chi_square`` and ``distance`` evaluations; both engines build
-  the same trees. Other evaluations and split components use NumPy.
+  ``gini``, ``chi_square`` and ``distance`` evaluations, and in the
+  regression tree for ``squared_error``, ``friedman_mse`` and ``newton_gain``
+  (with ``min_weight_leaf``, ``reg_lambda`` and ``reg_alpha``); both engines
+  build the same trees. Other evaluations and split components use NumPy.
+  Gradient boosting fits hundreds of regression trees, so it gains most: the
+  ``xgboost`` ensemble preset (100 rounds, 20 000 x 20) takes about 11 s
+  instead of 53 s, and the ``gbm`` preset about 6 s instead of 25 s.
 * ``numerical_split="quantile"`` reduces the candidates on large nodes;
+  ``"binned"`` computes the bins once per tree and searches histograms;
   ``attribute_selection="significance"`` searches one attribute per node.
 * ``categorical_split="binary"`` is exponential up to
   ``max_exhaustive_categories``; lower it for attributes with many categories.
@@ -1837,6 +1927,8 @@ References
   Computing* 2(2):63-73.
 * Cestnik, B. (1990). Estimating probabilities: a crucial task in machine
   learning. *ECAI*, pp. 147-149.
+* Chen, T., Guestrin, C. (2016). XGBoost: a scalable tree boosting system.
+  *KDD*, pp. 785-794.
 * Cieslak, D. A., Chawla, N. V. (2008). Learning decision trees for
   unbalanced data. *ECML PKDD*.
 * Cieslak, D. A., Hoens, T. R., Chawla, N. V., Kegelmeyer, W. P. (2012).

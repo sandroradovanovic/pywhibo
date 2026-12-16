@@ -94,3 +94,52 @@ def test_extract_component_rules(results):
                                   dataset="numeric")
     assert set(gap.frame["label"]) <= {"group_1", "group_2"}
     assert gap.accuracy >= 0.5
+
+
+# ---------------------------------------------------------------------------
+# Named algorithms and presets
+# ---------------------------------------------------------------------------
+
+
+def test_preset_algorithms_lists_all_presets():
+    from pywhibo import (
+        WhiBoEnsembleClassifier,
+        WhiBoEnsembleRegressor,
+        WhiBoRuleClassifier,
+    )
+    from pywhibo.ensemble import ENSEMBLE_PRESETS, REGRESSION_PRESETS
+    from pywhibo.experiments import preset_algorithms
+
+    assert list(preset_algorithms(WhiBoEnsembleClassifier)) == list(ENSEMBLE_PRESETS)
+    assert list(preset_algorithms(WhiBoEnsembleRegressor)) == list(REGRESSION_PRESETS)
+    assert "ripper" in preset_algorithms(WhiBoRuleClassifier)
+    algs = preset_algorithms(WhiBoEnsembleRegressor, ["gbm", "xgboost"], n_estimators=7)
+    assert all(est.n_estimators == 7 for est in algs.values())
+    with pytest.raises(TypeError, match="from_preset"):
+        preset_algorithms(int)
+
+
+def test_experiment_over_boosting_presets():
+    from sklearn.datasets import make_friedman1
+
+    from pywhibo import WhiBoEnsembleRegressor
+    from pywhibo.experiments import preset_algorithms
+
+    algs = preset_algorithms(WhiBoEnsembleRegressor, ["bagging", "gbm", "xgboost"],
+                             n_estimators=10, random_state=0)
+    data = {"f1": make_friedman1(200, random_state=0), "f1b": make_friedman1(200, random_state=1)}
+    results = run_component_experiment(data, estimator=algs, scoring="r2")
+    assert results.names == ["bagging", "gbm", "xgboost"]
+    assert results.scores.shape == (2, 3, 5, 2) and np.isfinite(results.scores).all()
+    summary = results.to_frame()
+    assert summary.loc["xgboost", "reweighting"] == "newton"
+    assert summary.loc["xgboost", "base_estimator__criterion"] == "newton_gain"
+    assert summary.loc["gbm", "base_estimator"] == "WhiBoTreeRegressor"
+
+    grid = run_component_experiment(data, estimator=algs, param_grid={"learning_rate": [0.1, 1.0]},
+                                    scoring="r2")
+    assert len(grid.names) == 6 and "gbm (learning_rate=0.1)" in grid.names
+    rules = extract_component_rules(grid, target="mean_score")
+    assert rules.accuracy > 0
+    with pytest.raises(ValueError, match="empty"):
+        run_component_experiment(data, estimator={})

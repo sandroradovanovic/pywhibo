@@ -7,9 +7,9 @@ which training cases each member sees (**instance sampling**), which features it
 sees (**feature sampling**), how case weights change between members
 (**instance reweighting**, i.e. boosting), how member outputs become one
 prediction (**combination**) and which members are kept (**ensemble pruning**).
-Bagging, Random Forest, AdaBoost, the Random Subspace Method, Rotation Forest
-and balanced bagging are particular choices, and every other combination is a
-valid ensemble too.
+Bagging, Random Forest, AdaBoost, the Random Subspace Method, Rotation Forest,
+balanced bagging and gradient boosting (scikit-learn's and XGBoost's) are
+particular choices, and every other combination is a valid ensemble too.
 
 Members default to :class:`~pywhibo.WhiBoTreeClassifier`, so the ensemble and
 its base algorithm can be designed together from components. Any scikit-learn
@@ -300,10 +300,15 @@ classic AdaBoost.
    concentrates the weight on the cases near the class boundary and on
    mislabelled cases.
 
+The gradient steps ``gradient``, ``treeboost`` and ``newton`` are reweighting
+components too: they turn the ensemble into gradient boosting of regression
+trees and are described in :doc:`gradient_boosting`.
+
 **How to choose**: ``None`` with bagging/feature sampling for robust,
 parallel ensembles; ``adaboost`` with stumps or shallow trees (``max_depth`` 1-3)
-on clean data; ``samme_r`` with a probabilistic base learner. Lower the
-``learning_rate`` and raise ``n_estimators`` together.
+on clean data; ``samme_r`` with a probabilistic base learner; a gradient step
+(``treeboost``, ``newton``) for the most accurate model on tabular data. Lower
+the ``learning_rate`` and raise ``n_estimators`` together.
 
 
 Combination (``combination``)
@@ -314,8 +319,8 @@ Each member's output is a vector of class probabilities (one-hot for members
 without ``predict_proba``).
 
 ``"auto"`` (default)
-   ``average_proba`` without boosting, ``weighted_vote`` with ``adaboost`` and
-   ``log_proba_sum`` with ``samme_r``.
+   ``average_proba`` without boosting, ``weighted_vote`` with ``adaboost``,
+   ``log_proba_sum`` with ``samme_r`` and ``additive`` with a gradient step.
 
 ``majority_vote`` (Breiman, 1996)
    Each member votes for its most probable class; the ensemble probability is
@@ -504,7 +509,7 @@ Interactions between components
   when they support it. With boosting, members without ``sample_weight`` are
   trained on weighted resamples.
 
-The ensemble is a classifier only. Invalid component names raise ``ValueError``
+For regression, see :ref:`ensemble-regression` below. Invalid component names raise ``ValueError``
 listing the available components; ``n_estimators`` must be an integer >= 1,
 ``pruning_fraction`` in (0, 1], ``learning_rate`` > 0 and ``stacking_cv`` an
 integer >= 2.
@@ -591,9 +596,13 @@ Practical guidance
 Data preparation
 ~~~~~~~~~~~~~~~~
 
-The ensemble passes the data to its members as a float matrix. It **rejects
-missing values and string columns**, even when the base tree could handle them:
-impute and encode first, for example in a pipeline.
+The ensemble passes the data to its members as a float matrix, so string
+columns must be encoded first. **Missing values** are passed on when the base
+estimator accepts them (for example a WhiBo tree with
+``missing_values="learned_direction"``, as in the ``xgboost`` presets) and the
+feature sampling is not ``rotation`` (a rotation would spread one missing value
+over every rotated feature); otherwise they are rejected: impute first, for
+example in a pipeline.
 
 .. code-block:: python
 
@@ -653,8 +662,9 @@ Searching the component space
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 :func:`~pywhibo.ensemble_component_grid` returns 4 instance sampling x 3 feature
-sampling x 3 reweighting x 5 combination x 4 pruning = 720 algorithms. Narrow it
-before a grid search:
+sampling x 3 reweighting x 5 combination x 4 pruning = 720 algorithms (the
+gradient steps are left out: they fix the combination and allow no pruning).
+Narrow it before a grid search:
 
 .. code-block:: python
 
@@ -709,6 +719,36 @@ Common errors and surprises
   SAMME.R-boosted.
 
 
+.. _ensemble-regression:
+
+Regression ensembles
+--------------------
+
+:class:`~pywhibo.WhiBoEnsembleRegressor` is the regression counterpart. Its
+members default to :class:`~pywhibo.WhiBoTreeRegressor`, and it shares instance
+sampling (``none``, ``bootstrap``, ``subsample``) and feature sampling with the
+classifier. With ``reweighting=None`` the members are independent and
+``combination`` is ``"average"`` (default) or ``"median"``; ``oob_score_`` is
+the out-of-bag :math:`R^2`. The presets ``bagging``, ``random_forest``,
+``random_subspace`` and ``rotation_forest`` exist for regression too.
+
+.. code-block:: python
+
+   from pywhibo import WhiBoEnsembleRegressor
+
+   forest = WhiBoEnsembleRegressor.from_preset("random_forest", n_estimators=100)
+
+
+Gradient boosting
+-----------------
+
+When *reweight instances* is a **gradient step** (``gradient``, ``treeboost``
+or ``newton``), both ensembles are gradient boosting machines: every member is
+a regression tree fitted to the derivatives of a loss, and the members are
+added up. Friedman's GBM, stochastic GBM, XGBoost, DART, LightGBM and CatBoost
+are presets. Gradient boosting has its own page: :doc:`gradient_boosting`.
+
+
 References
 ----------
 
@@ -718,11 +758,17 @@ References
   30:927-961.
 * Chen, C., Liaw, A., Breiman, L. (2004). Using random forest to learn
   imbalanced data. Technical Report 666, Department of Statistics, UC Berkeley.
+* Chen, T., Guestrin, C. (2016). XGBoost: a scalable tree boosting system.
+  *KDD*, pp. 785-794.
 * Freund, Y., Schapire, R. E. (1997). A decision-theoretic generalization of
   on-line learning and an application to boosting. *Journal of Computer and
   System Sciences* 55:119-139.
 * Friedman, J., Hastie, T., Tibshirani, R. (2000). Additive logistic regression:
   a statistical view of boosting. *Annals of Statistics* 28:337-407.
+* Friedman, J. H. (2001). Greedy function approximation: a gradient boosting
+  machine. *Annals of Statistics* 29:1189-1232.
+* Friedman, J. H. (2002). Stochastic gradient boosting. *Computational
+  Statistics & Data Analysis* 38:367-378.
 * Ho, T. K. (1998). The random subspace method for constructing decision
   forests. *IEEE Transactions on Pattern Analysis and Machine Intelligence*
   20:832-844.
@@ -745,3 +791,5 @@ Component reference
 -------------------
 
 .. include:: ../generated/components_ensemble.rst
+
+.. include:: ../generated/components_ensemble_regression.rst

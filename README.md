@@ -22,7 +22,7 @@ algorithms are one parameter away. Every estimator is a regular scikit-learn est
 | Decision trees | `WhiBoTreeClassifier`, `WhiBoTreeRegressor` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/01_trees.pdf) |
 | Clustering | `WhiBoClustering` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/02_clustering.pdf) |
 | Rule induction (separate-and-conquer) | `WhiBoRuleClassifier` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/03_rules.pdf) |
-| Ensembles | `WhiBoEnsembleClassifier` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/04_ensembles.pdf) |
+| Ensembles | `WhiBoEnsembleClassifier`, `WhiBoEnsembleRegressor` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/04_ensembles.pdf) |
 | Nearest neighbours | `WhiBoKNNClassifier`, `WhiBoKNNRegressor` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/05_neighbors.pdf) |
 | Bayesian network classifiers | `WhiBoBayesClassifier` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/06_bayes.pdf) |
 
@@ -59,18 +59,18 @@ Runnable examples are in [examples/](examples/); the Sphinx documentation is in
 |---|---|---|
 | Remove insignificant attributes | `remove_insignificant` | `None`, `"chi2_anova"`, `SignificanceFilter(...)` |
 | Select attribute | `attribute_selection` | `None` (joint search), `"significance"` (QUEST), `"guide"` (GUIDE curvature tests), `"ctree"` (conditional inference), `"permutation"` (Frank & Witten permutation tests), `"random"` (Random Forest, `max_features`) |
-| Create split (numerical) | `numerical_split` | `"binary"`, `"quantile"`, `"random"` (Extra-Trees), `"multiway_mdl"` (Fayyad-Irani), `"chaid"`, a list |
+| Create split (numerical) | `numerical_split` | `"binary"`, `"quantile"`, `"binned"` (global histograms, XGBoost `hist`/LightGBM), `"random"` (Extra-Trees), `"multiway_mdl"` (Fayyad-Irani), `"chaid"`, a list |
 | Create split (oblique) | `oblique_split` | `None` (axis-parallel), `"oc1"` (OC1), `"cart_lc"` (CART-LC), `"householder"` (HHCART), `"lda"`, `"logistic"`, `"random_projection"` (Forest-RC/SPORF); `max_oblique_features`, `oblique_trials` |
 | Create split (categorical) | `categorical_split` | `"binary"` (CART), `"multiway"` (ID3/C4.5), `"significant"` (CHAID), `"pca_ordering"` (Coppersmith et al.), `"all"`, a list |
 | Evaluate split | `split_evaluation` | `"information_gain"`, `"gain_ratio"`, `"gini"`, `"chi_square"`, `"distance"` (Mantaras), `"hellinger"` (HDDT), `"ccp"`, `"ccp_gini"` (CCPDT), `"twoing"`, `"dkm"`, `"g_statistic"`, `"kolmogorov_smirnov"`, `"misclassification"`, `"tsallis"`, `"renyi"` (`entropy_order`), `"grassberger"`, `"asymmetric_entropy"`, `"auc"` (AUCsplit), `"bayes"` (Buntine) |
-| Handle missing values | `missing_values` | `"error"`, `"impute"`, `"majority"`, `"c45"` (fractional cases), `"surrogate"` (CART) |
-| Stop criteria | `max_depth`, `min_samples_split`, `min_samples_leaf`, `min_gain`, `stop_alpha`, `max_leaf_nodes` (best-first), `max_purity` | |
+| Handle missing values | `missing_values` | `"error"`, `"impute"`, `"majority"`, `"c45"` (fractional cases), `"surrogate"` (CART), `"learned_direction"` (XGBoost) |
+| Stop criteria | `max_depth`, `min_samples_split`, `min_samples_leaf`, `min_weight_leaf`, `min_gain`, `stop_alpha`, `max_leaf_nodes` (best-first), `max_purity` | |
 | Label leaf | `leaf_label` | `"majority"`, `"laplace"`, `"m_estimate"`, `"naive_bayes"` (NBTree), `"logistic"` (LMT) |
-| Prune tree | `pruning` | `None`, `"pessimistic"`, `"error_based"` (C4.5), `"reduced_error"`, `"cost_complexity"`, `"cv_cost_complexity"` (CART, 1-SE), `"minimum_error"`, `"critical_value"`, `"fisher"` (CCPDT), `"mdl"`, `"optimal_size"` (OPT, `pruning_leaves`) |
+| Prune tree | `pruning` | `None`, `"pessimistic"`, `"error_based"` (C4.5), `"reduced_error"`, `"cost_complexity"`, `"cv_cost_complexity"` (CART, 1-SE), `"minimum_error"`, `"critical_value"`, `"critical_gain"` (XGBoost gamma), `"fisher"` (CCPDT), `"mdl"`, `"optimal_size"` (OPT, `pruning_leaves`) |
 
 Both trees accept `sample_weight`; the classifier also takes `class_weight`. The
 regressor uses `criterion` (`"squared_error"`, `"friedman_mse"`, `"poisson"`,
-`"anova_f"`) and `leaf_prediction` (`"mean"`, `"median"`), with the same split, missing
+`"anova_f"`, `"newton_gain"`) and `leaf_prediction` (`"mean"`, `"median"`, `"newton"`), with the same split, missing
 value, stop and pruning components where they make sense (oblique splits: `"cart_lc"`,
 `"oc1"`, `"linear"`, `"random_projection"`; attribute selection: `"guide"`, `"permutation"`;
 pruning: `"optimal_size"`).
@@ -165,16 +165,42 @@ optimization phase are simplified; FOIL is propositional.
 
 | Sub-problem | Parameter | Components |
 |---|---|---|
-| Sample instances | `sampling` | `"none"`, `"bootstrap"`, `"subsample"`, `"balanced_bootstrap"` |
+| Sample instances | `sampling` | `"none"`, `"bootstrap"`, `"subsample"`, `"balanced_bootstrap"`, `"goss"` (LightGBM; gradient boosting) |
 | Sample features | `feature_sampling` | `None`, `"random_subspace"`, `"rotation"` (Rotation Forest) |
-| Reweight instances | `reweighting` | `None`, `"adaboost"` (SAMME), `"samme_r"` |
-| Combine members | `combination` | `"majority_vote"`, `"weighted_vote"`, `"average_proba"`, `"log_proba_sum"`, `"stacking"` |
+| Reweight instances | `reweighting` | `None`, `"adaboost"` (SAMME), `"samme_r"`, gradient steps `"gradient"`, `"treeboost"`, `"newton"` |
+| Combine members | `combination` | `"majority_vote"`, `"weighted_vote"`, `"average_proba"`, `"log_proba_sum"`, `"stacking"`, `"additive"` (gradient steps) |
 | Prune ensemble | `ensemble_pruning` | `None`, `"accuracy_ordering"`, `"kappa"`, `"reduce_error"` |
+| Boost (gradient boosting) | `boosting` | `"plain"`, `"dart"` (dropouts), `"ordered"` (CatBoost) |
 
 Members default to `WhiBoTreeClassifier`; any scikit-learn classifier works. Presets:
 `bagging`, `random_forest`, `adaboost`, `random_subspace`, `rotation_forest`,
-`balanced_bagging`. A true per-node Random Forest is
+`balanced_bagging`, `gbm`, `stochastic_gbm`, `xgboost`, `dart`, `lightgbm`, `catboost`. A true per-node Random Forest is
 `WhiBoEnsembleClassifier.from_preset("bagging", base_params={"attribute_selection": "random"})`.
+
+With a gradient step the classifier is a gradient boosting classifier of regression trees
+(`loss` `"log_loss"`, `"softprob"` or `"exponential"`); its `gbm` and `xgboost` presets
+reproduce scikit-learn's `GradientBoostingClassifier` and `XGBClassifier(tree_method="exact")`
+on continuous data.
+
+`WhiBoEnsembleRegressor` shares the sampling components and adds **gradient boosting**:
+`reweighting="gradient"` (Friedman's gradient boosting), `"treeboost"` (with leaf line
+search, as in scikit-learn) or `"newton"` (second-order, as in XGBoost), with `loss`
+`"squared_error"`, `"absolute_error"`, `"huber"`, `"quantile"` or `"poisson"`. Presets
+`gbm`, `stochastic_gbm` and `xgboost` reproduce scikit-learn's `GradientBoostingRegressor`
+and `XGBRegressor(tree_method="exact")` on continuous data. The `dart`, `lightgbm` and
+`catboost` presets assemble the components of DART, LightGBM (leaf-wise trees, histogram
+splits, GOSS) and CatBoost (oblivious trees, ordered boosting); the regression tree adds
+`monotonic_cst` and `oblivious=True`. Every other combination (rotated features with Newton
+steps, Huber loss with random subspaces, LightGBM trees with ordered boosting, ...) is one
+parameter away; see the
+[gradient boosting guide](https://pywhibo.readthedocs.io/en/latest/user_guide/gradient_boosting.html):
+
+```python
+from pywhibo import WhiBoEnsembleRegressor
+
+reg = WhiBoEnsembleRegressor.from_preset("xgboost", loss="huber",
+                                         feature_sampling="rotation").fit(X, y)
+```
 
 ## Nearest neighbours: `WhiBoKNNClassifier`, `WhiBoKNNRegressor`
 
@@ -284,16 +310,21 @@ WhiBoTreeClassifier(split_evaluation=purity_gain)
   * Trees support them through `missing_values`; the default `"error"` refuses them.
   * Bayesian classifiers skip them when counting.
   * Rule conditions are never satisfied by a missing value.
-  * Clustering, kNN and ensembles need complete data. Ensemble members get a float
-    matrix, so categorical columns must be encoded first.
+  * Clustering and kNN need complete data. Ensembles accept missing values when their
+    members do (for example `missing_values="learned_direction"`, used by the `xgboost`
+    presets). Ensemble members get a float matrix, so categorical columns must be
+    encoded first.
 * **Clustering:** with `max_clusters` set, `n_clusters` is the *minimum* and
   `n_clusters_` may be larger. `cluster_centers_` live in the normalized space, and
   `inertia_` is the sum of distances (not squared distances as in `KMeans`).
 * **Speed:**
   * With numba installed (`pip install pywhibo[fast]`), the binary numerical split
-    search of the ID3, C4.5, CART, CHAID and Mantaras evaluations runs in a compiled,
-    multi-threaded kernel (`engine="auto"`). Fitting 20 000 x 20 then takes about
-    0.25 s, against 0.5 s for scikit-learn and 1.3 s for the NumPy engine.
+    search of the ID3, C4.5, CART, CHAID and Mantaras evaluations, and of the
+    regression tree's `squared_error`, `friedman_mse` and `newton_gain`, runs in a
+    compiled, multi-threaded kernel (`engine="auto"`). Fitting 20 000 x 20 then takes
+    about 0.25 s, against 0.5 s for scikit-learn and 1.3 s for the NumPy engine. The
+    gradient boosting presets gain about 5x (`gbm`, 100 rounds on 20 000 x 20: 6 s,
+    against 11 s for scikit-learn's `GradientBoostingRegressor`).
   * Both engines build identical trees, also with sample weights.
   * The first fit compiles the kernel (about 5 s, once; cached on disk).
   * For clustering, numba runs the `"online"` and `"medoid"` updates.

@@ -822,6 +822,16 @@ def quantile_numerical_split(values, stats, criterion, min_leaf, n_quantiles=32,
                               _snap(values, np.floor(q * n).astype(np.intp)))
 
 
+def binned_numerical_split(values, stats, criterion, min_leaf, n_quantiles=32, **_):
+    """Best threshold among bin edges (XGBoost ``hist`` / LightGBM histogram trees).
+
+    The trees compute the edges once per tree from the whole training sample
+    (at most ``n_quantiles`` bins per feature) and score every node from bin
+    histograms; called on its own, it bins the node's values.
+    """
+    return quantile_numerical_split(values, stats, criterion, min_leaf, n_quantiles=n_quantiles)
+
+
 def random_numerical_split(values, stats, criterion, min_leaf, rng=None, **_):
     """One threshold drawn uniformly between the node's minimum and maximum (Extra-Trees)."""
     if len(values) < 2 or values[0] == values[-1]:
@@ -955,6 +965,16 @@ NUMERICAL_SPLIT.add(
     source="Histogram trees (SLIQ/LightGBM style)",
     reference="Mehta, Agrawal & Rissanen (1996), EDBT; Ke et al. (2017), NeurIPS.",
     search={"n_quantiles": [8, 16, 32, 64]},
+)
+NUMERICAL_SPLIT.add(
+    "binned", binned_numerical_split, ("hist", "global_histogram", "xgboost_hist"),
+    description="Best binary threshold among global bin edges: at most n_quantiles bins per "
+                "feature, computed once per tree from the training sample (midpoints between "
+                "distinct values, at quantiles when there are more values than bins); every "
+                "node is scored from bin histograms, without sorting.",
+    source="XGBoost hist / LightGBM", reference="Ke et al. (2017), LightGBM: a highly efficient "
+    "gradient boosting decision tree, NeurIPS; Chen & Guestrin (2016), KDD, pp. 785-794.",
+    search={"n_quantiles": [32, 64, 255]},
 )
 NUMERICAL_SPLIT.add(
     "random", random_numerical_split, ("extra", "extra_trees", "r"),
@@ -1353,6 +1373,15 @@ MISSING_VALUES.add(
     description="Scores scaled by the known fraction; cases with a missing value go down every "
                 "branch with fractional weights, at fit and at prediction.",
     source="C4.5", reference="Quinlan (1993), C4.5: Programs for Machine Learning.",
+)
+MISSING_VALUES.add(
+    "learned_direction", "learned_direction", ("sparsity_aware", "default_direction"),
+    description="Every split learns the branch for missing values: each candidate is scored "
+                "with the missing values in each branch, and the split of the known from the "
+                "missing values is a candidate too. Splits that saw no missing value send "
+                "them left (right when the feature had missing values in training).",
+    source="XGBoost", reference="Chen & Guestrin (2016), XGBoost: a scalable tree boosting "
+                                "system, KDD, pp. 785-794.",
 )
 MISSING_VALUES.add(
     "surrogate", "surrogate", ("surrogates", "cart"),

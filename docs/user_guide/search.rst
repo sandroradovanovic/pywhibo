@@ -22,6 +22,21 @@ By default the search space comes from the catalogue
 (:func:`~pywhibo.search_space_from_catalogue`); pass ``search_space`` to
 restrict it.
 
+An estimator can tie sub-problems together in its space. In the ensembles,
+the gradient boosting steps (``gradient``, ``treeboost``, ``newton``) are
+alleles of *reweight instances* that carry ``learning_rate`` and ``loss``; the
+classifier's combination and ensemble pruning are nested under the other
+reweighting alleles, because a boosted sum is always additive and never
+pruned. A search therefore chooses between bagging, AdaBoost and gradient
+boosting and only builds valid ensembles:
+
+.. code-block:: python
+
+   from pywhibo import ComponentSearchCV, WhiBoEnsembleRegressor
+
+   search = ComponentSearchCV(WhiBoEnsembleRegressor(n_estimators=50, random_state=0),
+                              scoring="r2", random_state=0).fit(X, y)
+
 Which search to use
 -------------------
 

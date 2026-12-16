@@ -117,6 +117,40 @@ def balanced_bootstrap(y, rng, max_samples=1.0):
     return np.concatenate(parts)
 
 
+def goss(y, rng, max_samples=1.0, *, gradients=None, hessians=None, top_rate=0.2,
+         other_rate=0.1, iteration=None, learning_rate=None):
+    """Gradient-based one-side sampling (LightGBM; Ke et al., 2017).
+
+    Keeps the ``top_rate`` share of cases with the largest ``|g h|`` (summed over the
+    outputs) and draws ``other_rate`` of all cases from the rest, whose weights are
+    multiplied by ``(1 - top_rate) / other_rate`` so that the gradient sums stay unbiased.
+    As in LightGBM, the first ``1 / learning_rate`` rounds use every case. Needs the
+    gradients, i.e. a gradient boosting step. Returns ``(indices, weight_multipliers)``.
+    """
+    if gradients is None:
+        raise ValueError("sampling='goss' samples by gradient: use it with a gradient boosting "
+                         "step (reweighting='gradient', 'treeboost' or 'newton').")
+    n = len(y)
+    everything = np.arange(n)
+    if iteration is not None and learning_rate and iteration < int(1.0 / learning_rate):
+        return everything, np.ones(n)
+    top_k, other_k = int(n * top_rate), int(n * other_rate)
+    if other_k < 1 or top_k + other_k >= n:
+        return everything, np.ones(n)
+    g = np.asarray(gradients, dtype=float).reshape(n, -1)
+    h = np.ones_like(g) if hessians is None else np.asarray(hessians, dtype=float).reshape(n, -1)
+    score = np.abs(g * h).sum(axis=1)
+    order = np.argsort(-score, kind="mergesort")
+    other = rng.choice(order[top_k:], size=other_k, replace=False)
+    idx = np.sort(np.concatenate([order[:top_k], other]))
+    amplify = np.ones(n)
+    amplify[other] = (n - top_k) / other_k
+    return idx, amplify[idx]
+
+
+goss.gradient_based = True
+
+
 SAMPLING = Registry("sample instances", family="ensemble", parameter="sampling")
 SAMPLING.add(
     "none", no_sampling, ("all", "!"),
@@ -141,6 +175,15 @@ SAMPLING.add(
     source="Balanced Random Forest",
     reference="Chen, Liaw & Breiman (2004), Tech. Rep. 666, Dept. of Statistics, UC Berkeley.",
     search={"max_samples": [0.5, 1.0]},
+)
+SAMPLING.add(
+    "goss", goss, ("gradient_one_side", "lightgbm_goss"),
+    description="Gradient-based one-side sampling: keep the cases with the largest gradients "
+                "(top_rate) and a random share of the rest (other_rate), up-weighted to stay "
+                "unbiased. Gradient boosting only.",
+    source="LightGBM", reference="Ke et al. (2017), LightGBM: a highly efficient gradient "
+                                 "boosting decision tree, NeurIPS, pp. 3146-3154.",
+    search={"top_rate": [0.1, 0.2, 0.3], "other_rate": [0.05, 0.1, 0.2]},
 )
 
 

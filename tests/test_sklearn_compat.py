@@ -49,6 +49,7 @@ ESTIMATORS = [
 if _numba.AVAILABLE:
     ESTIMATORS += [
         WhiBoTreeClassifier(engine="numba", split_evaluation="gain_ratio"),
+        WhiBoTreeRegressor(engine="numba", criterion="newton_gain", min_weight_leaf=1.0),
         WhiBoClustering(engine="numba", update="online", distance="cosine"),
         WhiBoClustering(engine="numba", update="medoid", distance="manhattan"),
     ]

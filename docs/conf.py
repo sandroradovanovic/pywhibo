@@ -86,6 +86,7 @@ FAMILIES = {
     "cluster": "Clustering",
     "rules": "Rule induction",
     "ensemble": "Ensembles",
+    "ensemble_regression": "Ensembles (regression and gradient boosting)",
     "neighbors": "Nearest neighbours",
     "bayes": "Bayesian network classifiers",
 }

@@ -9,6 +9,65 @@ listed under **Changed**.
 
 ## [Unreleased]
 
+### Added
+
+- Newton components of the regression tree, the first step towards gradient boosting:
+  `criterion="newton_gain"` (XGBoost's split gain, with `reg_lambda` and `reg_alpha`) and
+  `leaf_prediction="newton"`. With them one tree of XGBoost (`tree_method="exact"`) is
+  reproduced to its float32 precision.
+- `min_weight_leaf` stop criterion in both trees (XGBoost's `min_child_weight` for Newton
+  trees).
+- `pruning="critical_gain"` in both trees: critical value pruning with a fixed critical value
+  `critical_gain` (XGBoost's `gamma` with exact splits).
+- `apply(X)` in both trees: the leaf each sample reaches.
+- `WhiBoEnsembleRegressor`: independent members (bagging, random subspace, rotation forest;
+  average or median) and **gradient boosting**. The *reweight instances* sub-problem takes
+  the gradient steps `"gradient"`, `"treeboost"` (leaf line search) and `"newton"`
+  (second order), with the losses `squared_error`, `absolute_error`, `huber`, `quantile` and
+  `poisson`, `init`, early stopping (`n_iter_no_change`) and `staged_predict`. The presets
+  `gbm`, `stochastic_gbm` and `xgboost` reproduce scikit-learn's `GradientBoostingRegressor`
+  and `XGBRegressor(tree_method="exact")` on continuous data.
+- Gradient boosting in `WhiBoEnsembleClassifier`: the gradient steps as `reweighting`, the
+  losses `log_loss`, `softprob` (XGBoost's multiclass Hessian) and `exponential`, `init`,
+  early stopping, `decision_function`, `staged_predict`, `staged_predict_proba` and
+  `staged_decision_function`. Members are regression trees, one per class and round. The
+  presets `gbm`, `stochastic_gbm` and `xgboost` reproduce scikit-learn's
+  `GradientBoostingClassifier` and `XGBClassifier(tree_method="exact")` on continuous data.
+- `missing_values="learned_direction"` in both trees: XGBoost's sparsity-aware split finding,
+  where every split learns the branch of the missing values. The ensembles accept missing
+  values when their members do (not with `rotation`), and the `xgboost` presets use it; they
+  reproduce XGBoost with missing values in training and in new data.
+- `engine` parameter of `WhiBoTreeRegressor`: with numba installed, a compiled,
+  multi-threaded split search for `squared_error`, `friedman_mse` and `newton_gain`
+  (identical trees; gradient boosting about 5x faster).
+- Components of LightGBM, CatBoost and DART:
+  - `numerical_split="binned"` in both trees: global bin edges (at most `n_quantiles` bins per
+    feature) and histogram split search, as XGBoost's `hist` and LightGBM;
+  - `monotonic_cst` in `WhiBoTreeRegressor` (monotonic predictions; also for boosted
+    ensembles of such trees);
+  - `oblivious=True` in `WhiBoTreeRegressor`: CatBoost's symmetric trees;
+  - `sampling="goss"` (LightGBM's gradient-based one-side sampling, with `top_rate` and
+    `other_rate`) in both ensembles;
+  - a *boost* sub-problem, `boosting="plain"`, `"dart"` (with `drop_rate`, `skip_drop`) or
+    `"ordered"` (CatBoost's ordered boosting), in both ensembles;
+  - presets `lightgbm`, `catboost` and `dart` in both ensembles.
+  The search space nests `goss` and the boosting schemes under the gradient steps.
+- `run_component_experiment` accepts named algorithms (a dict of estimators, each combined
+  with `param_grid`), and `preset_algorithms` builds them from the presets of any WhiBo
+  estimator, so presets such as `gbm` and `xgboost` can be compared with the 5x2cv design.
+  Base estimators are described by their non-default parameters in the summary and rules.
+- `search_space_from_catalogue` lets an estimator restructure its genes; the ensemble
+  classifier nests the combination and ensemble pruning under the non-gradient
+  reweighting components, so searches only build valid ensembles.
+- A *Gradient boosting* user guide page (the idea and mathematics, steps, losses, boosting
+  schemes, GOSS, tree components, presets and how close each is to the original), and a
+  gradient boosting section in the ensembles slide deck.
+
+### Changed
+
+- Best-first growth (`max_leaf_nodes`) and feature importances use an absolute split gain
+  (`newton_gain`) as it is, instead of scaling it by the node size.
+
 ## [0.6.0] - 2026-12-16
 
 ### Added

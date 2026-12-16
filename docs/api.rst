@@ -15,6 +15,7 @@ Estimators
    WhiBoClustering
    WhiBoRuleClassifier
    WhiBoEnsembleClassifier
+   WhiBoEnsembleRegressor
    WhiBoKNNClassifier
    WhiBoKNNRegressor
    WhiBoBayesClassifier
@@ -55,6 +56,7 @@ Experiments
    five_by_two_cv_f_test
    compare_two
    fold_scores
+   preset_algorithms
    run_component_experiment
    extract_component_rules
 

@@ -1,10 +1,11 @@
 """Optional numba-compiled search of numerical binary splits.
 
-Used by :class:`~pywhibo.WhiBoTreeClassifier` when numba is installed
+Used by :class:`~pywhibo.WhiBoTreeClassifier` and
+:class:`~pywhibo.WhiBoTreeRegressor` when numba is installed
 (``pip install pywhibo[fast]``) and the split evaluation is one of the
-built-in components. It returns, for every numerical feature of a node, the
-same best threshold as the NumPy implementation (up to rounding error, which
-the estimator's tie tolerance absorbs).
+built-in components the kernels implement. They return, for every numerical
+feature of a node, the same best threshold as the NumPy implementation (up to
+rounding error, which the estimator's tie tolerance absorbs).
 """
 
 from __future__ import annotations
@@ -26,6 +27,13 @@ CRITERION_IDS = {
     "gini": 2,
     "chi_square": 3,  # the kernel returns the chi-square statistic, see best_numerical_splits
     "distance": 4,
+}
+
+#: Built-in regression criteria the regression kernel implements, by canonical name.
+REGRESSION_CRITERION_IDS = {
+    "squared_error": 0,
+    "friedman_mse": 1,
+    "newton_gain": 2,
 }
 
 _EPS = 1e-12
@@ -126,6 +134,118 @@ if AVAILABLE:
                     best_threshold[fi] = threshold
                     break
         return best_score, best_threshold
+
+
+if AVAILABLE:
+
+    @numba.njit(cache=True, inline="always")
+    def _sdiv(num, den):
+        return num / den if den > 0.0 else 0.0
+
+    @numba.njit(cache=True, inline="always")
+    def _sse(w, wy, wyy):
+        v = wyy - _sdiv(wy * wy, w)
+        return v if v > 0.0 else 0.0
+
+    @numba.njit(cache=True, inline="always")
+    def _newton(w, wy, reg_lambda, reg_alpha):
+        t = wy
+        if reg_alpha != 0.0:
+            a = abs(wy) - reg_alpha
+            t = (1.0 if wy > 0.0 else (-1.0 if wy < 0.0 else 0.0)) * (a if a > 0.0 else 0.0)
+        return _sdiv(t * t, w + reg_lambda)
+
+    @numba.njit(cache=True)
+    def _reg_score(crit, lw, lwy, lwyy, rw, rwy, rwyy, pw, pwy, pwyy, reg_lambda, reg_alpha):
+        # Same operations, in the same order, as the NumPy criteria of _regression.py.
+        if crit == 0:  # squared_error
+            return _sdiv(_sse(pw, pwy, pwyy) - (_sse(lw, lwy, lwyy) + _sse(rw, rwy, rwyy)), pw)
+        if crit == 1:  # friedman_mse
+            diff = _sdiv(lwy, lw) - _sdiv(rwy, rw)
+            return _sdiv(lw * rw * (diff * diff), (lw + rw) * (lw + rw))
+        return ((_newton(lw, lwy, reg_lambda, reg_alpha) + _newton(rw, rwy, reg_lambda, reg_alpha))
+                - _newton(pw, pwy, reg_lambda, reg_alpha))  # newton_gain
+
+    @numba.njit(cache=True, parallel=True)
+    def _reg_kernel(X, idx, features, y, w, parent, min_leaf, min_weight, crit, reg_lambda,
+                    reg_alpha, clamp, rel_tol):
+        n = idx.shape[0]
+        n_features = features.shape[0]
+        best_score = np.full(n_features, -np.inf)
+        best_threshold = np.zeros(n_features)
+        pw, pwy, pwyy = parent[0], parent[1], parent[2]
+        for fi in numba.prange(n_features):
+            j = features[fi]
+            col = np.empty(n)
+            for i in range(n):
+                col[i] = X[idx[i], j]
+            order = np.argsort(col, kind="mergesort")
+            scores = np.full(n - 1, -np.inf)
+            top = -np.inf
+            lw = 0.0
+            lwy = 0.0
+            lwyy = 0.0
+            for t in range(n - 1):
+                o = order[t]
+                wy = w[o] * y[o]
+                lw += w[o]
+                lwy += wy
+                lwyy += wy * y[o]
+                count_left = t + 1.0
+                if count_left < min_leaf or n - count_left < min_leaf:
+                    continue
+                if not col[o] < col[order[t + 1]]:
+                    continue
+                rw = pw - lw
+                rwy = pwy - lwy
+                rwyy = pwyy - lwyy
+                if clamp:
+                    rw = rw if rw > 0.0 else 0.0
+                    rwy = rwy if rwy > 0.0 else 0.0
+                    rwyy = rwyy if rwyy > 0.0 else 0.0
+                if lw < min_weight or rw < min_weight:
+                    continue
+                s = _reg_score(crit, lw, lwy, lwyy, rw, rwy, rwyy, pw, pwy, pwyy,
+                               reg_lambda, reg_alpha)
+                if s == s:  # skip NaN
+                    scores[t] = s
+                    if s > top:
+                        top = s
+            if top == -np.inf:
+                continue
+            tolerance = rel_tol * max(1.0, abs(top))
+            for t in range(n - 1):
+                if scores[t] >= top - tolerance:
+                    lo = col[order[t]]
+                    hi = col[order[t + 1]]
+                    threshold = lo + (hi - lo) / 2.0
+                    if threshold >= hi:
+                        threshold = lo
+                    best_score[fi] = scores[t]
+                    best_threshold[fi] = threshold
+                    break
+        return best_score, best_threshold
+
+
+def best_regression_splits(X, idx, features, y_node, parent, min_leaf, crit_id, rel_tol,
+                           weights=None, min_weight=0.0, reg_lambda=0.0, reg_alpha=0.0,
+                           clamp=False):
+    """Best threshold per feature of a regression node: ``(scores, thresholds)``.
+
+    ``parent`` are the node's statistics ``(sum w, sum w y, sum w y^2)``; ``min_weight``
+    is ``min_weight_leaf`` (on the sum of weights); ``reg_lambda`` and ``reg_alpha`` are
+    used by ``newton_gain``; ``clamp`` keeps the right child's statistics non-negative
+    (as the NumPy search does for non-negative statistics). -inf marks no valid split.
+    """
+    if weights is None:
+        weights = np.ones(len(idx))
+    return _reg_kernel(
+        X, idx.astype(np.intp), features.astype(np.intp),
+        np.ascontiguousarray(y_node, dtype=np.float64),
+        np.ascontiguousarray(weights, dtype=np.float64), parent.astype(np.float64),
+        float(min_leaf), float(min_weight), crit_id, float(reg_lambda), float(reg_alpha),
+        bool(clamp), rel_tol,
+    )
 
 
 def best_numerical_splits(X, idx, features, y_node, parent, min_leaf, crit_id, rel_tol,
