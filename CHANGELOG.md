@@ -25,6 +25,11 @@ listed under **Changed**.
 - Clustering: a *choose representation space* sub-problem, `representation`: `"kernel"`
   (kernel k-means through a Nystroem map, exact with every object a landmark) and
   `"spectral"` (Ng-Jordan-Weiss embedding, with an out-of-sample extension for `predict`).
+- `WhiBoHierarchicalClustering`: agglomerative clustering with a *link clusters* sub-problem
+  (Lance-Williams updates: single, complete, average, weighted, centroid, median, Ward,
+  flexible beta, or a callable) and a *cut the dendrogram* sub-problem (`n_clusters`,
+  `distance_threshold`, `largest_gap`, `mojena`, `evaluation`, `inconsistency`); presets for
+  the classic methods.
 
 ## [0.7.0] - 2026-12-17
 

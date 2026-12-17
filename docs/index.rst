@@ -33,6 +33,7 @@ regular scikit-learn estimator.
 
    user_guide/trees
    user_guide/clustering
+   user_guide/hierarchical
    user_guide/rules
    user_guide/ensembles
    user_guide/gradient_boosting

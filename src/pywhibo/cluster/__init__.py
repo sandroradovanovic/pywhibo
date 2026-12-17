@@ -3,6 +3,7 @@
 from ._adaptive import CLUSTER_SHAPE, FEATURE_WEIGHTING
 from ._clustering import WhiBoClustering, cluster_component_grid
 from ._constraints import CONSTRAINTS
+from ._hierarchical import CUT, LINKAGE, WhiBoHierarchicalClustering
 from ._representation import REPRESENTATION
 from ._components import (
     ASSIGNMENT,
@@ -21,6 +22,7 @@ from ._components import (
 
 __all__ = [
     "WhiBoClustering",
+    "WhiBoHierarchicalClustering",
     "cluster_component_grid",
     "NORMALIZATION",
     "INITIALIZATION",
@@ -38,4 +40,6 @@ __all__ = [
     "CLUSTER_SHAPE",
     "CONSTRAINTS",
     "REPRESENTATION",
+    "LINKAGE",
+    "CUT",
 ]

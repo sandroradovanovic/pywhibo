@@ -145,6 +145,17 @@ model.n_clusters_, model.evaluation_history_
 
 `cluster_component_grid()` is the 1008-algorithm space of Vukićević et al. (2012).
 
+## More clustering families
+
+**Hierarchical clustering: `WhiBoHierarchicalClustering`.** Agglomerative clustering in which
+the linkage is a Lance-Williams update and the dendrogram cut is a component.
+
+| Sub-problem | Parameter | Components |
+|---|---|---|
+| Normalize data, measure distance | `normalization`, `distance` | as in `WhiBoClustering` |
+| Link clusters | `linkage` | `"single"`, `"complete"`, `"average"` (UPGMA), `"weighted"` (WPGMA), `"centroid"` (UPGMC), `"median"` (WPGMC), `"ward"`, `"flexible"` (`flexible_beta`), a Lance-Williams callable |
+| Cut the dendrogram | `cut` | `"n_clusters"`, `"distance_threshold"`, `"largest_gap"`, `"mojena"`, `"evaluation"` (any evaluation index), `"inconsistency"` |
+
 ## Rule induction: `WhiBoRuleClassifier`
 
 Separate-and-conquer rule learners decomposed after Fürnkranz (1999).

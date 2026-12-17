@@ -2,7 +2,12 @@
 
 from sklearn.utils.estimator_checks import parametrize_with_checks
 
-from pywhibo import WhiBoClustering, WhiBoTreeClassifier, WhiBoTreeRegressor
+from pywhibo import (
+    WhiBoClustering,
+    WhiBoHierarchicalClustering,
+    WhiBoTreeClassifier,
+    WhiBoTreeRegressor,
+)
 from pywhibo.tree import _numba
 
 ESTIMATORS = [
@@ -50,6 +55,9 @@ ESTIMATORS = [
     WhiBoClustering(assignment="fuzzy", cluster_shape="gustafson_kessel"),
     WhiBoClustering(representation="kernel", kernel="laplacian"),
     WhiBoClustering(representation="spectral", n_neighbors=5),
+    WhiBoHierarchicalClustering(),
+    WhiBoHierarchicalClustering.from_preset("ward", normalization="z"),
+    WhiBoHierarchicalClustering(linkage="flexible", cut="mojena", distance="manhattan"),
 ]
 
 if _numba.AVAILABLE:
@@ -87,6 +95,8 @@ def expected_failures(estimator):
     if isinstance(estimator, WhiBoClustering) and estimator.max_clusters is not None:
         # The divisive phase may produce more than n_clusters (= minK) clusters by design.
         return {"check_clustering": "n_clusters is a lower bound when max_clusters is set"}
+    if isinstance(estimator, WhiBoHierarchicalClustering) and estimator.cut != "n_clusters":
+        return {"check_clustering": "the cut chooses the number of clusters itself"}
     return {}
 
 

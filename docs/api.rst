@@ -13,6 +13,7 @@ Estimators
    WhiBoTreeClassifier
    WhiBoTreeRegressor
    WhiBoClustering
+   WhiBoHierarchicalClustering
    WhiBoRuleClassifier
    WhiBoEnsembleClassifier
    WhiBoEnsembleRegressor

@@ -1,0 +1,99 @@
+"""Figures of the hierarchical, density-based, consensus and explainable clustering guides.
+
+Run from the project root::
+
+    PYTHONPATH=src MPLBACKEND=Agg python docs/figures/make_clustering_families_figures.py
+
+The PNGs are written to docs/_static/figures/clustering/. Everything is seeded, so the
+figures are reproducible.
+"""
+
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import numpy as np
+from scipy.cluster.hierarchy import dendrogram
+from sklearn.datasets import make_blobs, make_moons
+from sklearn.metrics import adjusted_rand_score
+
+from pywhibo import WhiBoHierarchicalClustering
+
+OUT = Path(__file__).resolve().parent.parent / "_static" / "figures" / "clustering"
+OUT.mkdir(parents=True, exist_ok=True)
+
+# Okabe-Ito colour-blind-friendly palette.
+PALETTE = ["#0072B2", "#E69F00", "#009E73", "#CC79A7", "#56B4E9", "#D55E00", "#F0E442",
+           "#000000"]
+GREY = "#bbbbbb"
+plt.rcParams.update({
+    "figure.dpi": 120, "savefig.dpi": 120, "font.size": 10, "axes.titlesize": 10,
+    "axes.grid": True, "grid.alpha": 0.3, "grid.linestyle": "-", "axes.axisbelow": True,
+    "axes.spines.top": False, "axes.spines.right": False, "legend.frameon": False,
+})
+
+
+def save(fig, name):
+    fig.tight_layout()
+    fig.savefig(OUT / name, bbox_inches="tight")
+    plt.close(fig)
+    print("wrote", OUT / name)
+
+
+def colours(labels):
+    labels = np.asarray(labels)
+    return [GREY if c < 0 else PALETTE[c % 7] for c in labels]
+
+
+def scatter(ax, X, labels, title):
+    ax.scatter(*X.T, s=8, c=colours(labels), edgecolor="none")
+    ax.set_title(title)
+    ax.set_xticks([])
+    ax.set_yticks([])
+
+
+def mixed_data():
+    """Two moons plus a compact blob of different density."""
+    Xm, ym = make_moons(300, noise=0.05, random_state=0)
+    Xb, _ = make_blobs(100, centers=[[2.6, 1.6]], cluster_std=0.12, random_state=1)
+    return np.vstack([Xm, Xb]), np.r_[ym, np.full(100, 2)]
+
+
+def linkages():
+    X, y = mixed_data()
+    names = ["single", "complete", "average", "ward"]
+    fig, axes = plt.subplots(1, 4, figsize=(11, 2.8))
+    for ax, name in zip(axes, names):
+        model = WhiBoHierarchicalClustering(3, linkage=name).fit(X)
+        scatter(ax, X, model.labels_,
+                f"{name}: ARI {adjusted_rand_score(y, model.labels_):.2f}")
+    save(fig, "linkages.png")
+
+
+def dendrogram_cuts():
+    X, _ = make_blobs(60, centers=[[0, 0], [6, 0], [3, 5]], cluster_std=0.8, random_state=3)
+    model = WhiBoHierarchicalClustering(linkage="ward", cut="largest_gap").fit(X)
+    Z = model.linkage_matrix_
+    heights = Z[:, 2]
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.2), gridspec_kw={"width_ratios": [2, 1]})
+    ax = axes[0]
+    dendrogram(Z, ax=ax, no_labels=True, color_threshold=0, above_threshold_color="#555555")
+    n = len(X)
+    k = model.n_clusters_
+    cut = 0.5 * (heights[n - k - 1] + heights[n - k])
+    ax.axhline(cut, color=PALETTE[5], ls="--", lw=1.2)
+    mojena = heights.mean() + 1.25 * heights.std(ddof=1)
+    ax.axhline(mojena, color=PALETTE[0], ls=":", lw=1.2)
+    ax.text(n * 10 - 5, cut, " largest gap", color=PALETTE[5], va="bottom", ha="right",
+            fontsize=8)
+    ax.text(n * 10 - 5, mojena, " Mojena (c = 1.25)", color=PALETTE[0], va="bottom",
+            ha="right", fontsize=8)
+    ax.set_ylabel("merge height (Ward)")
+    ax.set_title("dendrogram and two cuts")
+    ax.grid(False)
+    scatter(axes[1], X, model.labels_, f"cut: {k} clusters")
+    save(fig, "dendrogram_cuts.png")
+
+
+if __name__ == "__main__":
+    linkages()
+    dendrogram_cuts()
