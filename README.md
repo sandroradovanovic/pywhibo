@@ -13,14 +13,16 @@ Organizational Sciences, University of Belgrade).
 Authors: Sandro Radovanović, Miloš Jovanović, Milan Vukićević · [Documentation](https://pywhibo.readthedocs.io) · [Source](https://github.com/sandroradovanovic/pywhibo) · [Slides](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/) · [Changelog](https://github.com/sandroradovanovic/pywhibo/blob/main/CHANGELOG.md) · [Contributing](https://github.com/sandroradovanovic/pywhibo/blob/main/CONTRIBUTING.md)
 
 In WhiBo an algorithm is not a black box but an assembly of *reusable components*, one
-per sub-problem. Classic algorithms (ID3, C4.5, CART, CHAID, k-means, X-means, CN2,
-RIPPER, Random Forest, AdaBoost, TAN, ...) are particular component choices, and new
+per sub-problem. Classic algorithms (ID3, C4.5, CART, CHAID, k-means, X-means, Gaussian
+mixtures, spectral clustering, Ward, DBSCAN, HDBSCAN, CN2, RIPPER, Random Forest, AdaBoost,
+XGBoost, LightGBM, CatBoost, TAN, ...) are particular component choices, and new
 algorithms are one parameter away. Every estimator is a regular scikit-learn estimator.
 
 | Family | Estimators | Slides |
 |---|---|---|
 | Decision trees | `WhiBoTreeClassifier`, `WhiBoTreeRegressor` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/01_trees.pdf) |
 | Clustering | `WhiBoClustering` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/02_clustering.pdf) |
+| Hierarchical, density-based, consensus and explainable clustering | `WhiBoHierarchicalClustering`, `WhiBoDensityClustering`, `WhiBoConsensusClustering`, `WhiBoClusterExplainer` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/07_clustering_families.pdf) |
 | Rule induction (separate-and-conquer) | `WhiBoRuleClassifier` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/03_rules.pdf) |
 | Ensembles | `WhiBoEnsembleClassifier`, `WhiBoEnsembleRegressor` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/04_ensembles.pdf) |
 | Nearest neighbours | `WhiBoKNNClassifier`, `WhiBoKNNRegressor` | [PDF](https://github.com/sandroradovanovic/pywhibo/blob/main/slides/05_neighbors.pdf) |
@@ -220,6 +222,7 @@ optimization phase are simplified; FOIL is propositional.
 | Reweight instances | `reweighting` | `None`, `"adaboost"` (SAMME), `"samme_r"`, gradient steps `"gradient"`, `"treeboost"`, `"newton"` |
 | Combine members | `combination` | `"majority_vote"`, `"weighted_vote"`, `"average_proba"`, `"log_proba_sum"`, `"stacking"`, `"additive"` (gradient steps) |
 | Prune ensemble | `ensemble_pruning` | `None`, `"accuracy_ordering"`, `"kappa"`, `"reduce_error"` |
+| Loss (gradient boosting) | `loss` | `"log_loss"`, `"softprob"`, `"exponential"` |
 | Boost (gradient boosting) | `boosting` | `"plain"`, `"dart"` (dropouts), `"ordered"` (CatBoost) |
 
 Members default to `WhiBoTreeClassifier`; any scikit-learn classifier works. Presets:
@@ -360,13 +363,22 @@ WhiBoTreeClassifier(split_evaluation=purity_gain)
   * Trees support them through `missing_values`; the default `"error"` refuses them.
   * Bayesian classifiers skip them when counting.
   * Rule conditions are never satisfied by a missing value.
-  * Clustering and kNN need complete data. Ensembles accept missing values when their
+  * Clustering (all five clustering estimators) and kNN need complete data. Ensembles accept missing values when their
     members do (for example `missing_values="learned_direction"`, used by the `xgboost`
     presets). Ensemble members get a float matrix, so categorical columns must be
     encoded first.
 * **Clustering:** with `max_clusters` set, `n_clusters` is the *minimum* and
   `n_clusters_` may be larger. `cluster_centers_` live in the normalized space, and
-  `inertia_` is the sum of distances (not squared distances as in `KMeans`).
+  `inertia_` is the sum of distances (not squared distances as in `KMeans`). With
+  `representation="kernel"` or `"spectral"` the centres are points of that space.
+* **Other clustering estimators:**
+  * `WhiBoHierarchicalClustering.predict` gives the cluster of the nearest training
+    object, and `WhiBoDensityClustering.predict` is approximate.
+    `WhiBoConsensusClustering` has no `predict`, because its members saw different data.
+  * Spectral clustering, density-based clustering and the co-association consensus
+    methods build an n x n matrix, so they suit a few thousand objects.
+  * `"cspa"` and `"mcla"` use spectral clustering and average linkage where Strehl &
+    Ghosh (2002) use the METIS graph partitioner.
 * **Speed:**
   * With numba installed (`pip install pywhibo[fast]`), the binary numerical split
     search of the ID3, C4.5, CART, CHAID and Mantaras evaluations, and of the
