@@ -14,6 +14,9 @@ from sklearn.exceptions import NotFittedError
 from sklearn.tree import DecisionTreeClassifier
 
 from pywhibo import (
+    ComponentSearchCV,
+    FitnessSurrogate,
+    MultiFidelityComponentSearchCV,
     WhiBoBayesClassifier,
     WhiBoClusterExplainer,
     WhiBoClustering,
@@ -24,6 +27,7 @@ from pywhibo import (
     WhiBoTreeRegressor,
 )
 from pywhibo import plot as pp
+from pywhibo.experiments import preset_algorithms, run_component_experiment
 from pywhibo.tree._tree import iter_nodes
 
 
@@ -337,3 +341,100 @@ def test_plot_bayes_network_rejects_other_estimators(iris):
         pp.plot_bayes_network(WhiBoTreeClassifier().fit(X, y))
     with pytest.raises(NotFittedError):
         pp.plot_bayes_network(WhiBoBayesClassifier())
+
+
+# ------------------------------------------------------------------------- searches
+@pytest.fixture(scope="module")
+def ga_search(iris):
+    X, y = iris
+    return ComponentSearchCV(WhiBoTreeClassifier(), population_size=6, n_generations=4,
+                             surrogate=FitnessSurrogate(sample_size=0.3, cv=2),
+                             surrogate_generations=0.5, cv=3, random_state=0).fit(X, y)
+
+
+def test_plot_search_history_lines(ga_search):
+    ax = pp.plot_search_history(ga_search)
+    labels = [t.get_text() for t in ax.get_legend().get_texts()]
+    assert labels == ["best of the step", "mean of the step", "surrogate / lower fidelity",
+                      "best so far"]
+    full = [h for h in ga_search.history_ if h["phase"] == "full"]
+    best_line = ax.get_lines()[0]
+    np.testing.assert_allclose(best_line.get_ydata(),
+                               [max(h["fitness"]) for h in full])
+    assert ax.get_xlabel() == "generation"
+
+
+def test_plot_search_history_multi_fidelity(iris):
+    X, y = iris
+    search = MultiFidelityComponentSearchCV(WhiBoTreeClassifier(), method="halving", cv=3,
+                                            random_state=0).fit(X, y)
+    ax = pp.plot_search_history(search)
+    assert ax.get_xlabel() == "iteration"
+    n_points = sum(len(c.get_offsets()) for c in ax.collections)
+    assert n_points == sum(np.isfinite(h["fitness"]).sum() for h in search.history_)
+
+
+def test_plot_component_frequencies_shares(ga_search):
+    ax = pp.plot_component_frequencies(ga_search, top=0.25, sub_problems=["split_evaluation"])
+    widths = [p.get_width() for p in ax.patches]
+    all_shares, best_shares = widths[0::2], widths[1::2]
+    assert sum(all_shares) == pytest.approx(1.0)
+    assert sum(best_shares) == pytest.approx(1.0)
+    with pytest.raises(ValueError, match="unknown sub-problems"):
+        pp.plot_component_frequencies(ga_search, sub_problems=["nope"])
+    with pytest.raises(ValueError, match="top"):
+        pp.plot_component_frequencies(ga_search, top=0)
+
+
+# ---------------------------------------------------------------------- experiments
+@pytest.fixture(scope="module")
+def experiment(iris):
+    X, y = iris
+    rng = np.random.RandomState(0)
+    datasets = {"iris": (X, y), "noisy": (X + rng.normal(0, 0.8, X.shape), y)}
+    algorithms = preset_algorithms(WhiBoTreeClassifier, ["id3", "c45", "cart"])
+    return run_component_experiment(datasets, algorithms)
+
+
+def test_plot_points_matrix_and_order(experiment):
+    ax = pp.plot_points(experiment)
+    image = ax.get_images()[0].get_array()
+    labels = [t.get_text() for t in ax.get_yticklabels()]
+    order = [experiment.names.index(label.rsplit("  (", 1)[0]) for label in labels]
+    np.testing.assert_array_equal(image, experiment.points[:, order].T)
+    totals = [experiment.total_points[i] for i in order]
+    assert totals == sorted(totals, reverse=True)
+    assert pp.plot_points(experiment, top=2).get_images()[0].get_array().shape == (2, 2)
+
+
+@pytest.mark.parametrize(("k", "q"), [(2, 1.960), (3, 2.343), (4, 2.569), (5, 2.728)])
+def test_nemenyi_critical_values_match_demsar(k, q):
+    n = 10
+    expected = q * np.sqrt(k * (k + 1) / (6 * n))
+    assert pp.nemenyi_critical_difference(k, n) == pytest.approx(expected, abs=2e-3)
+
+
+def test_cliques():
+    from pywhibo.plot._experiments import _cliques
+
+    assert _cliques(np.array([1.0, 1.5, 3.0, 3.2]), 1.0) == [(0, 1), (2, 3)]
+    assert _cliques(np.array([1.0, 1.5, 2.2, 4.0]), 1.3) == [(0, 2)]
+    assert _cliques(np.array([1.0, 1.5, 2.2, 4.0]), 1.1) == [(0, 1), (1, 2)]
+    assert _cliques(np.array([1.0, 3.0, 5.0]), 1.0) == []
+
+
+def test_plot_critical_difference(experiment):
+    ax = pp.plot_critical_difference(experiment)
+    texts = [t.get_text() for t in ax.texts]
+    assert any(t.startswith("CD = ") for t in texts)
+    for name in experiment.names:
+        assert any(t.startswith(f"{name} (") for t in texts)
+    assert "Friedman p" in ax.get_title()
+
+    scores = np.array([[0.9, 0.8, 0.7], [0.95, 0.85, 0.6], [0.9, 0.7, 0.8]])
+    ax = pp.plot_critical_difference(scores, names=["a", "b", "c"], greater_is_better=False)
+    assert "c (1.33)" in [t.get_text() for t in ax.texts]
+    with pytest.raises(ValueError, match="two datasets"):
+        pp.plot_critical_difference(scores[:1])
+    with pytest.raises(ValueError, match="names"):
+        pp.plot_critical_difference(scores, names=["a"])

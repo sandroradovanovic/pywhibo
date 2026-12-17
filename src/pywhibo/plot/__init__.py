@@ -13,6 +13,9 @@ Clustering
     :func:`plot_evaluation_history`
 Bayesian network classifiers
     :func:`plot_bayes_network`
+Search and experiments
+    :func:`plot_search_history`, :func:`plot_component_frequencies`,
+    :func:`plot_points`, :func:`plot_critical_difference`
 """
 
 from ._bayes import plot_bayes_network
@@ -24,16 +27,27 @@ from ._cluster import (
     plot_evaluation_history,
     plot_feature_weights,
 )
+from ._experiments import (
+    nemenyi_critical_difference,
+    plot_critical_difference,
+    plot_points,
+)
+from ._search import plot_component_frequencies, plot_search_history
 from ._tree import plot_decision_boundary, plot_tree
 
 __all__ = [
+    "nemenyi_critical_difference",
     "plot_bayes_network",
     "plot_clusters",
     "plot_coassociation",
+    "plot_component_frequencies",
     "plot_condensed_tree",
+    "plot_critical_difference",
     "plot_decision_boundary",
     "plot_dendrogram",
     "plot_evaluation_history",
     "plot_feature_weights",
+    "plot_points",
+    "plot_search_history",
     "plot_tree",
 ]
