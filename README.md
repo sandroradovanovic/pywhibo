@@ -39,10 +39,13 @@ On top of the families:
   Jovanović et al. (2014).
 * `pywhibo.experiments` reproduces the component experiments of the WhiBo papers: the
   5x2cv F test, win/draw/loss points and rules that explain which components work.
+* `pywhibo.plot` draws fitted trees, clusterings, Bayesian network structures, searches
+  and experiments (with matplotlib, an optional dependency).
 
 ```bash
 pip install pywhibo             # from PyPI
 pip install "pywhibo[fast]"     # optional: numba-compiled, multi-threaded tree and clustering kernels
+pip install "pywhibo[plot]"     # optional: matplotlib for pywhibo.plot
 ```
 
 For development, clone the repository and install it in editable mode with the test and
@@ -344,6 +347,29 @@ res.to_frame("datasets")  # share of significantly different pairs
 print(extract_component_rules(res))  # which components make algorithms best or worst
 compare_two(est_a, est_b, X, y)      # Alpaydin's 5x2cv F test of two algorithms
 ```
+
+## Visualization: `pywhibo.plot`
+
+Every function draws on a matplotlib `Axes` (`ax=`, a new figure when omitted) and returns
+it; matplotlib is imported only when a function is called.
+
+| What | Functions |
+|---|---|
+| Models | `plot_tree` (WhiBo trees, also multiway, categorical and oblique splits, and the threshold tree of `WhiBoClusterExplainer`), `plot_decision_boundary` (any model on two features) |
+| Clustering | `plot_clusters` (any clusterer; noise, soft memberships, PCA for more than two features), `plot_dendrogram` (with the cut), `plot_condensed_tree` (HDBSCAN icicle plot), `plot_coassociation`, `plot_feature_weights`, `plot_evaluation_history` |
+| Bayesian networks | `plot_bayes_network` (TAN, KDB, selective NB, AODE structures with arc weights) |
+| Search | `plot_search_history` (fitness per generation, surrogate steps marked), `plot_component_frequencies` (components of the best algorithms vs all) |
+| Experiments | `plot_points` (win/draw/loss points per dataset), `plot_critical_difference` (Demšar's critical-difference diagram, Friedman + Nemenyi) |
+
+```python
+from pywhibo import WhiBoTreeClassifier, plot as wplot
+
+tree = WhiBoTreeClassifier.from_preset("c45").fit(X, y)
+wplot.plot_tree(tree, class_names=["setosa", "versicolor", "virginica"])
+wplot.plot_critical_difference(res)   # results of run_component_experiment
+```
+
+See the [visualization guide](https://pywhibo.readthedocs.io/en/latest/user_guide/visualization.html).
 
 ## Custom components
 

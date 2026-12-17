@@ -27,7 +27,7 @@ from .._registry import Registry
 
 
 class _Node:
-    __slots__ = ("cluster", "feature", "idx", "left", "right", "threshold")
+    __slots__ = ("cluster", "feature", "idx", "left", "n_samples", "right", "threshold")
 
     def __init__(self, idx, cluster=-1):
         self.feature = -1
@@ -36,6 +36,7 @@ class _Node:
         self.right = None
         self.cluster = cluster
         self.idx = idx
+        self.n_samples = 0
 
     @property
     def is_leaf(self):
@@ -109,6 +110,20 @@ def _leaves(node):
         else:
             stack.extend((x.right, x.left))
     return out
+
+
+def _count(node, X):
+    """Store the number of rows of ``X`` reaching each node in ``n_samples``."""
+
+    def descend(n, rows):
+        n.n_samples = len(rows)
+        if n.is_leaf:
+            return
+        left = X[rows, n.feature] <= n.threshold
+        descend(n.left, rows[left])
+        descend(n.right, rows[~left])
+
+    descend(node, np.arange(len(X)))
 
 
 def _route(node, X):
@@ -319,6 +334,7 @@ class WhiBoClusterExplainer(ClusterMixin, BaseEstimator):
             root, _ = build_imm(Xc, codes, means)
             if method == "exkmc" and leaves > k:
                 expand_exkmc(root, Xc, means, leaves)
+            _count(root, Xc)
             self._tree = root
             self.n_leaves_ = len(_leaves(root))
         self._used = used

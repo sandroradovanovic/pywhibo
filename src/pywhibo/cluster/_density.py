@@ -441,7 +441,8 @@ class WhiBoDensityClustering(ClusterMixin, BaseEstimator):
         D = distance_matrix(Xn, self._metric)
         M, core = self._dissimilarity(D)
         self.core_distances_ = core
-        for name in ("condensed_tree_", "cluster_stability_", "core_sample_indices_"):
+        for name in ("condensed_tree_", "cluster_stability_", "core_sample_indices_",
+                     "_selected_clusters"):
             if hasattr(self, name):
                 delattr(self, name)
         if self.eps is not None:
@@ -456,6 +457,8 @@ class WhiBoDensityClustering(ClusterMixin, BaseEstimator):
             labels = label_points(tree, n, selected)
             self.condensed_tree_ = tree
             self.cluster_stability_ = np.array([stability[c] for c in sorted(selected)])
+            # condensed-tree node of each label, for pywhibo.plot.plot_condensed_tree
+            self._selected_clusters = np.array(sorted(selected), dtype=np.intp)
         labels = self._attach_border(labels, D, core)
         self.labels_ = labels
         self.n_clusters_ = int(labels.max()) + 1 if (labels >= 0).any() else 0

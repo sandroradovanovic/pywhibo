@@ -40,7 +40,8 @@ Changelog = "https://github.com/sandroradovanovic/pywhibo/blob/main/CHANGELOG.md
 
 [project.optional-dependencies]
 fast = ["numba>=0.58"]
-test = ["pytest>=7", "pandas>=1.5"]
+plot = ["matplotlib>=3.6"]
+test = ["pytest>=7", "pandas>=1.5", "matplotlib>=3.6"]
 docs = [
     "sphinx>=7",
     "pydata-sphinx-theme>=0.15",

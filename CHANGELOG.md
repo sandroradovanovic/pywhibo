@@ -9,6 +9,23 @@ listed under **Changed**.
 
 ## [Unreleased]
 
+### Added
+
+- `pywhibo.plot`, plots of fitted estimators, searches and experiments; matplotlib is an
+  optional dependency (`pip install "pywhibo[plot]"`), imported only when a function is
+  called. Every function draws on `ax` (a new figure when omitted) and returns it.
+  - Models: `plot_tree` (WhiBo trees with binary, multiway, categorical and oblique splits,
+    and the threshold tree of `WhiBoClusterExplainer`) and `plot_decision_boundary`.
+  - Clustering: `plot_clusters`, `plot_dendrogram` (with the cut height),
+    `plot_condensed_tree` (icicle plot of the HDBSCAN hierarchy), `plot_coassociation`,
+    `plot_feature_weights` and `plot_evaluation_history`.
+  - Bayesian network classifiers: `plot_bayes_network`.
+  - Search and experiments: `plot_search_history`, `plot_component_frequencies`,
+    `plot_points` and `plot_critical_difference` (Demšar's diagram with the Friedman
+    test and the Nemenyi critical difference, `nemenyi_critical_difference`).
+- A visualization guide and gallery example; the `plot` extra, and matplotlib in the
+  `test` extra.
+
 ## [0.8.0] - 2026-12-17
 
 ### Added

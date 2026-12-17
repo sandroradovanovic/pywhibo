@@ -45,6 +45,7 @@ regular scikit-learn estimator.
    user_guide/bayes
    user_guide/search
    user_guide/experiments
+   user_guide/visualization
    user_guide/custom_components
 
 .. toctree::
