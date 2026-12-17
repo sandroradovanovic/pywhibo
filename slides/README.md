@@ -14,6 +14,7 @@ researchers and users of the library.
 | 4. Ensembles | [04_ensembles.pdf](04_ensembles.pdf) |
 | 5. Nearest neighbours | [05_neighbors.pdf](05_neighbors.pdf) |
 | 6. Bayesian network classifiers | [06_bayes.pdf](06_bayes.pdf) |
+| 7. Beyond representatives: hierarchical, density-based, consensus and explainable clustering | [07_clustering_families.pdf](07_clustering_families.pdf) |
 
 ## Building
 

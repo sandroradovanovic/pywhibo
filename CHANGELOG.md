@@ -9,6 +9,43 @@ listed under **Changed**.
 
 ## [Unreleased]
 
+### Added
+
+- Clustering: a *weight features* sub-problem in `WhiBoClustering`, `feature_weighting`:
+  `"wkmeans"` (Huang et al. 2005), `"ewkm"` (entropy-weighted, per cluster; Jing et al.
+  2007) and `"minkowski_weighted"` (MWK-means; de Amorim & Mirkin 2012), with
+  `feature_weights_`.
+- Clustering: a *model cluster shape* sub-problem, `cluster_shape`: Gaussian clusters with
+  `"spherical"`, `"diagonal"`, `"full"` or `"tied"` covariances (classification EM with the
+  hard assignment) and `"gustafson_kessel"` (also fuzzy), plus the assignment `"gaussian"`
+  (EM for Gaussian mixtures, `log_likelihood_`). `predict_proba` for the soft assignments.
+- Clustering: semi-supervised clustering, `constraints`: `"cop"` (COP-k-means), `"pck"`
+  (PCK-means), `"seeded"` and `"seed_constrained"` (Seeded- and Constrained-KMeans), with
+  `must_link` / `cannot_link` pairs and partial labels `y` passed to `fit`; `n_violations_`.
+- Clustering: a *choose representation space* sub-problem, `representation`: `"kernel"`
+  (kernel k-means through a Nystroem map, exact with every object a landmark) and
+  `"spectral"` (Ng-Jordan-Weiss embedding, with an out-of-sample extension for `predict`).
+- `WhiBoHierarchicalClustering`: agglomerative clustering with a *link clusters* sub-problem
+  (Lance-Williams updates: single, complete, average, weighted, centroid, median, Ward,
+  flexible beta, or a callable) and a *cut the dendrogram* sub-problem (`n_clusters`,
+  `distance_threshold`, `largest_gap`, `mojena`, `evaluation`, `inconsistency`); presets for
+  the classic methods.
+- `WhiBoDensityClustering`: density-based clustering as a single-linkage hierarchy of a
+  density-aware dissimilarity (Campello et al. 2013), with the sub-problems *estimate density*
+  (`distance`, `reachability`, `snn`), *extract clusters* (`cut`, `eom`, `leaf`) and *handle
+  border objects* (`noise`, `dbscan`, `nearest`). Presets `dbscan`, `dbscan_star`, `hdbscan`,
+  `hdbscan_leaf`, `snn`; DBSCAN and HDBSCAN agree with scikit-learn's.
+- `WhiBoConsensusClustering`: cluster ensembles with *sample instances* (`none`, `subsample`,
+  `bootstrap`), *sample features* (`random_subspace`, `random_projection`), a random number
+  of clusters per member (`k_range`) and *combine clusterings* (`eac` with a lifetime cut,
+  `cspa`, `mcla`, `voting`).
+- `WhiBoClusterExplainer`: explains any clustering by a threshold tree (*explain clusters*:
+  `imm`, `exkmc`, `surrogate`), with interval rules (`rules`, `export_text`), `agreement_`
+  and the price of explainability (`price_`).
+- User guide pages for hierarchical, density-based, consensus and explainable clustering;
+  sections on feature weighting, cluster shape, constraints and representation spaces in
+  the clustering guide and deck; a new slide deck, *Beyond representatives*.
+
 ## [0.7.0] - 2026-12-17
 
 ### Added

@@ -37,7 +37,10 @@ The generic algorithm
    than ``tol``, or ``max_iter`` iterations: **assign** every object to a
    representative (``assignment``) and **update** every representative from
    its objects (``update``); a representative that lost all its objects is
-   handled by ``empty_cluster``.
+   handled by ``empty_cluster``. With ``feature_weighting`` or
+   ``cluster_shape`` the feature weights or the covariance matrices are
+   re-estimated after every update, so the distance itself adapts to the
+   clusters.
 4. **Divide** (only if ``max_clusters > n_clusters``). Clusters are tried in
    the order given by ``cluster_selection``; a cluster is split in two by
    running ``initialization`` with two representatives on its objects and
@@ -851,6 +854,260 @@ after ``"random"`` initialization). ``empty_cluster`` decides what happens:
    The representative is removed immediately; the number of clusters shrinks.
 
 
+Weight features
+---------------
+
+``feature_weighting`` (default None) learns how much every feature counts,
+together with the representatives. The refinement then alternates three
+steps: assign the objects, update the representatives, and update the
+weights from the within-cluster dispersions
+
+.. math::
+
+   D_{kj} = \sum_{i \in C_k} |x_{ij} - c_{kj}|^p ,
+
+the spread of feature :math:`j` in cluster :math:`k`. A feature on which the
+clusters are tight gets a large weight; a feature that only adds noise gets
+almost none. The cost of object :math:`x` for cluster :math:`k` becomes
+:math:`\sum_j w_{kj}^\beta |x_j - c_{kj}|^p` (its :math:`p`-th root for root
+distances), with :math:`p = 2` for ``"euclidean"`` and
+``"squared_euclidean"``, :math:`p = 1` for ``"manhattan"`` and
+:math:`p` = ``minkowski_p`` for ``"minkowski"``; other distances are refused.
+
+``"wkmeans"`` (Huang, Ng, Rong & Li, 2005)
+   One weight per feature, shared by all clusters, with exponent
+   :math:`\beta` = ``weight_exponent`` (> 1; default 2; searched 1.5, 2, 3).
+   Minimising the cost under :math:`\sum_j w_j = 1` gives
+
+   .. math::
+
+      w_j = 1 \Big/ \sum_t \left(\frac{D_j}{D_t}\right)^{1/(\beta - 1)},
+      \qquad D_j = \sum_k D_{kj}.
+
+``"ewkm"`` (Jing, Ng & Huang, 2007)
+   One weight per feature **and cluster** (subspace clustering: each cluster
+   lives in its own subspace), from an entropy-regularised cost:
+   :math:`w_{kj} = \mathrm{softmax}_j(-\bar D_{kj} / \gamma)`, where
+   :math:`\bar D_{kj}` is the dispersion averaged over the cluster and
+   :math:`\gamma` = ``weight_entropy`` (default 0.1; searched 0.05, 0.1, 0.3,
+   1). :math:`\gamma` is on the scale of a within-cluster variance: with
+   z-normalized data, 0.05-0.3 works well; large values spread the weight
+   evenly and switch the weighting off.
+
+``"minkowski_weighted"`` (MWK-means; de Amorim & Mirkin, 2012)
+   Weights per feature and cluster with the Minkowski exponent as weight
+   exponent, cost :math:`\sum_j w_{kj}^p |x_j - c_{kj}|^p` and
+   :math:`w_{kj} = 1 / \sum_t (D_{kj}/D_{kt})^{1/(p-1)}`. Use it with
+   ``update="lp_center"`` (the Minkowski centre) and ``p > 1``.
+
+.. figure:: ../_static/figures/clustering/feature_weighting.png
+   :alt: Bar charts of the feature weights of three clusters for no weighting,
+         wkmeans, ewkm and minkowski_weighted; the weighted methods put
+         almost all weight on the two informative features.
+   :width: 100%
+
+   Three clusters in two features :math:`x_1, x_2`, hidden among four wide
+   noise features :math:`n_1, \dots, n_4` (z-normalized). Unweighted k-means
+   splits along the noise (ARI 0.50); every weighting finds the clusters and
+   puts almost all the weight on the informative features.
+
+.. code-block:: python
+
+   model = WhiBoClustering(n_clusters=3, normalization="z",
+                           feature_weighting="wkmeans").fit(X)
+   model.feature_weights_          # (n_clusters_, n_features); rows sum to 1
+
+``feature_weights_`` is also a result in itself: it says which features
+define each cluster. The evaluations, initializations and split decisions
+still compare objects with the unweighted ``distance``.
+
+
+Model cluster shape
+-------------------
+
+The distances above give every cluster the same, round shape. ``cluster_shape``
+(default None) gives each cluster :math:`k` its own covariance matrix
+:math:`S_k` and proportion :math:`\pi_k`, re-estimated from its objects in
+every refinement step (``reg_covar``, default :math:`10^{-6}`, is added to the
+diagonal). The cost of object :math:`x` is the classification likelihood
+
+.. math::
+
+   c_k(x) = (x - c_k)^\top S_k^{-1} (x - c_k) + \log\det S_k - 2\log\pi_k ,
+
+twice the negative log density of a Gaussian, up to a constant. The shapes
+are those of scikit-learn's ``GaussianMixture``: ``"spherical"``
+(:math:`S_k = s_k^2 I`), ``"diagonal"``, ``"full"`` and ``"tied"`` (one full
+matrix for all clusters). With the ``"hard"`` assignment the algorithm is
+**classification EM** (CEM; Celeux & Govaert, 1992): every object goes to the
+cluster with the smallest cost. With ``assignment="gaussian"`` it is **EM for
+a Gaussian mixture** (Dempster, Laird & Rubin, 1977): soft posterior
+memberships :math:`\propto \pi_k\, \mathcal N(x \mid c_k, S_k)`,
+membership-weighted means and covariances. ``log_likelihood_`` gives the
+log-likelihood, and runs are compared by it. ``assignment="gaussian"``
+without a shape uses full covariances.
+
+``"gustafson_kessel"`` (Gustafson & Kessel, 1979) normalizes every
+covariance matrix to determinant 1: clusters may differ in shape and
+orientation, but not in volume, and the cost is a positive Mahalanobis-type
+distance. It is therefore the shape for ``assignment="fuzzy"`` (the
+Gustafson-Kessel algorithm); the likelihood shapes refuse the fuzzy and
+entropy assignments, whose formulas need positive distances.
+
+.. figure:: ../_static/figures/clustering/cluster_shapes.png
+   :alt: Four scatter plots of three elongated clusters: k-means splits them
+         wrongly, while CEM, EM and Gustafson-Kessel recover them, with
+         ellipses showing the fitted covariances.
+   :width: 100%
+
+   Three elongated clusters. k-means cuts across them; full covariances,
+   hard (CEM) or soft (EM), and fuzzy Gustafson-Kessel recover them.
+   Ellipses: two standard deviations of the fitted covariances; faint points:
+   low maximal membership.
+
+.. code-block:: python
+
+   gmm = WhiBoClustering(n_clusters=3, assignment="gaussian", cluster_shape="full").fit(X)
+   gmm.predict_proba(X[:5])        # posterior memberships
+   gmm.covariances_, gmm.weights_, gmm.log_likelihood_
+
+   gk = WhiBoClustering(n_clusters=3, assignment="fuzzy",
+                        cluster_shape="gustafson_kessel").fit(X)
+
+Started at the same solution, EM here and scikit-learn's ``GaussianMixture``
+stay at the same fixed point for all four covariance types (the tests of the
+package). ``cluster_shape`` needs ``distance="euclidean"`` (or
+``"squared_euclidean"``) and ``update="mean"``, and cannot be combined with
+``feature_weighting``. ``transform`` returns the costs, which can be
+negative for the likelihood shapes. ``predict_proba`` is available for every
+soft assignment (``"fuzzy"``, ``"entropy"``, ``"gaussian"``).
+
+
+Choose representation space
+---------------------------
+
+Representative-based clustering finds convex clusters: the boundary between
+two representatives is a hyperplane (for the Euclidean distance).
+``representation`` (default None) first maps the normalized objects into
+another space and clusters there; every other component then works in that
+space, and ``cluster_centers_`` are points of it.
+
+``"kernel"`` (kernel k-means; Scholkopf, Smola & Muller, 1998)
+   The feature space of a kernel :math:`K(x, z) = \langle \varphi(x),
+   \varphi(z) \rangle`, through the Nystroem map with up to ``n_landmarks``
+   (default 300) landmarks. With the Euclidean distance and mean
+   representatives, the assignment step uses
+
+   .. math::
+
+      \|\varphi(x) - \mu_k\|^2 = K(x, x) - \frac{2}{|C_k|} \sum_{j \in C_k} K(x, x_j)
+      + \frac{1}{|C_k|^2} \sum_{j, l \in C_k} K(x_j, x_l),
+
+   kernel k-means. It is exact when every object is a landmark (at most
+   ``n_landmarks`` objects) and approximate kernel k-means (Chitta, Jin,
+   Havens & Jain, 2011) beyond. ``kernel`` is any scikit-learn pairwise
+   kernel (``"rbf"`` by default; ``"laplacian"``, ``"polynomial"``, ...)
+   and ``kernel_gamma`` its width (None: :math:`1/(d \cdot \mathrm{var}(X))`;
+   searched None, 0.1, 1, 10). ``kernel="linear"`` gives k-means again.
+
+``"spectral"`` (Ng, Jordan & Weiss, 2002)
+   The leading eigenvectors of the normalized affinity
+   :math:`D^{-1/2} A D^{-1/2}` (:math:`A`: the symmetrised
+   ``n_neighbors``-nearest-neighbour graph with ``affinity="nearest_neighbors"``,
+   the default, or the RBF kernel with ``affinity="rbf"``; :math:`D`: the
+   degrees), one per cluster (``max_clusters`` or ``n_clusters``), with
+   every row scaled to unit length. Objects that are connected through
+   chains of neighbours end up close together, whatever the shape of their
+   cluster. New objects are embedded by the Nystroem extension of the
+   eigenvectors (Bengio et al., 2004),
+   :math:`u_j(x) = \lambda_j^{-1} \sum_i A(x, x_i)\, u_j(x_i) / \sqrt{d_x d_i}`,
+   so ``predict`` works (and reproduces ``labels_`` on the training data).
+
+.. figure:: ../_static/figures/clustering/representations.png
+   :alt: Two rows of scatter plots, moons and concentric circles, clustered by
+         k-means, kernel k-means and spectral clustering.
+   :width: 90%
+
+   k-means cuts both data sets with a straight line. Kernel k-means
+   separates the circles but not the moons, whose clusters are not compact
+   even in the kernel's feature space. The spectral embedding separates
+   both.
+
+.. code-block:: python
+
+   from sklearn.datasets import make_moons
+   from pywhibo import WhiBoClustering
+
+   X, _ = make_moons(400, noise=0.06, random_state=0)
+   spectral = WhiBoClustering(n_clusters=2, representation="spectral").fit(X)
+   kernel = WhiBoClustering(n_clusters=2, representation="kernel", kernel_gamma=5.0,
+                            n_init=10).fit(X)
+
+Both need numerical features. The spectral embedding builds an
+:math:`n \times n` affinity matrix, so it is meant for a few thousand objects.
+
+
+Apply constraints
+-----------------
+
+Often a little is known in advance: some objects belong together, some
+certainly do not, or a few objects carry a label. ``constraints`` (default
+None; not searched) uses such background knowledge, given to ``fit``:
+
+.. code-block:: python
+
+   model.fit(X, must_link=[[0, 5], [3, 9]], cannot_link=[[0, 3]])
+   model.fit(X, y_partial)     # -1 for unlabelled objects
+
+``must_link`` and ``cannot_link`` are pairs of object indices. Partial labels
+``y`` (``-1`` or NaN for unlabelled objects) add a must-link between objects
+with the same label and a cannot-link between objects with different labels.
+Must-links are transitive, so must-linked objects form groups that are
+always assigned together, by the sum of their costs.
+
+``"cop"`` (COP-k-means; Wagstaff, Cardie, Rogers & Schroedl, 2001)
+   Hard constraints: a group goes to the cheapest cluster that holds none of
+   its cannot-link partners. Groups are visited breadth-first over the
+   cannot-link graph, which avoids most dead ends of the greedy assignment;
+   when no cluster is feasible, the one with the fewest violations is used
+   (the original algorithm stops instead).
+
+``"pck"`` (PCK-means; Basu, Banerjee & Mooney, 2004)
+   Soft constraints: a group goes to the cluster that minimises its cost plus
+   ``constraint_weight`` (default 1; searched 0.5, 1, 2) times the mean
+   object-to-representative distance per violated cannot-link. Noisy or
+   contradictory constraints can be overruled by the data.
+
+``"seeded"`` (Seeded-KMeans; Basu, Banerjee & Mooney, 2002)
+   The labelled objects of each class give one representative (the
+   ``update`` of their objects); the remaining ``n_clusters`` minus the
+   number of classes come from ``initialization``. The labels are not
+   enforced afterwards, so the clustering can correct wrong labels.
+
+``"seed_constrained"`` (Constrained-KMeans; Basu et al., 2002)
+   As ``"seeded"``, and the labelled objects stay in their class's cluster.
+
+.. figure:: ../_static/figures/clustering/constraints.png
+   :alt: Three scatter plots of four blobs at the corners of a rectangle:
+         k-means groups left against right, while constraints and seeds give
+         the intended top against bottom grouping.
+   :width: 100%
+
+   Four blobs; the intended grouping is top against bottom, but k-means
+   prefers left against right (lower within-cluster sum of squares). 100
+   random pairwise constraints (green: must-link, dashed orange:
+   cannot-link; 25 of each drawn), or 20 labelled objects (circled), select
+   the intended grouping.
+
+``n_violations_`` counts the violated constraints of the final partition, and
+``classes_`` the classes of the partial labels (with seeds, cluster ``i`` was
+seeded by ``classes_[i]``). Constraints replace the assignment, so they need
+``assignment="hard"`` and a batch update, and they do not combine with
+division or merging. ``y`` is ignored when ``constraints`` is None, as for
+any scikit-learn clusterer. ``predict`` assigns new objects to the nearest
+representative; constraints only concern the training data.
+
+
 Divide clusters
 ---------------
 
@@ -1353,6 +1610,29 @@ Reproducing known algorithms
        ``max_clusters``
    * - ISODATA-like
      - ``empty_cluster="drop"``, ``merge="threshold"``, ``max_clusters``
+   * - W-k-means
+     - ``feature_weighting="wkmeans"``, ``weight_exponent``
+   * - Entropy-weighted k-means (EWKM)
+     - ``feature_weighting="ewkm"``, ``weight_entropy``
+   * - MWK-means
+     - ``feature_weighting="minkowski_weighted"``, ``distance="minkowski"``,
+       ``update="lp_center"``, ``minkowski_p``
+   * - Classification EM (CEM)
+     - ``cluster_shape="full"`` (or another shape), hard assignment
+   * - Gaussian mixture (EM)
+     - ``assignment="gaussian"``, ``cluster_shape``
+   * - Gustafson-Kessel
+     - ``cluster_shape="gustafson_kessel"``, ``assignment="fuzzy"``
+   * - COP-k-means
+     - ``constraints="cop"``, ``fit(X, must_link=..., cannot_link=...)``
+   * - PCK-means
+     - ``constraints="pck"``, ``constraint_weight``
+   * - Seeded-KMeans / Constrained-KMeans
+     - ``constraints="seeded"`` / ``"seed_constrained"``, ``fit(X, y_partial)``
+   * - Kernel k-means
+     - ``representation="kernel"``, ``kernel``, ``kernel_gamma``
+   * - Spectral clustering (Ng-Jordan-Weiss)
+     - ``representation="spectral"``, ``affinity``, ``n_neighbors``
 
 These are reconstructions from components, not bit-for-bit copies of the
 original programs: for example ``xmeans_bic`` computes the BIC of a spherical
@@ -1500,11 +1780,19 @@ References
   and pattern classification*. Stanford Research Institute.
 * Banerjee, A., Merugu, S., Dhillon, I. S., Ghosh, J. (2005). Clustering with
   Bregman divergences. *Journal of Machine Learning Research* 6:1705-1749.
+* Basu, S., Banerjee, A., Mooney, R. J. (2002). Semi-supervised clustering by
+  seeding. *ICML*, pp. 27-34.
+* Basu, S., Banerjee, A., Mooney, R. J. (2004). Active semi-supervision for
+  pairwise constrained clustering. *SIAM International Conference on Data
+  Mining*, pp. 333-344.
 * Beale, E. M. L. (1969). Cited after Milligan & Cooper (1985), who describe
   and evaluate the statistic.
 * Ben-Hur, A., Elisseeff, A., Guyon, I. (2002). A stability based method for
   discovering structure in clustered data. *Pacific Symposium on
   Biocomputing*, pp. 6-17.
+* Bengio, Y., Paiement, J.-F., Vincent, P., Delalleau, O., Le Roux, N.,
+  Ouimet, M. (2004). Out-of-sample extensions for LLE, Isomap, MDS,
+  eigenmaps, and spectral clustering. *NIPS* 16, pp. 177-184.
 * Bezdek, J. C. (1981). *Pattern Recognition with Fuzzy Objective Function
   Algorithms*. Plenum.
 * Bezdek, J. C., Pal, N. R. (1998). Some new indexes of cluster validity.
@@ -1516,12 +1804,17 @@ References
 * Celebi, M. E., Kingravi, H. A., Vela, P. A. (2013). A comparative study of
   efficient initialization methods for the k-means clustering algorithm.
   *Expert Systems with Applications* 40(1):200-210.
+* Celeux, G., Govaert, G. (1992). A classification EM algorithm for
+  clustering and two stochastic versions. *Computational Statistics & Data
+  Analysis* 14(3):315-332.
 * Charrad, M., Ghazzali, N., Boiteau, V., Niknafs, A. (2014). NbClust: an R
   package for determining the relevant number of clusters in a data set.
   *Journal of Statistical Software* 61(6).
 * Chiang, M. M.-T., Mirkin, B. (2010). Intelligent choice of the number of
   clusters in K-Means clustering: an experimental study with different
   cluster spreads. *Journal of Classification* 27(1):3-40.
+* Chitta, R., Jin, R., Havens, T. C., Jain, A. K. (2011). Approximate kernel
+  k-means: solution to large scale kernel clustering. *KDD*, pp. 895-903.
 * Cuesta-Albertos, J. A., Gordaliza, A., Matran, C. (1997). Trimmed k-means:
   an attempt to robustify quantizers. *Annals of Statistics* 25(2):553-576.
 * D'Agostino, R. B., Stephens, M. A. (1986). *Goodness-of-Fit Techniques*.
@@ -1537,6 +1830,9 @@ References
   Suknovic, M. (2012). An architecture for component-based design of
   representative-based clustering algorithms. *Data & Knowledge Engineering*
   75:78-98.
+* Dempster, A. P., Laird, N. M., Rubin, D. B. (1977). Maximum likelihood from
+  incomplete data via the EM algorithm. *Journal of the Royal Statistical
+  Society B* 39(1):1-38.
 * Dhillon, I. S., Modha, D. S. (2001). Concept decompositions for large sparse
   text data using clustering. *Machine Learning* 42:143-175.
 * Duda, R. O., Hart, P. E. (1973). *Pattern Classification and Scene
@@ -1553,6 +1849,8 @@ References
   Perez, J. M., Perona, I. (2010). SEP/COP: an efficient method to find the
   best partition in hierarchical clustering based on a new cluster validity
   index. *Pattern Recognition* 43(10):3364-3373.
+* Gustafson, D. E., Kessel, W. C. (1979). Fuzzy clustering with a fuzzy
+  covariance matrix. *IEEE Conference on Decision and Control*, pp. 761-766.
 * Halkidi, M., Vazirgiannis, M. (2001). Clustering validity assessment:
   finding the optimal partitioning of a data set. *ICDM*, pp. 187-194.
 * Hamerly, G., Elkan, C. (2003). Learning the k in k-means. *NIPS* 16.
@@ -1560,6 +1858,9 @@ References
   validation in post-genomic data analysis. *Bioinformatics*
   21(15):3201-3212.
 * Hartigan, J. A. (1975). *Clustering Algorithms*. Wiley.
+* Huang, J. Z., Ng, M. K., Rong, H., Li, Z. (2005). Automated variable
+  weighting in k-means type clustering. *IEEE Transactions on Pattern
+  Analysis and Machine Intelligence* 27(5):657-668.
 * Huang, Z. (1998). Extensions to the k-means algorithm for clustering large
   data sets with categorical values. *Data Mining and Knowledge Discovery*
   2:283-304.
@@ -1573,6 +1874,9 @@ References
 * Jeremić, V., Bulajić, M., Martić, M., Radojičić, Z. (2011). A fresh approach
   to evaluating the academic ranking of world universities. *Scientometrics*
   87(3):587-596.
+* Jing, L., Ng, M. K., Huang, J. Z. (2007). An entropy weighting k-means
+  algorithm for subspace clustering of high-dimensional sparse data. *IEEE
+  Transactions on Knowledge and Data Engineering* 19(8):1026-1041.
 * Katsavounidis, I., Kuo, C.-C. J., Zhang, Z. (1994). A new initialization
   technique for generalized Lloyd iteration. *IEEE Signal Processing Letters*
   1(10).
@@ -1588,6 +1892,8 @@ References
 * Milligan, G. W., Cooper, M. C. (1985). An examination of procedures for
   determining the number of clusters in a data set. *Psychometrika*
   50(2):159-179.
+* Ng, A. Y., Jordan, M. I., Weiss, Y. (2002). On spectral clustering:
+  analysis and an algorithm. *NIPS* 14, pp. 849-856.
 * Pakhira, M. K., Bandyopadhyay, S., Maulik, U. (2004). Validity index for
   crisp and fuzzy clusters. *Pattern Recognition* 37(3):487-501.
 * Pelleg, D., Moore, A. (2000). X-means: extending k-means with efficient
@@ -1603,6 +1909,9 @@ References
 * Rousseeuw, P. J., Croux, C. (1993). Alternatives to the median absolute
   deviation. *Journal of the American Statistical Association*
   88(424):1273-1283.
+* Scholkopf, B., Smola, A., Muller, K.-R. (1998). Nonlinear component
+  analysis as a kernel eigenvalue problem. *Neural Computation*
+  10(5):1299-1319.
 * Sculley, D. (2010). Web-scale k-means clustering. *WWW*, pp. 1177-1178.
 * Steinbach, M., Karypis, G., Kumar, V. (2000). A comparison of document
   clustering techniques. *KDD Workshop on Text Mining*.
@@ -1620,6 +1929,8 @@ References
 * Vukicevic, M., Delibasic, B., Jovanovic, M., Suknovic, M., Obradovic, Z.
   (2012). A method for design of data-tailored partitioning algorithms for
   optimizing the number of clusters in microarray analysis. *IEEE CIBCB*.
+* Wagstaff, K., Cardie, C., Rogers, S., Schroedl, S. (2001). Constrained
+  k-means clustering with background knowledge. *ICML*, pp. 577-584.
 * Ward, J. H. (1963). Hierarchical grouping to optimize an objective
   function. *Journal of the American Statistical Association* 58:236-244.
 * Xie, X. L., Beni, G. (1991). A validity measure for fuzzy clustering.

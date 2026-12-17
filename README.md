@@ -118,9 +118,13 @@ guided by a cluster evaluation measure, followed by optional merging.
 | Initialize representatives | `initialization` | `"random"`, `"forgy"`, `"kmeans++"`, `"kkz"`, `"quantile"`, `"ccia"`, `"pca"`, `"xmeans"`, `"gmeans"`, `"agnes"`, `"ward"`, `"diana"`, `"greedy_kmeans++"`, `"var_part"`, `"kaufman"`, `"anomalous_pattern"` (iK-means) |
 | Measure distance | `distance` | `"euclidean"`, `"squared_euclidean"`, `"manhattan"`, `"chebyshev"`, `"minkowski"` (`minkowski_p`), `"mahalanobis"`, `"canberra"`, `"cosine"`, `"correlation"`, `"sorensen"`, `"jensen_shannon"`, `"kl_divergence"`, `"itakura_saito"`, `"ivanovic"` (I-distance), `"ivanovic_squared"` (Jeremić's I²-distance; feature order `ivanovic_order`), any SciPy metric |
 | Categorical / mixed data | `categorical_features`, `categorical_distance` | `"kprototypes"` (`categorical_gamma`), `"matching"`, `"gower"` |
-| Assign to clusters | `assignment` | `"hard"`, `"fuzzy"` (`fuzzifier`), `"trimmed"` (`trim_fraction`), `"balanced"`, `"entropy"` (`temperature`), `"noise_cluster"` (`noise_distance`, `noise_factor`) |
+| Assign to clusters | `assignment` | `"hard"`, `"fuzzy"` (`fuzzifier`), `"trimmed"` (`trim_fraction`), `"balanced"`, `"entropy"` (`temperature`), `"noise_cluster"` (`noise_distance`, `noise_factor`), `"gaussian"` (EM) |
 | Update representatives | `update` | `"mean"`, `"median"`, `"medoid"`, `"trimmed_mean"`, `"geometric_mean"`, `"harmonic_mean"`, `"quadratic_mean"`, `"trimean"`, `"midhinge"`, `"midrange"`, `"online"`, `"spherical"`, `"geometric_median"`, `"minibatch"`, `"lp_center"` (`minkowski_p`) |
 | Handle empty clusters | `empty_cluster` | `"keep"`, `"farthest"`, `"drop"` |
+| Weight features | `feature_weighting` | `None`, `"wkmeans"` (`weight_exponent`), `"ewkm"` (`weight_entropy`), `"minkowski_weighted"` (MWK-means) |
+| Model cluster shape | `cluster_shape` | `None`, `"spherical"`, `"diagonal"`, `"full"`, `"tied"` (Gaussian clusters: CEM, or EM with `assignment="gaussian"`), `"gustafson_kessel"` |
+| Apply constraints | `constraints` | `None`, `"cop"`, `"pck"` (must-link / cannot-link pairs or partial labels in `fit`), `"seeded"`, `"seed_constrained"` |
+| Choose representation space | `representation` | `None`, `"kernel"` (kernel k-means; `kernel`, `kernel_gamma`), `"spectral"` (Ng-Jordan-Weiss; `affinity`, `n_neighbors`) |
 | Evaluate clusters | `evaluation` | `"aic"`, `"bic"`, `"silhouette"`, `"compact"`, `"xb"`, `"connectivity"`, `"calinski_harabasz"`, `"davies_bouldin"`, `"gap"`, `"dunn"`, `"pbm"`, `"s_dbw"`, `"stability"`, `"generalized_dunn"`, `"cop"`, `"c_index"`, `"simplified_silhouette"` |
 | Choose cluster to split | `cluster_selection` | `"all"`, `"largest_sse"`, `"largest_size"`, `"largest_diameter"` |
 | Decide on a split | `split_decision` | `"global"`, `"xmeans_bic"`, `"gmeans"` (Anderson-Darling), `"duda_hart"`, `"pseudo_t2"`, `"beale"` (`split_alpha`) |
@@ -140,6 +144,52 @@ model.n_clusters_, model.evaluation_history_
 ```
 
 `cluster_component_grid()` is the 1008-algorithm space of Vukićević et al. (2012).
+
+## More clustering families
+
+**Hierarchical clustering: `WhiBoHierarchicalClustering`.** Agglomerative clustering in which
+the linkage is a Lance-Williams update and the dendrogram cut is a component.
+
+| Sub-problem | Parameter | Components |
+|---|---|---|
+| Normalize data, measure distance | `normalization`, `distance` | as in `WhiBoClustering` |
+| Link clusters | `linkage` | `"single"`, `"complete"`, `"average"` (UPGMA), `"weighted"` (WPGMA), `"centroid"` (UPGMC), `"median"` (WPGMC), `"ward"`, `"flexible"` (`flexible_beta`), a Lance-Williams callable |
+| Cut the dendrogram | `cut` | `"n_clusters"`, `"distance_threshold"`, `"largest_gap"`, `"mojena"`, `"evaluation"` (any evaluation index), `"inconsistency"` |
+
+**Density-based clustering: `WhiBoDensityClustering`.** A single-linkage hierarchy of a
+density-aware dissimilarity, then an extraction (Campello et al., 2013). Presets `dbscan`
+(same core objects and noise as scikit-learn's DBSCAN), `dbscan_star`, `hdbscan` (identical to
+scikit-learn's HDBSCAN without ties), `hdbscan_leaf` and `snn`.
+
+| Sub-problem | Parameter | Components |
+|---|---|---|
+| Estimate density | `density` | `"distance"`, `"reachability"` (mutual reachability, `min_samples`), `"snn"` (shared nearest neighbours) |
+| Extract clusters | `extraction` | `"cut"` (at `eps`), `"eom"` (excess of mass, `min_cluster_size`), `"leaf"` |
+| Handle border objects | `border` | `"noise"`, `"dbscan"`, `"nearest"` |
+
+**Consensus clustering: `WhiBoConsensusClustering`.** Cluster ensembles: members of any
+clusterer on perturbed data, combined into one partition.
+
+| Sub-problem | Parameter | Components |
+|---|---|---|
+| Sample instances | `sampling` | `"none"`, `"subsample"` (Monti), `"bootstrap"` |
+| Sample features | `feature_sampling` | `None`, `"random_subspace"`, `"random_projection"`; `k_range` varies k per member |
+| Combine clusterings | `consensus` | `"eac"` (co-association + `linkage`, `n_clusters="lifetime"`), `"cspa"`, `"mcla"`, `"voting"` |
+
+**Explainable clustering: `WhiBoClusterExplainer`.** Explains any clustering by a tree of
+threshold rules on the original features, and reports the agreement and the price of
+explainability.
+
+| Sub-problem | Parameter | Components |
+|---|---|---|
+| Explain clusters | `method` | `"imm"` (one leaf per cluster), `"exkmc"` (up to `max_leaves`), `"surrogate"` (any tree classifier) |
+
+```python
+from pywhibo import WhiBoClusterExplainer, WhiBoClustering
+
+explainer = WhiBoClusterExplainer(WhiBoClustering(n_clusters=3)).fit(X)
+print(explainer.export_text())   # cluster 2 if petal length (cm) > 5.15 ...
+```
 
 ## Rule induction: `WhiBoRuleClassifier`
 

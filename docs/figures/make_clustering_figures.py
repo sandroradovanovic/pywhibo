@@ -13,7 +13,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
-from sklearn.datasets import make_blobs
+from sklearn.datasets import make_blobs, make_circles, make_moons
 from sklearn.metrics import adjusted_rand_score
 
 from pywhibo import WhiBoClustering
@@ -377,6 +377,118 @@ def normalization():
     save(fig, "normalization.png")
 
 
+def feature_weighting():
+    """Three clusters in two features hidden among four wide noise features."""
+    rng = np.random.RandomState(0)
+    Xi, y = make_blobs(600, centers=3, n_features=2, random_state=1)
+    X = np.hstack([Xi, rng.normal(0, 8, (600, 4))])
+    configs = [("none", {}), ("wkmeans", {"feature_weighting": "wkmeans"}),
+               ("ewkm", {"feature_weighting": "ewkm"}),
+               ("minkowski_weighted", {"feature_weighting": "minkowski_weighted",
+                                       "update": "lp_center"})]
+    fig, axes = plt.subplots(1, 4, figsize=(11, 2.9), sharey=True)
+    names = ["$x_1$", "$x_2$"] + [f"$n_{j}$" for j in range(1, 5)]
+    for ax, (title, params) in zip(axes, configs):
+        model = WhiBoClustering(3, normalization="z", n_init=5, random_state=0, **params).fit(X)
+        ari = adjusted_rand_score(y, model.labels_)
+        W = getattr(model, "feature_weights_", np.full((3, 6), 1 / 6))
+        width = 0.27
+        for k in range(3):
+            ax.bar(np.arange(6) + (k - 1) * width, W[k], width, color=PALETTE[k],
+                   label=f"cluster {k}")
+        ax.set_xticks(range(6), names)
+        ax.set_title(f"{title}: ARI {ari:.2f}")
+    axes[0].set_ylabel("feature weight")
+    axes[0].legend(fontsize=7.5, loc="upper right")
+    save(fig, "feature_weighting.png")
+
+
+def _ellipse(ax, mean, cov, colour):
+    vals, vecs = np.linalg.eigh(cov)
+    t = np.linspace(0, 2 * np.pi, 100)
+    pts = (vecs @ (2 * np.sqrt(vals)[:, None] * np.vstack([np.cos(t), np.sin(t)]))).T + mean
+    ax.plot(*pts.T, color=colour, lw=1.4)
+
+
+def cluster_shapes():
+    """Elongated clusters: k-means against Gaussian cluster shapes."""
+    Xb, y = make_blobs(600, centers=3, random_state=170)
+    X = Xb @ np.array([[0.6, -0.6], [-0.4, 0.8]])
+    configs = [("k-means", {}),
+               ("full, hard (CEM)", {"cluster_shape": "full"}),
+               ("full, gaussian (EM)", {"assignment": "gaussian", "cluster_shape": "full"}),
+               ("Gustafson-Kessel, fuzzy", {"cluster_shape": "gustafson_kessel",
+                                            "assignment": "fuzzy"})]
+    fig, axes = plt.subplots(1, 4, figsize=(11, 3.0), sharex=True, sharey=True)
+    for ax, (title, params) in zip(axes, configs):
+        model = WhiBoClustering(3, n_init=5, random_state=0, **params).fit(X)
+        if hasattr(model, "membership_"):
+            alpha = model.membership_.max(axis=1)
+            ax.scatter(*X.T, s=8, c=colours(model.labels_), alpha=np.clip(alpha, 0.15, 1),
+                       edgecolor="none")
+        else:
+            ax.scatter(*X.T, s=8, c=colours(model.labels_), edgecolor="none")
+        cov = getattr(model, "covariances_", None)
+        if cov is not None:
+            for k, c in enumerate(model.cluster_centers_):
+                _ellipse(ax, c, cov[k] if np.ndim(cov) == 3 else cov, "#333333")
+        ax.scatter(*model.cluster_centers_.T, marker="X", s=60, c="black")
+        ax.set_title(f"{title}: ARI {adjusted_rand_score(y, model.labels_):.2f}")
+    save(fig, "cluster_shapes.png")
+
+
+def constraints():
+    """Pairwise constraints choose between two equally plausible groupings."""
+    X, blob = make_blobs(400, centers=[[-3, 2], [3, 2], [-3, -2], [3, -2]], cluster_std=0.6,
+                         random_state=0)
+    y = (blob >= 2).astype(int)
+    rng = np.random.RandomState(0)
+    pairs = rng.choice(400, (100, 2))
+    pairs = pairs[pairs[:, 0] != pairs[:, 1]]
+    same = y[pairs[:, 0]] == y[pairs[:, 1]]
+    ml, cl = pairs[same], pairs[~same]
+    partial = np.full(400, -1)
+    for b in range(4):
+        idx = rng.choice(np.flatnonzero(blob == b), 5, replace=False)
+        partial[idx] = y[idx]
+    configs = [("k-means", {}, {}),
+               ("cop: 100 pairs", {"constraints": "cop"}, {"must_link": ml, "cannot_link": cl}),
+               ("seeded: 20 labels", {"constraints": "seeded"}, {"y": partial})]
+    fig, axes = plt.subplots(1, 3, figsize=(10, 3.0), sharex=True, sharey=True)
+    for ax, (title, params, kwargs) in zip(axes, configs):
+        model = WhiBoClustering(2, random_state=0, **params).fit(X, **kwargs)
+        ax.scatter(*X.T, s=8, c=colours(model.labels_), edgecolor="none")
+        if "must_link" in kwargs:
+            for a, b in ml[:25]:
+                ax.plot(*X[[a, b]].T, color=PALETTE[2], lw=0.6, alpha=0.7)
+            for a, b in cl[:25]:
+                ax.plot(*X[[a, b]].T, color=PALETTE[5], lw=0.6, ls="--", alpha=0.7)
+        if "y" in kwargs:
+            lab = partial >= 0
+            ax.scatter(*X[lab].T, s=40, facecolor="none", edgecolor="black", lw=1.0)
+        ax.set_title(f"{title}: ARI {adjusted_rand_score(y, model.labels_):.2f}")
+    save(fig, "constraints.png")
+
+
+def representations():
+    """Non-convex clusters: k-means, kernel k-means and spectral clustering."""
+    data = [("moons", make_moons(400, noise=0.06, random_state=0), 5.0),
+            ("circles", make_circles(400, factor=0.4, noise=0.05, random_state=0), 5.0)]
+    fig, axes = plt.subplots(2, 3, figsize=(9.5, 5.6))
+    for row, (name, (X, y), gamma) in zip(axes, data):
+        configs = [("k-means", {}),
+                   (f"kernel (rbf, gamma={gamma:g})",
+                    {"representation": "kernel", "kernel_gamma": gamma, "n_init": 10}),
+                   ("spectral (10-NN affinity)", {"representation": "spectral"})]
+        for ax, (title, params) in zip(row, configs):
+            model = WhiBoClustering(2, random_state=0, **params).fit(X)
+            ax.scatter(*X.T, s=8, c=colours(model.labels_), edgecolor="none")
+            ax.set_title(f"{title}: ARI {adjusted_rand_score(y, model.labels_):.2f}")
+            ax.set_xticks([])
+            ax.set_yticks([])
+    save(fig, "representations.png")
+
+
 if __name__ == "__main__":
     flow_chart()
     initializations()
@@ -387,3 +499,7 @@ if __name__ == "__main__":
     divisive()
     merging()
     normalization()
+    feature_weighting()
+    cluster_shapes()
+    constraints()
+    representations()

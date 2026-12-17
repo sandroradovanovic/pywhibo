@@ -1,0 +1,364 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+\usepackage{whibo-slides}
+
+\title{Beyond Representatives}
+\subtitle{Hierarchical, density-based, consensus and explainable clustering from components}
+\author{Sandro Radovanović \and Miloš Jovanović \and Milan Vukićević}
+\institute{Faculty of Organizational Sciences, University of Belgrade}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+\begin{frame}{Outline}
+  \setbeamertemplate{section in toc}[sections numbered]
+  \tableofcontents
+\end{frame}
+
+\begin{frame}{Four families, one view}
+  \footnotesize
+  \begin{tabularx}{\textwidth}{@{}l L L@{}}
+    \toprule
+    Family & Generic algorithm & Sub-problems \\
+    \midrule
+    Hierarchical & merge the two closest clusters, repeat; cut the dendrogram &
+      normalize, distance, \textbf{link clusters}, \textbf{cut} \\
+    Density-based & single linkage of a density-aware dissimilarity; extract clusters &
+      normalize, distance, \textbf{estimate density}, \textbf{extract}, \textbf{border} \\
+    Consensus & cluster perturbed data many times; combine the partitions &
+      \textbf{sample objects}, \textbf{sample features}, $k$ per member, \textbf{combine} \\
+    Explainable & explain any partition by a tree of threshold rules &
+      \textbf{explain clusters} \\
+    \bottomrule
+  \end{tabularx}
+  \vspace{2mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \begin{idea}
+      Every classic algorithm (UPGMA, Ward, DBSCAN, HDBSCAN, EAC, IMM, \dots) is a
+      choice of components.
+    \end{idea}
+    \column{0.48\textwidth}
+    \begin{intuition}
+      Normalization and distance are shared with the representative-based family;
+      every component is in the catalogue and can be searched.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Hierarchical clustering}
+% =====================================================================
+
+\begin{frame}{Every linkage is a Lance--Williams update}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small After merging $i$ and $j$, the distance to every other cluster $k$:
+    \begin{formula}
+      \vspace{-4pt}
+      \begin{align*}
+        d(k, i{\cup}j) = {}& \alpha_i d(k,i) + \alpha_j d(k,j) \\
+                          & + \beta\, d(i,j) + \gamma\, |d(k,i) - d(k,j)|
+      \end{align*}
+    \end{formula}
+    \tiny
+    \begin{tabular}{@{}lcccc@{}}
+      \toprule
+      Linkage & $\alpha_i$ & $\alpha_j$ & $\beta$ & $\gamma$ \\
+      \midrule
+      single & $\tfrac12$ & $\tfrac12$ & 0 & $-\tfrac12$ \\
+      complete & $\tfrac12$ & $\tfrac12$ & 0 & $+\tfrac12$ \\
+      average (UPGMA) & $\tfrac{n_i}{n_i+n_j}$ & $\tfrac{n_j}{n_i+n_j}$ & 0 & 0 \\
+      weighted (WPGMA) & $\tfrac12$ & $\tfrac12$ & 0 & 0 \\
+      centroid$^\ast$ & $\tfrac{n_i}{n_{ij}}$ & $\tfrac{n_j}{n_{ij}}$ & $-\tfrac{n_i n_j}{n_{ij}^2}$ & 0 \\
+      median$^\ast$ & $\tfrac12$ & $\tfrac12$ & $-\tfrac14$ & 0 \\
+      Ward$^\ast$ & $\tfrac{n_i+n_k}{n_{ijk}}$ & $\tfrac{n_j+n_k}{n_{ijk}}$ & $-\tfrac{n_k}{n_{ijk}}$ & 0 \\
+      flexible & $\tfrac{1-\beta}{2}$ & $\tfrac{1-\beta}{2}$ & $\beta$ & 0 \\
+      \bottomrule
+    \end{tabular}\par
+    \src{$^\ast$ on squared distances. Lance \& Williams (1967)}
+    \column{0.44\textwidth}
+    \begin{idea}
+      The linkage is a component: four numbers. A custom linkage is a function
+      $f(n_i, n_j, n_k, d_{ki}, d_{kj}, d_{ij})$.
+    \end{idea}
+    \small
+    \begin{itemize}\footnotesize
+      \item The classic seven run through SciPy; a generic loop handles the rest and
+            reproduces SciPy's merge heights for all seven.
+      \item Single, complete, average and Ward equal scikit-learn's partitions.
+    \end{itemize}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Linkages shape the clusters}
+  \includegraphics[width=\linewidth]{clustering/linkages.png}
+  \figcaption{Two moons and a compact blob, three clusters.}
+  \vspace{2mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \small
+    \gain single: chains, any shape\\
+    \loss single: a few noise objects bridge clusters\\
+    \gain complete, Ward: compact, similar-sized clusters\\
+    \loss they cut elongated clusters
+    \column{0.48\textwidth}
+    \begin{intuition}
+      Single linkage is the density-based end of the family: the next section
+      builds on it.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Cut the dendrogram}
+  \begin{columns}[T]
+    \column{0.6\textwidth}
+    \includegraphics[width=\linewidth]{clustering/dendrogram_cuts.png}
+    \column{0.36\textwidth}
+    \footnotesize
+    \begin{itemize}
+      \item \comp{n\_clusters}, \comp{distance\_threshold}
+      \item \comp{largest\_gap}: where the merge heights jump most
+      \item \comp{mojena}: first height $> \bar h + c\, s_h$ \src{(Mojena 1977)}
+      \item \comp{evaluation}: best validity index for $k \in [k_{\min}, k_{\max}]$
+            (silhouette, Calinski--Harabasz, \dots)
+      \item \comp{inconsistency}: height relative to the links below
+    \end{itemize}
+  \end{columns}
+  \vspace{2mm}
+  \begin{idea}[The cut is a separate decision]
+    The same dendrogram gives different partitions under different stopping rules;
+    making the cut a component lets the search choose it with the linkage.
+  \end{idea}
+\end{frame}
+
+% =====================================================================
+\section{Density-based clustering}
+% =====================================================================
+
+\begin{frame}{One structure behind DBSCAN and HDBSCAN}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small Campello, Moulavi \& Sander (2013): density clustering is
+    \textbf{single linkage on a density-aware dissimilarity}, then an extraction.
+
+    \vspace{2mm}
+    Core distance $c(x)$: distance to the \texttt{min\_samples}-th neighbour.
+    \begin{formula}
+      \[ d_{\mathrm{mreach}}(a, b) = \max\{c(a),\ c(b),\ d(a, b)\} \]
+    \end{formula}
+    \scriptsize
+    \begin{tabular}{@{}ll@{}}
+      \toprule
+      Sub-problem & Components \\
+      \midrule
+      estimate density & distance, reachability, shared neighbours \\
+      extract clusters & flat cut at $\varepsilon$, excess of mass, leaves \\
+      border objects & noise, DBSCAN border, nearest cluster \\
+      \bottomrule
+    \end{tabular}
+    \column{0.44\textwidth}
+    \centering
+    \begin{tikzpicture}[node distance=4mm]
+      \node[gbox, minimum width=4cm] (d) {distances};
+      \node[box, below=of d, minimum width=4cm] (r) {density-aware dissimilarity};
+      \node[box, below=of r, minimum width=4cm] (t) {minimum spanning tree\\single-linkage hierarchy};
+      \node[obox, below=of t, minimum width=4cm] (e) {extract: cut / excess of mass};
+      \node[gbox, below=of e, minimum width=4cm] (b) {border objects};
+      \draw[arr] (d) -- (r); \draw[arr] (r) -- (t); \draw[arr] (t) -- (e); \draw[arr] (e) -- (b);
+    \end{tikzpicture}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Excess of mass: clusters of different densities}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \small Condense the hierarchy: a split counts only when both parts have at least
+    \texttt{min\_cluster\_size} objects. With $\lambda = 1/\text{dissimilarity}$:
+    \begin{formula}
+      \[ S(C) = \sum_{x \in C} \bigl(\lambda_x - \lambda_{\mathrm{birth}}(C)\bigr) \]
+    \end{formula}
+    Keep the non-overlapping clusters with the largest total stability: a cluster
+    replaces its descendants when it is more stable than they are together.
+    \src{Campello et al.\ (2013, 2015)}
+    \column{0.41\textwidth}
+    \begin{intuition}
+      A cluster is good when it lives long (from birth to dissolution) and holds
+      many objects: no single density threshold is needed.
+    \end{intuition}
+    \footnotesize
+    \textbf{Agreement}: DBSCAN preset --- same core objects and noise as scikit-learn;
+    HDBSCAN --- identical without ties ($\texttt{min\_samples}=1$), ARI $> 0.99$
+    otherwise.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{DBSCAN, HDBSCAN and SNN on uneven densities}
+  \includegraphics[width=\linewidth]{clustering/density.png}
+  \figcaption{Three blobs of different densities with uniform noise (grey: noise); ARI on the non-noise objects.}
+  \vspace{2mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \begin{pitfall}[One radius for all densities]
+      DBSCAN's $\varepsilon$ splits the sparse cluster when small and must be tuned to
+      it when large.
+    \end{pitfall}
+    \column{0.48\textwidth}
+    \begin{idea}[Shared nearest neighbours]
+      $1 - |N_k(a) \cap N_k(b)|/k$: two objects are close when they share their
+      neighbours --- adapts to local density \src{(Jarvis \& Patrick 1973; Ertöz et al.\ 2003)}.
+    \end{idea}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Consensus clustering}
+% =====================================================================
+
+\begin{frame}{Cluster ensembles: diversity and a combination}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small Members: any clusterer on perturbed data
+    \begin{itemize}\footnotesize
+      \item \textbf{sample objects}: subsample \src{(Monti et al.\ 2003)}, bootstrap
+      \item \textbf{sample features}: random subspaces, random projections
+            \src{(Fern \& Brodley 2003)}
+      \item \textbf{vary $k$}: $k \in [k_{\min}, k_{\max}]$ per member
+    \end{itemize}
+    Co-association, among members that saw both objects:
+    \begin{formula}
+      \[ C_{ab} = \frac{\#\{\text{$a, b$ together}\}}{\#\{\text{$a, b$ both sampled}\}} \]
+    \end{formula}
+    \column{0.44\textwidth}
+    \small\textbf{Combine clusterings}
+    \begin{itemize}\footnotesize
+      \item \comp{eac}: hierarchical clustering of $1 - C$; ``lifetime'' cut
+            \src{(Fred \& Jain 2005)}
+      \item \comp{cspa}: graph cut of $C$ \src{(Strehl \& Ghosh 2002)}
+      \item \comp{mcla}: meta-clustering of the clusters by Jaccard similarity
+      \item \comp{voting}: Hungarian relabelling, majority vote \src{(Dudoit \& Fridlyand 2003)}
+    \end{itemize}
+    \begin{pitfall}[Labels are arbitrary]
+      Cluster 1 of one member is not cluster 1 of another: the combination is the
+      hard part.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Split and merge}
+  \includegraphics[width=\linewidth]{clustering/consensus.png}
+  \figcaption{Two moons. Members: k-means with a random $k \in [10, 30]$; combination: single linkage on $1 - C$.}
+  \vspace{2mm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \begin{intuition}
+      Each member cuts the moons into small compact pieces; pieces of one moon are
+      always neighbours, so they end up together in many members.
+    \end{intuition}
+    \column{0.48\textwidth}
+    \begin{idea}
+      k-means members, a non-convex result: the ensemble reaches clusters that none
+      of its members can represent.
+    \end{idea}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Explainable clustering}
+% =====================================================================
+
+\begin{frame}{Explain clusters with threshold trees}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \small A tree of tests $x_j \le t$; leaves are clusters, so every cluster is a
+    union of boxes with a rule on the original features.
+    \begin{itemize}\footnotesize
+      \item \comp{imm} \src{(Dasgupta et al.\ 2020)}: one leaf per cluster; each split
+            separates the cluster means with the fewest \emph{mistakes}
+      \item \comp{exkmc} \src{(Frost et al.\ 2020)}: more leaves, each split chosen to
+            reduce the k-means cost most
+      \item \comp{surrogate}: any classification tree on the labels
+    \end{itemize}
+    \begin{formula}
+      \[ \text{mistakes}(j, t) = \#\{x : [x_j \le t] \ne [\mu_{c(x),j} \le t]\} \]
+    \end{formula}
+    \column{0.44\textwidth}
+    \footnotesize\textbf{Iris, k-means with 3 clusters, IMM}
+    \begin{formula}
+      \scriptsize
+      cluster 1 if petal length $\le 2.45$\\
+      cluster 0 if $2.45 <$ petal length $\le 5.15$\\
+      cluster 2 if petal length $> 5.15$
+    \end{formula}
+    \begin{intuition}
+      97.3\,\% of the flowers keep their cluster, at 3.7\,\% more k-means cost
+      (\texttt{agreement\_}, \texttt{price\_}).
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The price of explainability}
+  \centering\includegraphics[width=0.88\linewidth]{clustering/explanations.png}
+  \figcaption{Five clusters: Voronoi regions of k-means, and the boxes of IMM and ExKMC.}
+  \raggedright
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \small
+    \texttt{price\_}: k-means cost of the tree's partition over that of the clustering.
+    IMM's cost is at most $O(k^2)$ times larger; on clustered data the price is close
+    to 1.
+    \column{0.48\textwidth}
+    \begin{idea}
+      Fewer leaves: a simpler explanation; more leaves: a closer one. The method and
+      the number of leaves are components.
+    \end{idea}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Summary}
+  \small
+  \begin{itemize}
+    \item \textbf{Hierarchical}: the linkage is a Lance--Williams update (four
+          coefficients), the cut a separate component --- UPGMA, Ward, flexible
+          $\beta$ and custom linkages, six stopping rules.
+    \item \textbf{Density-based}: single linkage of a density-aware dissimilarity, then
+          an extraction --- DBSCAN, DBSCAN*, HDBSCAN and SNN clustering as
+          component choices that agree with scikit-learn.
+    \item \textbf{Consensus}: diversity (objects, features, $k$) and a combination
+          (co-association, graph, meta-clustering, voting) --- split and merge finds
+          non-convex clusters with k-means members.
+    \item \textbf{Explainable}: threshold trees (IMM, ExKMC, surrogates) turn any
+          partition into short rules and measure what that costs.
+  \end{itemize}
+  \begin{idea}
+    Each family is a design space: the same catalogue, description and component
+    search apply as for trees, representative-based clustering and ensembles.
+  \end{idea}
+\end{frame}
+
+\appendix
+
+\begin{frame}[allowframebreaks]{References}
+  \refsize
+  \begin{itemize}
+    \item Campello, R. J. G. B., Moulavi, D., Sander, J. (2013). Density-based clustering based on hierarchical density estimates. \emph{PAKDD}, LNCS 7819:160--172.
+    \item Campello, R. J. G. B., Moulavi, D., Zimek, A., Sander, J. (2015). Hierarchical density estimates for data clustering, visualization, and outlier detection. \emph{ACM TKDD} 10(1):5.
+    \item Dasgupta, S., Frost, N., Moshkovitz, M., Rashtchian, C. (2020). Explainable k-means and k-medians clustering. \emph{ICML}, PMLR 119:7055--7065.
+    \item Dudoit, S., Fridlyand, J. (2003). Bagging to improve the accuracy of a clustering procedure. \emph{Bioinformatics} 19(9):1090--1099.
+    \item Ertöz, L., Steinbach, M., Kumar, V. (2003). Finding clusters of different sizes, shapes, and densities in noisy, high dimensional data. \emph{SIAM SDM}, pp.\ 47--58.
+    \item Ester, M., Kriegel, H.-P., Sander, J., Xu, X. (1996). A density-based algorithm for discovering clusters in large spatial databases with noise. \emph{KDD}, pp.\ 226--231.
+    \item Fern, X. Z., Brodley, C. E. (2003). Random projection for high dimensional data clustering: a cluster ensemble approach. \emph{ICML}, pp.\ 186--193.
+    \item Fred, A. L. N., Jain, A. K. (2005). Combining multiple clusterings using evidence accumulation. \emph{IEEE TPAMI} 27(6):835--850.
+    \item Frost, N., Moshkovitz, M., Rashtchian, C. (2020). ExKMC: expanding explainable k-means clustering. arXiv:2006.02399.
+    \item Jarvis, R. A., Patrick, E. A. (1973). Clustering using a similarity measure based on shared near neighbors. \emph{IEEE Transactions on Computers} C-22(11):1025--1034.
+    \item Lance, G. N., Williams, W. T. (1967). A general theory of classificatory sorting strategies: 1. Hierarchical systems. \emph{The Computer Journal} 9(4):373--380.
+    \item Mojena, R. (1977). Hierarchical grouping methods and stopping rules: an evaluation. \emph{The Computer Journal} 20(4):359--363.
+    \item Monti, S., Tamayo, P., Mesirov, J., Golub, T. (2003). Consensus clustering: a resampling-based method for class discovery and visualization of gene expression microarray data. \emph{Machine Learning} 52:91--118.
+    \item Sokal, R. R., Michener, C. D. (1958). A statistical method for evaluating systematic relationships. \emph{University of Kansas Science Bulletin} 38:1409--1438.
+    \item Strehl, A., Ghosh, J. (2002). Cluster ensembles: a knowledge reuse framework for combining multiple partitions. \emph{Journal of Machine Learning Research} 3:583--617.
+    \item Ward, J. H. (1963). Hierarchical grouping to optimize an objective function. \emph{JASA} 58(301):236--244.
+  \end{itemize}
+\end{frame}
+
+\end{document}
