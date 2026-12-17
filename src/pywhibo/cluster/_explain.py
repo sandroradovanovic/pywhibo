@@ -244,10 +244,10 @@ class WhiBoClusterExplainer(ClusterMixin, BaseEstimator):
     --------
     >>> from sklearn.datasets import make_blobs
     >>> from pywhibo import WhiBoClusterExplainer
-    >>> X, _ = make_blobs(n_samples=300, centers=3, random_state=0)
-    >>> explainer = WhiBoClusterExplainer(method="imm").fit(X)
-    >>> explainer.n_leaves_, explainer.agreement_ > 0.95
-    (3, True)
+    >>> X, _ = make_blobs(n_samples=300, centers=[[0, 0], [8, 0], [4, 7]], random_state=0)
+    >>> explainer = WhiBoClusterExplainer(method="imm", random_state=0).fit(X)
+    >>> explainer.n_leaves_, explainer.agreement_
+    (3, 1.0)
     """
 
     _whibo_family = "explanation"
