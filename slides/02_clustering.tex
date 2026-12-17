@@ -1659,14 +1659,13 @@
 \end{frame}
 
 \begin{frame}{Summary}
-  \begin{itemize}
+  \begin{itemize}\small
     \item A representative-based clustering algorithm is a choice of components for
-          \textbf{sixteen sub-problems}; k-means, k-medians, k-medoids, fuzzy c-means,
-          trimmed and balanced k-means, X-means, G-means, bisecting k-means,
-          ISODATA-like algorithms, W-k-means, Gaussian mixtures, COP-k-means and kernel
-          and spectral clustering are particular choices.
+          \textbf{sixteen sub-problems}; k-means, k-medoids, fuzzy c-means, X-means,
+          G-means, bisecting k-means, W-k-means, Gaussian mixtures, COP-k-means and
+          spectral clustering are particular choices.
     \item Key design questions the components answer:
-      \begin{itemize}\small
+      \begin{itemize}\footnotesize
         \item \emph{what is close} (normalization, distance, mixed data),
         \item \emph{where to start} (random, spread, bisection, hierarchical, anomalous patterns),
         \item \emph{who owns an object} (hard, soft, trimmed, balanced, noise),
@@ -1679,6 +1678,8 @@
           the evaluation with the greedy division. The white-box view makes these
           interactions measurable and the design space searchable.
   \end{itemize}
+  {\footnotesize\textcolor{wbGrey}{$\rightarrow$ Deck 7: hierarchical, density-based,
+  consensus and explainable clustering.}}
 \end{frame}
 
 \appendix

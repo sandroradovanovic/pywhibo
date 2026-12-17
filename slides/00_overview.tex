@@ -212,17 +212,17 @@
       \toprule
       Family & Paper grid & Components & + parameters \\
       \midrule
-      Decision trees & 80 & $1.8\cdot 10^{6}$ & $\approx 10^{10}$ \\
-      Clustering & 1\,008 & $3.4\cdot 10^{9}$ & --- \\
+      Decision trees & 80 & $2.3\cdot 10^{6}$ & $1.4\cdot 10^{10}$ \\
+      Clustering & 1\,008 & $2.8\cdot 10^{11}$ & $2.2\cdot 10^{20}$ \\
       Rule induction & 540 & 28\,800 & $2.4\cdot 10^{7}$ \\
-      Ensembles & 720 & 1\,200 & $3.7\cdot 10^{4}$ \\
+      Ensembles & 720 & 1\,740 & $3.1\cdot 10^{5}$ \\
       Nearest neighbours & 1\,152 & 249\,480 & $8.3\cdot 10^{6}$ \\
       Bayesian networks & 150 & 150 & $1.2\cdot 10^{3}$ \\
       \bottomrule
     \end{tabular}
     \figcaption{Paper grid: the component grids of the WhiBo papers and family
     guides. Components: all combinations of components of the searchable
-    sub-problems of the pywhibo 0.5.1 catalogue; + parameters: also the
+    sub-problems of the pywhibo 0.8.0 catalogue; + parameters: also the
     catalogue's search ranges of component and global parameters.}
     \begin{intuition}
       Enumeration works for the paper grids, not for the catalogue: hence search.
@@ -235,31 +235,31 @@
 % =====================================================================
 
 \begin{frame}{Six families at a glance}
-  \scriptsize\renewcommand{\arraystretch}{1.05}
+  \scriptsize\renewcommand{\arraystretch}{1.0}
   \begin{tabularx}{\textwidth}{@{}l c L L c@{}}
     \toprule
     Family & Sub-problems & Generic algorithm & Classic algorithms as presets & Deck \\
     \midrule
     Decision trees & 10 & generic decision tree (GDT): grow top-down, prune, label leaves &
       ID3, C4.5, CART, CHAID, QUEST, ctree, HDDT, OC1, Extra-Trees & 1 \\
-    Clustering & 12 & generic representative-based clustering (GC): initialise, refine, divide, merge &
-      k-means, k-medians, k-medoids, fuzzy c-means, bisecting k-means, X-means, G-means & 2 \\
+    Clustering & 16 & generic representative-based clustering (GC): initialise, refine, divide, merge &
+      k-means, fuzzy c-means, X-means, G-means, Gaussian mixtures, spectral, COP-k-means & 2 \\
+    \quad + 4 estimators & 9 & hierarchical, density-based, consensus, explainable clustering &
+      UPGMA, Ward, DBSCAN, HDBSCAN, EAC, IMM, ExKMC & 7 \\
     Rule induction & 9 & separate-and-conquer (covering) loop &
       CN2 (ordered, unordered), RIPPER, IREP, FOIL, PRISM & 3 \\
-    Ensembles & 5 & sample, (re)weight, fit members; prune; combine &
-      bagging, Random Forest, AdaBoost, random subspace, Rotation Forest & 4 \\
+    Ensembles & 7 & sample, reweight or follow a loss gradient; prune; combine &
+      bagging, Random Forest, AdaBoost, Rotation Forest, XGBoost, LightGBM, CatBoost & 4 \\
     Nearest neighbours & 7 & transform the space, choose prototypes, vote &
       $k$-NN, weighted $k$-NN, ENN, CNN, prototype NN & 5 \\
     Bayesian networks & 3 & discretise, learn structure, estimate tables &
       naive Bayes, selective NB, TAN, KDB, AODE & 6 \\
     \bottomrule
   \end{tabularx}
-  \vspace{3mm}
-  \normalsize
+  \vspace{1mm}
+  \small
   \begin{idea}
-    The same three questions for every family: \emph{what are the sub-problems},
-    \emph{which components solve them}, and \emph{which known algorithms are
-    which combinations}. The family decks answer them in depth.
+    Each family deck: which sub-problems, which components, which known algorithms.
   \end{idea}
 \end{frame}
 
@@ -331,7 +331,8 @@
             split decision accepts it, up to maxK.
       \item Optional merging; best of several runs.
     \end{itemize}
-    \textbf{12 sub-problems}, from normalisation and distance to split decision
+    \textbf{16 sub-problems}, from normalisation, distance, feature weights,
+    cluster shape, representation space and constraints to split decision
     and merging.\\[2pt]
     \src{Delibašić, Vukićević, Jovanović, Kirchner, Ruhland \& Suknović (2012)}\\[2pt]
     \deck{2: Clustering}
@@ -371,6 +372,33 @@
   \end{columns}
 \end{frame}
 
+\begin{frame}{Clustering beyond representatives}
+  \centering
+  \includegraphics[width=0.86\linewidth]{clustering/density.png}
+  \figcaption{Density-based clustering finds clusters of any shape and leaves
+  sparse objects as noise.}
+  \raggedright
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \scriptsize
+    \begin{tabular}{@{}>{\RaggedRight}p{1.6cm}>{\RaggedRight\arraybackslash}p{5.2cm}@{}}
+      \toprule
+      Estimator & Sub-problems (presets) \\
+      \midrule
+      hierarchical & linkage, cut (single, complete, UPGMA, Ward, \dots) \\
+      density & density, extraction, border (DBSCAN, HDBSCAN, SNN) \\
+      consensus & sampling, feature sampling, consensus (EAC, CSPA, MCLA) \\
+      explainer & method (IMM, ExKMC, surrogate tree) \\
+      \bottomrule
+    \end{tabular}
+    \column{0.42\textwidth}
+    \footnotesize The explainer turns \emph{any} clustering into threshold rules
+    and reports how much they cost.\\[2pt]
+    \src{Lance \& Williams (1967); Campello et al.\ (2013); Fred \& Jain (2005); Dasgupta et al.\ (2020)}\\[2pt]
+    \deck{7: Beyond Representatives}
+  \end{columns}
+\end{frame}
+
 \begin{frame}{Rule induction: the covering loop}
   \centering
   \includegraphics[width=0.8\linewidth]{rules/covering_loop.png}
@@ -402,9 +430,9 @@
   \end{columns}
 \end{frame}
 
-\begin{frame}{Ensembles: five sub-problems around any member}
+\begin{frame}{Ensembles: seven sub-problems around any member}
   \centering
-  \includegraphics[width=0.84\linewidth]{ensembles/decision_boundaries.png}
+  \includegraphics[width=0.68\linewidth]{ensembles/decision_boundaries.png}
   \figcaption{A single tree and four ensembles on two moons. Diversity comes from
   sampling cases, sampling or rotating features, or reweighting.}
   \vspace{1mm}
@@ -420,10 +448,13 @@
     \src{Breiman (1996, 2001); Freund \& Schapire (1997); Ho (1998); Rodríguez et al.\ (2006)}
     \quad\deck{4}
     \column{0.45\textwidth}
-    \begin{idea}
-      Members default to component-based trees: the ensemble \emph{and} its
-      base algorithm are designed from components.
-    \end{idea}
+    \footnotesize
+    \textbf{Gradient boosting}: choose a \textbf{loss}; each member fits its
+    negative gradient, and the \textbf{boost} component sets how (shrinkage,
+    second-order leaves as in XGBoost, dropout as in DART).
+    \src{Friedman (2001); Chen \& Guestrin (2016)}\\[3pt]
+    Members default to component-based trees: the ensemble \emph{and} its
+    base algorithm are designed from components.
   \end{columns}
 \end{frame}
 
@@ -517,15 +548,16 @@
       \toprule
       Family & Sub-problems & Components \\
       \midrule
-      trees (+ regression) & 10 (+8) & 67 (+27) \\
-      clustering & 12 & 104 \\
+      trees (+ regression) & 10 (+8) & 70 (+32) \\
+      clustering & 16 & 119 \\
+      \quad 4 clustering estimators & 9 & 35 \\
       rule induction & 9 & 31 \\
-      ensembles & 5 & 18 \\
+      ensembles (+ regression) & 7 (+6) & 28 (+21) \\
       nearest neighbours & 7 & 48 \\
       Bayesian networks & 3 & 16 \\
       \bottomrule
     \end{tabular}
-    \figcaption{Catalogue of pywhibo 0.5.1: 311 entries.}
+    \figcaption{Catalogue of pywhibo 0.8.0: 400 entries.}
     \column{0.48\textwidth}
     \small\textbf{An algorithm, component by component}\\[2pt]
     \scriptsize
@@ -980,8 +1012,9 @@
           sub-problems of a generic algorithm; classic algorithms are particular
           assignments, every other assignment is valid too.
     \item Six families --- trees, clustering, rules, ensembles, nearest neighbours,
-          Bayesian network classifiers --- span spaces from 150 to billions of
-          algorithms.
+          Bayesian network classifiers --- span spaces from 150 to $10^{11}$
+          component combinations; hierarchical, density-based, consensus and
+          explainable clustering add four more estimators.
     \item The \textbf{catalogue} documents every component (what, where from,
           reference, parameters) and defines the search space.
     \item \textbf{Automatic design}: one gene per sub-problem, uniform crossover,
@@ -992,8 +1025,8 @@
   \end{itemize}
   \vspace{1mm}
   \begin{idea}[Next]
-    Family decks: 1 decision trees, 2 clustering, 3 rule induction, 4 ensembles,
-    5 nearest neighbours, 6 Bayesian network classifiers.
+    Family decks: 1 trees, 2 clustering, 3 rules, 4 ensembles, 5 nearest
+    neighbours, 6 Bayesian networks, 7 beyond representatives.
   \end{idea}
 \end{frame}
 
@@ -1006,23 +1039,29 @@
     \item Bezdek, J. C. (1981). \emph{Pattern Recognition with Fuzzy Objective Function Algorithms}. Plenum.
     \item Breiman, L. (1996). Bagging predictors. \emph{Machine Learning} 24:123--140.
     \item Breiman, L. (2001). Random forests. \emph{Machine Learning} 45:5--32.
+    \item Campello, R. J. G. B., Moulavi, D., Sander, J. (2013). Density-based clustering based on hierarchical density estimates. \emph{PAKDD}, LNCS 7819:160--172.
+    \item Chen, T., Guestrin, C. (2016). XGBoost: a scalable tree boosting system. \emph{KDD}, 785--794.
     \item Cover, T., Hart, P. (1967). Nearest neighbor pattern classification. \emph{IEEE Transactions on Information Theory} 13:21--27.
+    \item Dasgupta, S., Frost, N., Moshkovitz, M., Rashtchian, C. (2020). Explainable k-means and k-medians clustering. \emph{ICML}, PMLR 119:7055--7065.
     \item Delibašić, B., Jovanović, M., Vukićević, M., Suknović, M., Obradović, Z. (2011). Component-based decision trees for classification. \emph{Intelligent Data Analysis} 15(5).
     \item Delibašić, B., Vukićević, M., Jovanović, M., Kirchner, K., Ruhland, J., Suknović, M. (2012). An architecture for component-based design of representative-based clustering algorithms. \emph{Data \& Knowledge Engineering} 75:78--98.
     \item Dietterich, T. G. (1998). Approximate statistical tests for comparing supervised classification learning algorithms. \emph{Neural Computation} 10(7):1895--1923.
     \item Fayyad, U. M., Irani, K. B. (1993). Multi-interval discretization of continuous-valued attributes for classification learning. \emph{IJCAI}, 1022--1027.
     \item Fix, E., Hodges, J. L. (1951). Discriminatory analysis: nonparametric discrimination. USAF School of Aviation Medicine, Report 4.
+    \item Fred, A. L. N., Jain, A. K. (2005). Combining multiple clusterings using evidence accumulation. \emph{IEEE TPAMI} 27(6):835--850.
     \item Freund, Y., Schapire, R. E. (1997). A decision-theoretic generalization of on-line learning and an application to boosting. \emph{Journal of Computer and System Sciences} 55:119--139.
+    \item Friedman, J. H. (2001). Greedy function approximation: a gradient boosting machine. \emph{Annals of Statistics} 29(5):1189--1232.
     \item Friedman, N., Geiger, D., Goldszmidt, M. (1997). Bayesian network classifiers. \emph{Machine Learning} 29:131--163.
     \item Fürnkranz, J. (1999). Separate-and-conquer rule learning. \emph{Artificial Intelligence Review} 13:3--54.
     \item Hamerly, G., Elkan, C. (2003). Learning the k in k-means. \emph{NIPS} 16.
     \item Ho, T. K. (1998). The random subspace method for constructing decision forests. \emph{IEEE Transactions on Pattern Analysis and Machine Intelligence} 20:832--844.
     \item Jovanović, M., Delibašić, B., Vukićević, M., Suknović, M., Martić, M. (2014). Evolutionary approach for automated component-based decision tree algorithm design. \emph{Intelligent Data Analysis} 18(1):63--77, doi:10.3233/IDA-130628.
     \item Jovanović, M. (2016). \emph{Automatic generation of decision tree algorithms} (PhD thesis, in Serbian). University of Belgrade.
+    \item Lance, G. N., Williams, W. T. (1967). A general theory of classificatory sorting strategies: 1. Hierarchical systems. \emph{The Computer Journal} 9(4):373--380.
     \item Liu, W., Chawla, S., Cieslak, D. A., Chawla, N. V. (2010). A robust decision tree algorithm for imbalanced data sets. \emph{SIAM SDM}, 766--777.
     \item Lloyd, S. (1982). Least squares quantization in PCM. \emph{IEEE Transactions on Information Theory} 28(2):129--137.
     \item Pelleg, D., Moore, A. (2000). X-means: extending k-means with efficient estimation of the number of clusters. \emph{ICML}, 727--734.
-    \item Radovanović, S., Jovanović, M., Vukićević, M. (2026). \emph{pywhibo: component-based (white-box) machine learning algorithms for Python} (Version 0.5.2) [Computer software]. https://github.com/sandroradovanovic/pywhibo.
+    \item Radovanović, S., Jovanović, M., Vukićević, M. (2026). \emph{pywhibo: component-based (white-box) machine learning algorithms for Python} (Version 0.8.0) [Computer software]. https://github.com/sandroradovanovic/pywhibo.
     \item Rodríguez, J. J., Kuncheva, L. I., Alonso, C. J. (2006). Rotation forest: a new classifier ensemble method. \emph{IEEE Transactions on Pattern Analysis and Machine Intelligence} 28:1619--1630.
     \item Sahami, M. (1996). Learning limited dependence Bayesian classifiers. \emph{KDD}, 335--338.
     \item Vukićević, M., Jovanović, M., Delibašić, B., Išljamović, S., Suknović, M. (2012). Reusable component-based architecture for decision tree algorithm design. \emph{International Journal on Artificial Intelligence Tools}, doi:10.1142/S0218213012500224.
