@@ -19,6 +19,10 @@ listed under **Changed**.
   - Clustering: `plot_clusters`, `plot_dendrogram` (with the cut height),
     `plot_condensed_tree` (icicle plot of the HDBSCAN hierarchy), `plot_coassociation`,
     `plot_feature_weights` and `plot_evaluation_history`.
+  - Cluster profiles, for any clusterer: `plot_cluster_lines` and `plot_cluster_radar`
+    (line and radar charts of the cluster centres over the scaled features),
+    `plot_cluster_heatmap` (objects or centres grouped by cluster, with the features
+    clustered too) and `cluster_profiles` (the centres as a matrix).
   - Bayesian network classifiers: `plot_bayes_network`.
   - Search and experiments: `plot_search_history`, `plot_component_frequencies`,
     `plot_points` and `plot_critical_difference` (Demšar's diagram with the Friedman

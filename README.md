@@ -357,6 +357,7 @@ it; matplotlib is imported only when a function is called.
 |---|---|
 | Models | `plot_tree` (WhiBo trees, also multiway, categorical and oblique splits, and the threshold tree of `WhiBoClusterExplainer`), `plot_decision_boundary` (any model on two features) |
 | Clustering | `plot_clusters` (any clusterer; noise, soft memberships, PCA for more than two features), `plot_dendrogram` (with the cut), `plot_condensed_tree` (HDBSCAN icicle plot), `plot_coassociation`, `plot_feature_weights`, `plot_evaluation_history` |
+| Cluster profiles | `plot_cluster_lines` and `plot_cluster_radar` (line and radar charts of the cluster centres over the features), `plot_cluster_heatmap` (objects or centres grouped by cluster, features clustered too), for any clusterer |
 | Bayesian networks | `plot_bayes_network` (TAN, KDB, selective NB, AODE structures with arc weights) |
 | Search | `plot_search_history` (fitness per generation, surrogate steps marked), `plot_component_frequencies` (components of the best algorithms vs all) |
 | Experiments | `plot_points` (win/draw/loss points per dataset), `plot_critical_difference` (Demšar's critical-difference diagram, Friedman + Nemenyi) |

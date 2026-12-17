@@ -202,6 +202,7 @@ def plot_cluster_radar(estimator, X, *, features=None, scale="minmax", statistic
     else:
         pad = 0.1 * (hi - lo if hi > lo else 1.0)
         ax.set_ylim(min(lo - pad, 0.0) if scale is None else lo - pad, hi + pad)
+    ax.set_rlabel_position(180.0 / d)  # radial labels between the first two spokes
     ax.tick_params(axis="y", labelsize="small", labelcolor="#757575")
     if k <= 12:
         ax.legend(fontsize="small", frameon=False, loc="upper left", bbox_to_anchor=(1.02, 1.0))
@@ -210,7 +211,7 @@ def plot_cluster_radar(estimator, X, *, features=None, scale="minmax", statistic
 
 
 def _feature_order(matrix):
-    """Feature order of an average-linkage dendrogram on 1 - |correlation|."""
+    """Feature order of an average-linkage dendrogram on 1 - abs(correlation)."""
     from scipy.cluster.hierarchy import leaves_list, linkage
     from scipy.spatial.distance import squareform
 
@@ -234,7 +235,7 @@ def plot_cluster_heatmap(estimator, X, *, centers=False, features=None, scale="z
     their cluster on the left and lines between the clusters; with
     ``centers=True`` the rows are the cluster centres instead. With
     ``order_features`` the columns are clustered as well (average linkage on
-    1 - |correlation| of the features), so related features sit side by side
+    1 - abs(correlation) of the features), so related features sit side by side
     and the blocks of the co-clustering stand out.
 
     Parameters

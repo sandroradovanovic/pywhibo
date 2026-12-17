@@ -79,8 +79,15 @@ save(wplot.plot_coassociation(consensus), "coassociation")
 weighted = WhiBoClustering(n_clusters=3, feature_weighting="ewkm", random_state=0).fit(X)
 save(wplot.plot_feature_weights(weighted), "feature_weights")
 
-# Bayesian network classifiers
+# cluster profiles
 wine = load_wine(as_frame=True)
+wine_km = WhiBoClustering(n_clusters=3, normalization="z", random_state=0).fit(wine.data)
+save(wplot.plot_cluster_lines(wine_km, wine.data, spread=True), "cluster_lines")
+save(wplot.plot_cluster_radar(wine_km, wine.data), "cluster_radar")
+save(wplot.plot_cluster_heatmap(wine_km, wine.data), "cluster_heatmap")
+save(wplot.plot_cluster_heatmap(wine_km, wine.data, centers=True), "cluster_heatmap_centers")
+
+# Bayesian network classifiers
 tan = WhiBoBayesClassifier(structure="tan").fit(wine.data.iloc[:, :8], wine.target)
 save(wplot.plot_bayes_network(tan), "bayes_network")
 

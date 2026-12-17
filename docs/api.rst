@@ -109,6 +109,10 @@ Needs matplotlib (``pip install "pywhibo[plot]"``); see :doc:`user_guide/visuali
    plot_coassociation
    plot_feature_weights
    plot_evaluation_history
+   plot_cluster_lines
+   plot_cluster_radar
+   plot_cluster_heatmap
+   cluster_profiles
    plot_bayes_network
    plot_search_history
    plot_component_frequencies
