@@ -89,3 +89,29 @@ Tree building blocks
 
    TreeNode
    ObliqueProblem
+
+Visualization
+-------------
+
+.. currentmodule:: pywhibo.plot
+
+Needs matplotlib (``pip install "pywhibo[plot]"``); see :doc:`user_guide/visualization`.
+
+.. autosummary::
+   :toctree: generated/api
+   :nosignatures:
+
+   plot_tree
+   plot_decision_boundary
+   plot_clusters
+   plot_dendrogram
+   plot_condensed_tree
+   plot_coassociation
+   plot_feature_weights
+   plot_evaluation_history
+   plot_bayes_network
+   plot_search_history
+   plot_component_frequencies
+   plot_points
+   plot_critical_difference
+   nemenyi_critical_difference

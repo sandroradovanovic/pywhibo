@@ -17,8 +17,8 @@ private figure scripts in `docs/figures/`.
 * **One convention for every function**: data first, keyword-only options, `ax=None`
   (a new figure when omitted), and the function returns the `Axes` it drew on. No
   `plt.show()`, no global style changes. Colours come from one categorical palette
-  (matplotlib's `tab10`) so that cluster *k* and class *k* have the same colour in every
-  plot.
+  (Okabe-Ito, as in the documentation figures; tab20 beyond six labels) so that cluster
+  *k* and class *k* have the same colour in every plot.
 * **Layout**: a package `src/pywhibo/plot/` with `_utils.py` (matplotlib import, axes,
   palette), `_tree.py`, `_cluster.py`, `_bayes.py`, `_search.py`, `_experiments.py`;
   the public functions are re-exported by `pywhibo.plot`.

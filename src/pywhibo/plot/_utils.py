@@ -28,11 +28,16 @@ def get_ax(ax, figsize=None):
     return new
 
 
+# Okabe-Ito colour-blind-friendly palette (without black and yellow, kept for text and noise)
+OKABE_ITO = ["#0072B2", "#E69F00", "#009E73", "#CC79A7", "#56B4E9", "#D55E00"]
+
+
 def palette(n):
-    """``n`` categorical colours (tab10, then tab20 for more than ten)."""
-    cmap = plt().get_cmap("tab10" if n <= 10 else "tab20")
-    size = 10 if n <= 10 else 20
-    return [cmap(i % size) for i in range(n)]
+    """``n`` categorical colours: Okabe-Ito up to six, tab20 for more."""
+    if n <= len(OKABE_ITO):
+        return OKABE_ITO[:n]
+    cmap = plt().get_cmap("tab20")
+    return [cmap(i % 20) for i in range(n)]
 
 
 def color_of(label, n):

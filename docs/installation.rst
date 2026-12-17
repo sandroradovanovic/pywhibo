@@ -8,7 +8,8 @@ pywhibo needs Python 3.10 or newer, NumPy, SciPy and scikit-learn.
    pip install pywhibo              # once released on PyPI
    pip install -e .                 # from a source checkout
    pip install -e ".[fast]"         # optional: numba-compiled tree and clustering kernels
-   pip install -e ".[test]"         # pytest and pandas for the test suite
+   pip install -e ".[plot]"         # optional: matplotlib for pywhibo.plot
+   pip install -e ".[test]"         # pytest, pandas and matplotlib for the test suite
    pip install -e ".[docs]"         # Sphinx and extensions to build this documentation
 
 With `numba <https://numba.pydata.org>`_ installed, the numerical split search

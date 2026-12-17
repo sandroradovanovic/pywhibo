@@ -10,11 +10,13 @@ separate-and-conquer rule induction, ensembles, nearest neighbours and
 Bayesian network classifiers. :mod:`pywhibo.catalogue` describes every
 component, :class:`ComponentSearchCV` searches the component space and
 :mod:`pywhibo.experiments` reproduces the component experiments of the
-WhiBo papers.
+WhiBo papers. :mod:`pywhibo.plot` draws fitted models, clusterings, searches
+and experiments (with matplotlib, an optional dependency).
 """
 
 from .bayes import WhiBoBayesClassifier, bayes_component_grid
 from . import catalogue  # a module that is also callable: pywhibo.catalogue('tree')
+from . import plot  # matplotlib is imported only when a plot function is called
 from .catalogue import catalogue_frame, describe
 from .cluster import (
     WhiBoClusterExplainer,
@@ -76,6 +78,7 @@ __all__ = [
     "MultiFidelityComponentSearchCV",
     "search_space_from_catalogue",
     "catalogue",
+    "plot",
     "catalogue_frame",
     "describe",
     "compare_two",
