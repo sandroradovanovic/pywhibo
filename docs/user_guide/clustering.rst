@@ -983,6 +983,67 @@ negative for the likelihood shapes. ``predict_proba`` is available for every
 soft assignment (``"fuzzy"``, ``"entropy"``, ``"gaussian"``).
 
 
+Apply constraints
+-----------------
+
+Often a little is known in advance: some objects belong together, some
+certainly do not, or a few objects carry a label. ``constraints`` (default
+None; not searched) uses such background knowledge, given to ``fit``:
+
+.. code-block:: python
+
+   model.fit(X, must_link=[[0, 5], [3, 9]], cannot_link=[[0, 3]])
+   model.fit(X, y_partial)     # -1 for unlabelled objects
+
+``must_link`` and ``cannot_link`` are pairs of object indices. Partial labels
+``y`` (``-1`` or NaN for unlabelled objects) add a must-link between objects
+with the same label and a cannot-link between objects with different labels.
+Must-links are transitive, so must-linked objects form groups that are
+always assigned together, by the sum of their costs.
+
+``"cop"`` (COP-k-means; Wagstaff, Cardie, Rogers & Schroedl, 2001)
+   Hard constraints: a group goes to the cheapest cluster that holds none of
+   its cannot-link partners. Groups are visited breadth-first over the
+   cannot-link graph, which avoids most dead ends of the greedy assignment;
+   when no cluster is feasible, the one with the fewest violations is used
+   (the original algorithm stops instead).
+
+``"pck"`` (PCK-means; Basu, Banerjee & Mooney, 2004)
+   Soft constraints: a group goes to the cluster that minimises its cost plus
+   ``constraint_weight`` (default 1; searched 0.5, 1, 2) times the mean
+   object-to-representative distance per violated cannot-link. Noisy or
+   contradictory constraints can be overruled by the data.
+
+``"seeded"`` (Seeded-KMeans; Basu, Banerjee & Mooney, 2002)
+   The labelled objects of each class give one representative (the
+   ``update`` of their objects); the remaining ``n_clusters`` minus the
+   number of classes come from ``initialization``. The labels are not
+   enforced afterwards, so the clustering can correct wrong labels.
+
+``"seed_constrained"`` (Constrained-KMeans; Basu et al., 2002)
+   As ``"seeded"``, and the labelled objects stay in their class's cluster.
+
+.. figure:: ../_static/figures/clustering/constraints.png
+   :alt: Three scatter plots of four blobs at the corners of a rectangle:
+         k-means groups left against right, while constraints and seeds give
+         the intended top against bottom grouping.
+   :width: 100%
+
+   Four blobs; the intended grouping is top against bottom, but k-means
+   prefers left against right (lower within-cluster sum of squares). 100
+   random pairwise constraints (green: must-link, dashed orange:
+   cannot-link; 25 of each drawn), or 20 labelled objects (circled), select
+   the intended grouping.
+
+``n_violations_`` counts the violated constraints of the final partition, and
+``classes_`` the classes of the partial labels (with seeds, cluster ``i`` was
+seeded by ``classes_[i]``). Constraints replace the assignment, so they need
+``assignment="hard"`` and a batch update, and they do not combine with
+division or merging. ``y`` is ignored when ``constraints`` is None, as for
+any scikit-learn clusterer. ``predict`` assigns new objects to the nearest
+representative; constraints only concern the training data.
+
+
 Divide clusters
 ---------------
 
@@ -1498,6 +1559,12 @@ Reproducing known algorithms
      - ``assignment="gaussian"``, ``cluster_shape``
    * - Gustafson-Kessel
      - ``cluster_shape="gustafson_kessel"``, ``assignment="fuzzy"``
+   * - COP-k-means
+     - ``constraints="cop"``, ``fit(X, must_link=..., cannot_link=...)``
+   * - PCK-means
+     - ``constraints="pck"``, ``constraint_weight``
+   * - Seeded-KMeans / Constrained-KMeans
+     - ``constraints="seeded"`` / ``"seed_constrained"``, ``fit(X, y_partial)``
 
 These are reconstructions from components, not bit-for-bit copies of the
 original programs: for example ``xmeans_bic`` computes the BIC of a spherical
@@ -1645,6 +1712,11 @@ References
   and pattern classification*. Stanford Research Institute.
 * Banerjee, A., Merugu, S., Dhillon, I. S., Ghosh, J. (2005). Clustering with
   Bregman divergences. *Journal of Machine Learning Research* 6:1705-1749.
+* Basu, S., Banerjee, A., Mooney, R. J. (2002). Semi-supervised clustering by
+  seeding. *ICML*, pp. 27-34.
+* Basu, S., Banerjee, A., Mooney, R. J. (2004). Active semi-supervision for
+  pairwise constrained clustering. *SIAM International Conference on Data
+  Mining*, pp. 333-344.
 * Beale, E. M. L. (1969). Cited after Milligan & Cooper (1985), who describe
   and evaluate the statistic.
 * Ben-Hur, A., Elisseeff, A., Guyon, I. (2002). A stability based method for
@@ -1779,6 +1851,8 @@ References
 * Vukicevic, M., Delibasic, B., Jovanovic, M., Suknovic, M., Obradovic, Z.
   (2012). A method for design of data-tailored partitioning algorithms for
   optimizing the number of clusters in microarray analysis. *IEEE CIBCB*.
+* Wagstaff, K., Cardie, C., Rogers, S., Schroedl, S. (2001). Constrained
+  k-means clustering with background knowledge. *ICML*, pp. 577-584.
 * Ward, J. H. (1963). Hierarchical grouping to optimize an objective
   function. *Journal of the American Statistical Association* 58:236-244.
 * Xie, X. L., Beni, G. (1991). A validity measure for fuzzy clustering.

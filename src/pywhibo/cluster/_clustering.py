@@ -29,6 +29,13 @@ from ._adaptive import (
     gaussian_log_likelihood,
     gaussian_memberships,
 )
+from ._constraints import (
+    CONSTRAINTS,
+    ConstrainedAssignment,
+    Constraints,
+    partial_labels,
+    seed_centers,
+)
 from ._components import (
     ASSIGNMENT,
     CATEGORICAL_DISTANCE,
@@ -264,6 +271,19 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         ``distance="euclidean"`` or ``"squared_euclidean"`` and
         ``update="mean"``. The fitted shapes are in ``covariances_`` and
         ``weights_``.
+    constraints : {"cop", "pck", "seeded", "seed_constrained"} or None, default=None
+        Sub-problem *Apply constraints* (semi-supervised clustering), with
+        the background knowledge given to ``fit``: ``must_link`` and
+        ``cannot_link`` pairs of object indices and/or partial labels ``y``
+        (-1 for unlabelled objects; equal labels must-link, different labels
+        cannot-link). ``"cop"`` keeps the constraints in every assignment
+        (COP-k-means, Wagstaff et al., 2001), ``"pck"`` penalises violations
+        by ``constraint_weight`` (PCK-means, Basu et al., 2004),
+        ``"seeded"`` starts from one representative per labelled class and
+        ``"seed_constrained"`` also keeps the labelled objects in their
+        class's cluster (Basu et al., 2002). Must-linked objects are assigned
+        together. Needs the hard assignment and a batch update, and does not
+        combine with division or merging.
     categorical_features : "auto", None, array-like of int, str or bool, default="auto"
         Which features are categorical. ``"auto"`` treats object, string,
         category and boolean columns of a pandas DataFrame as categorical.
@@ -331,6 +351,9 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         large values spread it evenly.
     reg_covar : float, default=1e-6
         Added to the diagonal of every covariance matrix of ``cluster_shape``.
+    constraint_weight : float, default=1.0
+        Penalty of a violated constraint in ``"pck"``, in units of the mean
+        distance of the objects to their nearest representative.
     n_init : "auto" or int, default="auto"
         Number of runs with different random seeds. ``"auto"`` means 1 for
         deterministic initializations and ``"kmeans++"``, and 10 otherwise.
@@ -383,6 +406,12 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
     log_likelihood_ : float
         Log-likelihood of the Gaussian mixture; only with
         ``assignment="gaussian"``.
+    n_violations_ : int
+        Violated constraints of the final partition (split must-link groups
+        plus violated cannot-links); only with ``constraints``.
+    classes_ : ndarray
+        Classes of the partial labels; with ``"seeded"`` and
+        ``"seed_constrained"`` cluster ``i`` was seeded by ``classes_[i]``.
     temperature_ : float
         Temperature used in the last refinement; only with
         ``assignment="entropy"``.
@@ -428,6 +457,7 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         merge=None,
         feature_weighting=None,
         cluster_shape=None,
+        constraints=None,
         categorical_features="auto",
         categorical_distance="kprototypes",
         fuzzifier=2.0,
@@ -446,6 +476,7 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         weight_exponent=2.0,
         weight_entropy=0.1,
         reg_covar=1e-6,
+        constraint_weight=1.0,
         n_init="auto",
         max_iter=300,
         tol=1e-6,
@@ -467,6 +498,7 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         self.merge = merge
         self.feature_weighting = feature_weighting
         self.cluster_shape = cluster_shape
+        self.constraints = constraints
         self.categorical_features = categorical_features
         self.categorical_distance = categorical_distance
         self.fuzzifier = fuzzifier
@@ -485,6 +517,7 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         self.weight_exponent = weight_exponent
         self.weight_entropy = weight_entropy
         self.reg_covar = reg_covar
+        self.constraint_weight = constraint_weight
         self.n_init = n_init
         self.max_iter = max_iter
         self.tol = tol
@@ -562,6 +595,7 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         real_in("weight_exponent", self.weight_exponent, 1, np.inf, low_open=True)
         real_in("weight_entropy", self.weight_entropy, 0, np.inf, low_open=True)
         real_in("reg_covar", self.reg_covar, 0, np.inf)
+        real_in("constraint_weight", self.constraint_weight, 0, np.inf)
         for registry, value in ((EMPTY_CLUSTER, self.empty_cluster), (MERGE, self.merge),
                                 (CATEGORICAL_DISTANCE, self.categorical_distance)):
             if value is None and registry.optional:
@@ -912,6 +946,15 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
             centers[:, cat] = X[nearest][:, cat]
         return centers
 
+    def _initial_centers(self, X, rng, metric, init, update):
+        if self._constraint_kind not in ("seeded", "seed_constrained"):
+            return self._initialize(X, self.n_clusters, rng, metric, init)
+        m = len(self.classes_)
+        seeds = seed_centers(X, self._seed_codes, m, update, metric)
+        if self.n_clusters == m:
+            return seeds
+        return np.vstack([seeds, self._initialize(X, self.n_clusters - m, rng, metric, init)])
+
     def _divide(self, X, centers, labels, rng, metric, init, update, evaluate, cache):
         """Hierarchical division phase: accept the best (or first) accepted binary split."""
         history = [(len(centers), evaluate(X, labels, centers, metric, cache))]
@@ -999,7 +1042,15 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         return centers, labels, history
 
     def _run(self, X, rng, metric, init, update, evaluate, cache):
-        centers = self._initialize(X, self.n_clusters, rng, metric, init)
+        if self._constraint_kind is not None:
+            fixed = None
+            if self._constraint_kind == "seed_constrained":
+                fixed = (np.flatnonzero(self._seed_codes >= 0),
+                         self._seed_codes[self._seed_codes >= 0])
+            self._assignment = ConstrainedAssignment(
+                self._constraint_set, self._constraint_kind, rng,
+                weight=self.constraint_weight, fixed=fixed)
+        centers = self._initial_centers(X, rng, metric, init, update)
         centers, labels, n_iter = self._refine(X, centers, rng, metric, update)
         history = []
         divisive = self.max_clusters is not None and self.max_clusters > self.n_clusters
@@ -1085,6 +1136,15 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
             update = functools.partial(_kernel_medoid, metric_id=self._kernel_metric)
 
         self._adaptive = self._resolve_adaptive(assignment_name, update_name)
+        if self._constraint_kind is not None:
+            if assignment_name != "hard":
+                raise ValueError("constraints replace the assignment: use assignment='hard'.")
+            if update_name in SEQUENTIAL_UPDATES:
+                raise ValueError(f"constraints need a batch update, not update={self.update!r}.")
+            divisive = self.max_clusters is not None and self.max_clusters > self.n_clusters
+            if divisive or self.merge is not None:
+                raise ValueError("constraints cannot be combined with division (max_clusters) "
+                                 "or merging.")
         self._empty = EMPTY_CLUSTER.canonical(self.empty_cluster)
         decision_name = _canonical(SPLIT_DECISION, self.split_decision)
         decide = SPLIT_DECISION.get(self.split_decision)
@@ -1150,10 +1210,48 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
                              "cluster_shape='gustafson_kessel'.")
         return adaptive
 
-    def fit(self, X, y=None):
-        """Cluster ``X``."""
+    def _prepare_constraints(self, n, y, must_link, cannot_link):
+        if self.constraints is not None and not isinstance(self.constraints, str):
+            raise ValueError(f"constraints must be None or one of "
+                             f"{', '.join(CONSTRAINTS.names())}, got {self.constraints!r}.")
+        kind = _canonical(CONSTRAINTS, self.constraints)
+        self._constraint_kind = kind
+        for name in ("n_violations_", "classes_"):
+            if hasattr(self, name):
+                delattr(self, name)
+        if kind is None:
+            if must_link is not None or cannot_link is not None:
+                raise ValueError("must_link and cannot_link need a constraints component.")
+            return
+        labelled, codes, classes = partial_labels(y, n)
+        self.classes_ = classes
+        if kind in ("seeded", "seed_constrained"):
+            if not labelled.any():
+                raise ValueError(f"constraints={kind!r} needs partial labels y with at least "
+                                 "one labelled object.")
+            if len(classes) > self.n_clusters:
+                raise ValueError(f"y has {len(classes)} classes, more than "
+                                 f"n_clusters={self.n_clusters}.")
+            self._seed_codes = codes
+        self._constraint_set = Constraints(n, must_link, cannot_link,
+                                           codes if labelled.any() else None)
+
+    def fit(self, X, y=None, must_link=None, cannot_link=None):
+        """Cluster ``X``.
+
+        Parameters
+        ----------
+        X : array-like of shape (n_samples, n_features)
+        y : array-like of shape (n_samples,), default=None
+            Ignored unless ``constraints`` is set: partial labels, -1 (or
+            NaN) for unlabelled objects.
+        must_link, cannot_link : array-like of shape (n_pairs, 2), default=None
+            Pairs of object indices that must (must not) share a cluster;
+            used by ``constraints``.
+        """
         X = self._validate_X(X, reset=True)
         self._check_params(X.shape[0])
+        self._prepare_constraints(X.shape[0], y, must_link, cannot_link)
         cat = self.categorical_features_
         if cat.all():
             self._norm = None
@@ -1187,6 +1285,8 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         self.inertia_ = best["inertia"]
         self.n_iter_ = best["n_iter"]
         self.evaluation_history_ = best["history"]
+        if self._constraint_kind is not None:
+            self.n_violations_ = self._constraint_set.violations(self.labels_)
         fitted = {name: best[name] for name in ("membership", "trim_radius", "noise_distance",
                                                 "temperature", "log_likelihood") if name in best}
         self._fitted_params = best.get("params")

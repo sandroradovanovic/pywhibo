@@ -19,6 +19,9 @@ listed under **Changed**.
   `"spherical"`, `"diagonal"`, `"full"` or `"tied"` covariances (classification EM with the
   hard assignment) and `"gustafson_kessel"` (also fuzzy), plus the assignment `"gaussian"`
   (EM for Gaussian mixtures, `log_likelihood_`). `predict_proba` for the soft assignments.
+- Clustering: semi-supervised clustering, `constraints`: `"cop"` (COP-k-means), `"pck"`
+  (PCK-means), `"seeded"` and `"seed_constrained"` (Seeded- and Constrained-KMeans), with
+  `must_link` / `cannot_link` pairs and partial labels `y` passed to `fit`; `n_violations_`.
 
 ## [0.7.0] - 2026-12-17
 

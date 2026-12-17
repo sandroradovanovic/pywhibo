@@ -437,6 +437,39 @@ def cluster_shapes():
     save(fig, "cluster_shapes.png")
 
 
+def constraints():
+    """Pairwise constraints choose between two equally plausible groupings."""
+    X, blob = make_blobs(400, centers=[[-3, 2], [3, 2], [-3, -2], [3, -2]], cluster_std=0.6,
+                         random_state=0)
+    y = (blob >= 2).astype(int)
+    rng = np.random.RandomState(0)
+    pairs = rng.choice(400, (100, 2))
+    pairs = pairs[pairs[:, 0] != pairs[:, 1]]
+    same = y[pairs[:, 0]] == y[pairs[:, 1]]
+    ml, cl = pairs[same], pairs[~same]
+    partial = np.full(400, -1)
+    for b in range(4):
+        idx = rng.choice(np.flatnonzero(blob == b), 5, replace=False)
+        partial[idx] = y[idx]
+    configs = [("k-means", {}, {}),
+               ("cop: 100 pairs", {"constraints": "cop"}, {"must_link": ml, "cannot_link": cl}),
+               ("seeded: 20 labels", {"constraints": "seeded"}, {"y": partial})]
+    fig, axes = plt.subplots(1, 3, figsize=(10, 3.0), sharex=True, sharey=True)
+    for ax, (title, params, kwargs) in zip(axes, configs):
+        model = WhiBoClustering(2, random_state=0, **params).fit(X, **kwargs)
+        ax.scatter(*X.T, s=8, c=colours(model.labels_), edgecolor="none")
+        if "must_link" in kwargs:
+            for a, b in ml[:25]:
+                ax.plot(*X[[a, b]].T, color=PALETTE[2], lw=0.6, alpha=0.7)
+            for a, b in cl[:25]:
+                ax.plot(*X[[a, b]].T, color=PALETTE[5], lw=0.6, ls="--", alpha=0.7)
+        if "y" in kwargs:
+            lab = partial >= 0
+            ax.scatter(*X[lab].T, s=40, facecolor="none", edgecolor="black", lw=1.0)
+        ax.set_title(f"{title}: ARI {adjusted_rand_score(y, model.labels_):.2f}")
+    save(fig, "constraints.png")
+
+
 if __name__ == "__main__":
     flow_chart()
     initializations()
@@ -449,3 +482,4 @@ if __name__ == "__main__":
     normalization()
     feature_weighting()
     cluster_shapes()
+    constraints()

@@ -2,6 +2,7 @@
 
 from ._adaptive import CLUSTER_SHAPE, FEATURE_WEIGHTING
 from ._clustering import WhiBoClustering, cluster_component_grid
+from ._constraints import CONSTRAINTS
 from ._components import (
     ASSIGNMENT,
     CATEGORICAL_DISTANCE,
@@ -34,4 +35,5 @@ __all__ = [
     "EVALUATION",
     "FEATURE_WEIGHTING",
     "CLUSTER_SHAPE",
+    "CONSTRAINTS",
 ]
