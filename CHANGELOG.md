@@ -42,6 +42,9 @@ listed under **Changed**.
 - `WhiBoClusterExplainer`: explains any clustering by a threshold tree (*explain clusters*:
   `imm`, `exkmc`, `surrogate`), with interval rules (`rules`, `export_text`), `agreement_`
   and the price of explainability (`price_`).
+- User guide pages for hierarchical, density-based, consensus and explainable clustering;
+  sections on feature weighting, cluster shape, constraints and representation spaces in
+  the clustering guide and deck; a new slide deck, *Beyond representatives*.
 
 ## [0.7.0] - 2026-12-17
 

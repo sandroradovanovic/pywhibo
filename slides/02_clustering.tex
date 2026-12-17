@@ -19,9 +19,9 @@
   \small
   \begin{columns}[T]
     \column{0.48\textwidth}
-    \tableofcontents[sections={1-6}]
+    \tableofcontents[sections={1-7}]
     \column{0.48\textwidth}
-    \tableofcontents[sections={7-12}]
+    \tableofcontents[sections={8-13}]
   \end{columns}
 \end{frame}
 
@@ -1075,6 +1075,99 @@
 \end{frame}
 
 % =====================================================================
+\section{Adaptive distances}
+% =====================================================================
+
+\begin{frame}{Weight features: learn what counts}
+  \centering\includegraphics[width=0.8\linewidth]{clustering/feature_weighting.png}
+  \figcaption{Three clusters in $x_1, x_2$ among four wide noise features (z-normalized).}
+  \raggedright
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \scriptsize
+    Assign, update, \textbf{re-weight} from the dispersions
+    $D_{kj} = \sum_{i \in C_k} |x_{ij} - c_{kj}|^p$; cost $\sum_j w_{kj}^{\beta} |x_j - c_{kj}|^p$:
+    \begin{itemize}\scriptsize
+      \item \comp{wkmeans}: $w_j = 1 / \sum_t (D_j / D_t)^{1/(\beta - 1)}$ \src{(Huang et al.\ 2005)}
+      \item \comp{ewkm}: $w_{kj} = \mathrm{softmax}_j(-\bar D_{kj} / \gamma)$ \src{(Jing et al.\ 2007)}
+      \item \comp{minkowski\_weighted}: per cluster, $\beta = p$ \src{(de Amorim \& Mirkin 2012)}
+    \end{itemize}
+    \column{0.41\textwidth}
+    \begin{intuition}
+      Noise features get almost no weight: ARI 0.50 without, 0.99 with weighting.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Model cluster shape: Gaussian clusters}
+  \centering\includegraphics[width=0.8\linewidth]{clustering/cluster_shapes.png}
+  \figcaption{Elongated clusters; ellipses: two standard deviations of the fitted covariances.}
+  \raggedright
+  \begin{columns}[T]
+    \column{0.57\textwidth}
+    \scriptsize Cost: $c_k(x) = (x - c_k)^\top S_k^{-1} (x - c_k) + \log\det S_k - 2\log\pi_k$
+    \begin{itemize}\scriptsize
+      \item hard: \textbf{classification EM} \src{(Celeux \& Govaert 1992)}
+      \item \comp{gaussian}, posteriors $\propto e^{-c_k/2}$: \textbf{EM} \src{(Dempster et al.\ 1977)};
+            same fixed point as scikit-learn
+      \item spherical, diagonal, full, tied covariances
+    \end{itemize}
+    \column{0.39\textwidth}
+    \begin{idea}[Gustafson--Kessel]
+      $\det S_k = 1$: shape, not volume. A positive distance, so also \comp{fuzzy}.
+    \end{idea}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Constraints and representation}
+% =====================================================================
+
+\begin{frame}{Apply constraints: semi-supervised clustering}
+  \centering\includegraphics[width=0.8\linewidth]{clustering/constraints.png}
+  \figcaption{Intended grouping: top vs bottom. Green: must-link, dashed: cannot-link, circles: labelled objects.}
+  \raggedright
+  \begin{columns}[T]
+    \column{0.57\textwidth}
+    \scriptsize Must-link / cannot-link pairs or partial labels \texttt{y} in \texttt{fit}:
+    \begin{itemize}\scriptsize
+      \item \comp{cop}: hard constraints \src{(Wagstaff et al.\ 2001)}
+      \item \comp{pck}: penalty per violation \src{(Basu et al.\ 2004)}
+      \item \comp{seeded}, \comp{seed\_constrained}: classes seed the representatives \src{(Basu et al.\ 2002)}
+    \end{itemize}
+    \column{0.39\textwidth}
+    \begin{intuition}
+      When the data allow several groupings, a few constraints choose yours.
+    \end{intuition}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Choose the representation space}
+  \begin{columns}[c]
+    \column{0.47\textwidth}
+    \includegraphics[width=\linewidth]{clustering/representations.png}
+    \figcaption{Rows: moons, circles. Columns: k-means, kernel k-means, spectral.}
+    \column{0.5\textwidth}
+    \footnotesize
+    \textbf{\comp{kernel}}: cluster $\varphi(x)$ with $K(x,z) = \langle\varphi(x),\varphi(z)\rangle$
+    \begin{formula}
+      \[ \|\varphi(x) - \mu_k\|^2 = K(x,x) - \tfrac{2}{|C_k|}\textstyle\sum_{j} K(x,x_j)
+         + \ldots \]
+    \end{formula}
+    via a Nystroem map: exact kernel k-means up to \texttt{n\_landmarks} objects.
+
+    \vspace{1mm}
+    \textbf{\comp{spectral}} \src{(Ng, Jordan \& Weiss 2002)}: leading eigenvectors of
+    $D^{-1/2} A D^{-1/2}$ (nearest-neighbour graph $A$), rows scaled to unit length;
+    new objects by the Nystroem extension.
+    \begin{pitfall}[Kernel k-means is still k-means]
+      Compact in the feature space, not connected: it separates the circles but not
+      the moons.
+    \end{pitfall}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
 \section{Dividing clusters}
 % =====================================================================
 
@@ -1568,16 +1661,19 @@
 \begin{frame}{Summary}
   \begin{itemize}
     \item A representative-based clustering algorithm is a choice of components for
-          \textbf{twelve sub-problems}; k-means, k-medians, k-medoids, fuzzy c-means,
-          trimmed and balanced k-means, X-means, G-means, bisecting k-means and
-          ISODATA-like algorithms are particular choices.
+          \textbf{sixteen sub-problems}; k-means, k-medians, k-medoids, fuzzy c-means,
+          trimmed and balanced k-means, X-means, G-means, bisecting k-means,
+          ISODATA-like algorithms, W-k-means, Gaussian mixtures, COP-k-means and kernel
+          and spectral clustering are particular choices.
     \item Key design questions the components answer:
       \begin{itemize}\small
         \item \emph{what is close} (normalization, distance, mixed data),
         \item \emph{where to start} (random, spread, bisection, hierarchical, anomalous patterns),
         \item \emph{who owns an object} (hard, soft, trimmed, balanced, noise),
         \item \emph{what represents a cluster} (mean, median, medoid, robust and sequential updates),
-        \item \emph{how many clusters} (division, split decisions, evaluation, merging).
+        \item \emph{how many clusters} (division, split decisions, evaluation, merging),
+        \item \emph{which features and shapes} (feature weights, covariances), \emph{what is
+              known} (constraints) and \emph{in which space} (kernel, spectral).
       \end{itemize}
     \item Components interact --- most importantly the distance with the update and
           the evaluation with the greedy division. The white-box view makes these
@@ -1594,21 +1690,27 @@
     \item Arbelaitz, O., Gurrutxaga, I., Muguerza, J., Perez, J. M., Perona, I. (2013). An extensive comparative study of cluster validity indices. \emph{Pattern Recognition} 46(1):243--256.
     \item Ball, G. H., Hall, D. J. (1965). \emph{ISODATA, a novel method of data analysis and pattern classification}. Stanford Research Institute.
     \item Banerjee, A., Merugu, S., Dhillon, I. S., Ghosh, J. (2005). Clustering with Bregman divergences. \emph{Journal of Machine Learning Research} 6:1705--1749.
+    \item Basu, S., Banerjee, A., Mooney, R. J. (2002). Semi-supervised clustering by seeding. \emph{ICML}, pp.\ 27--34.
+    \item Basu, S., Banerjee, A., Mooney, R. J. (2004). Active semi-supervision for pairwise constrained clustering. \emph{SIAM SDM}, pp.\ 333--344.
     \item Beale, E. M. L. (1969). Cited after Milligan \& Cooper (1985), who describe and evaluate the statistic.
     \item Ben-Hur, A., Elisseeff, A., Guyon, I. (2002). A stability based method for discovering structure in clustered data. \emph{Pacific Symposium on Biocomputing}, pp.\ 6--17.
+    \item Bengio, Y., Paiement, J.-F., Vincent, P., Delalleau, O., Le Roux, N., Ouimet, M. (2004). Out-of-sample extensions for LLE, Isomap, MDS, eigenmaps, and spectral clustering. \emph{NIPS} 16.
     \item Bezdek, J. C. (1981). \emph{Pattern Recognition with Fuzzy Objective Function Algorithms}. Plenum.
     \item Bezdek, J. C., Pal, N. R. (1998). Some new indexes of cluster validity. \emph{IEEE Transactions on Systems, Man, and Cybernetics B} 28(3):301--315.
     \item Boley, D. (1998). Principal direction divisive partitioning. \emph{Data Mining and Knowledge Discovery} 2(4):325--344.
     \item Calinski, T., Harabasz, J. (1974). A dendrite method for cluster analysis. \emph{Communications in Statistics} 3(1):1--27.
     \item Celebi, M. E., Kingravi, H. A., Vela, P. A. (2013). A comparative study of efficient initialization methods for the k-means clustering algorithm. \emph{Expert Systems with Applications} 40(1):200--210.
+    \item Celeux, G., Govaert, G. (1992). A classification EM algorithm for clustering and two stochastic versions. \emph{Computational Statistics \& Data Analysis} 14(3):315--332.
     \item Charrad, M., Ghazzali, N., Boiteau, V., Niknafs, A. (2014). NbClust: an R package for determining the relevant number of clusters in a data set. \emph{Journal of Statistical Software} 61(6).
     \item Chiang, M. M.-T., Mirkin, B. (2010). Intelligent choice of the number of clusters in K-Means clustering: an experimental study with different cluster spreads. \emph{Journal of Classification} 27(1):3--40.
+    \item Chitta, R., Jin, R., Havens, T. C., Jain, A. K. (2011). Approximate kernel k-means: solution to large scale kernel clustering. \emph{KDD}, pp.\ 895--903.
     \item Cuesta-Albertos, J. A., Gordaliza, A., Matran, C. (1997). Trimmed k-means: an attempt to robustify quantizers. \emph{Annals of Statistics} 25(2):553--576.
     \item D'Agostino, R. B., Stephens, M. A. (1986). \emph{Goodness-of-Fit Techniques}. Marcel Dekker.
     \item Dave, R. N. (1991). Characterization and detection of noise in clustering. \emph{Pattern Recognition Letters} 12(11):657--664.
     \item Davies, D. L., Bouldin, D. W. (1979). A cluster separation measure. \emph{IEEE TPAMI} 1(2):224--227.
     \item de Amorim, R. C., Mirkin, B. (2012). Minkowski metric, feature weighting and anomalous cluster initializing in K-Means clustering. \emph{Pattern Recognition} 45(3):1061--1075.
     \item Delibašić, B., Vukićević, M., Jovanović, M., Kirchner, K., Ruhland, J., Suknović, M. (2012). An architecture for component-based design of representative-based clustering algorithms. \emph{Data \& Knowledge Engineering} 75:78--98.
+    \item Dempster, A. P., Laird, N. M., Rubin, D. B. (1977). Maximum likelihood from incomplete data via the EM algorithm. \emph{Journal of the Royal Statistical Society B} 39(1):1--38.
     \item Dhillon, I. S., Modha, D. S. (2001). Concept decompositions for large sparse text data using clustering. \emph{Machine Learning} 42:143--175.
     \item Duda, R. O., Hart, P. E. (1973). \emph{Pattern Classification and Scene Analysis}. Wiley.
     \item Dunn, J. C. (1974). Well-separated clusters and optimal fuzzy partitions. \emph{Journal of Cybernetics} 4(1):95--104.
@@ -1616,15 +1718,18 @@
     \item Gan, G., Ng, M. K.-P. (2017). k-means clustering with outlier removal. \emph{Pattern Recognition Letters} 90:8--14.
     \item Gower, J. C. (1971). A general coefficient of similarity and some of its properties. \emph{Biometrics} 27(4):857--871.
     \item Gurrutxaga, I., Albisua, I., Arbelaitz, O., Martin, J. I., Muguerza, J., Perez, J. M., Perona, I. (2010). SEP/COP: an efficient method to find the best partition in hierarchical clustering based on a new cluster validity index. \emph{Pattern Recognition} 43(10):3364--3373.
+    \item Gustafson, D. E., Kessel, W. C. (1979). Fuzzy clustering with a fuzzy covariance matrix. \emph{IEEE Conference on Decision and Control}, pp.\ 761--766.
     \item Halkidi, M., Vazirgiannis, M. (2001). Clustering validity assessment: finding the optimal partitioning of a data set. \emph{ICDM}, pp.\ 187--194.
     \item Hamerly, G., Elkan, C. (2003). Learning the k in k-means. \emph{NIPS} 16.
     \item Handl, J., Knowles, J., Kell, D. B. (2005). Computational cluster validation in post-genomic data analysis. \emph{Bioinformatics} 21(15):3201--3212.
     \item Hartigan, J. A. (1975). \emph{Clustering Algorithms}. Wiley.
+    \item Huang, J. Z., Ng, M. K., Rong, H., Li, Z. (2005). Automated variable weighting in k-means type clustering. \emph{IEEE TPAMI} 27(5):657--668.
     \item Huang, Z. (1998). Extensions to the k-means algorithm for clustering large data sets with categorical values. \emph{Data Mining and Knowledge Discovery} 2:283--304.
     \item Hubert, L. J., Levin, J. R. (1976). A general statistical framework for assessing categorical clustering in free recall. \emph{Psychological Bulletin} 83(6):1072--1080.
     \item Ivanović, B. (1973). \emph{A method of establishing a list of development indicators}. UNESCO, Paris.
     \item Ivanović, B. (1977). \emph{Classification theory}. Institute for Industrial Economics, Belgrade.
     \item Jeremić, V., Bulajić, M., Martić, M., Radojičić, Z. (2011). A fresh approach to evaluating the academic ranking of world universities. \emph{Scientometrics} 87(3):587--596.
+    \item Jing, L., Ng, M. K., Huang, J. Z. (2007). An entropy weighting k-means algorithm for subspace clustering of high-dimensional sparse data. \emph{IEEE TKDE} 19(8):1026--1041.
     \item Katsavounidis, I., Kuo, C.-C. J., Zhang, Z. (1994). A new initialization technique for generalized Lloyd iteration. \emph{IEEE Signal Processing Letters} 1(10).
     \item Kaufman, L., Rousseeuw, P. J. (1990). \emph{Finding Groups in Data}. Wiley.
     \item Khan, S. S., Ahmad, A. (2004). Cluster center initialization algorithm for K-means clustering. \emph{Pattern Recognition Letters} 25(11):1293--1302.
@@ -1632,6 +1737,7 @@
     \item MacQueen, J. (1967). Some methods for classification and analysis of multivariate observations. \emph{Proc.\ 5th Berkeley Symposium} 1:281--297.
     \item Malinen, M. I., Franti, P. (2014). Balanced k-means for clustering. \emph{S+SSPR}, LNCS 8621:32--41.
     \item Milligan, G. W., Cooper, M. C. (1985). An examination of procedures for determining the number of clusters in a data set. \emph{Psychometrika} 50(2):159--179.
+    \item Ng, A. Y., Jordan, M. I., Weiss, Y. (2002). On spectral clustering: analysis and an algorithm. \emph{NIPS} 14, pp.\ 849--856.
     \item Pakhira, M. K., Bandyopadhyay, S., Maulik, U. (2004). Validity index for crisp and fuzzy clusters. \emph{Pattern Recognition} 37(3):487--501.
     \item Pelleg, D., Moore, A. (2000). X-means: extending k-means with efficient estimation of the number of clusters. \emph{ICML}, pp.\ 727--734.
     \item Rose, K. (1998). Deterministic annealing for clustering, compression, classification, regression, and related optimization problems. \emph{Proceedings of the IEEE} 86(11):2210--2239.
@@ -1645,6 +1751,7 @@
     \item Vardi, Y., Zhang, C.-H. (2000). The multivariate L1-median and associated data depth. \emph{PNAS} 97(4):1423--1426.
     \item Vendramin, L., Campello, R. J. G. B., Hruschka, E. R. (2010). Relative clustering validity criteria: a comparative overview. \emph{Statistical Analysis and Data Mining} 3(4):209--235.
     \item Vukićević, M., Delibašić, B., Jovanović, M., Suknović, M., Obradović, Z. (2012). A method for design of data-tailored partitioning algorithms for optimizing the number of clusters in microarray analysis. \emph{IEEE CIBCB}.
+    \item Wagstaff, K., Cardie, C., Rogers, S., Schroedl, S. (2001). Constrained k-means clustering with background knowledge. \emph{ICML}, pp.\ 577--584.
     \item Ward, J. H. (1963). Hierarchical grouping to optimize an objective function. \emph{Journal of the American Statistical Association} 58:236--244.
     \item Xie, X. L., Beni, G. (1991). A validity measure for fuzzy clustering. \emph{IEEE TPAMI} 13(8):841--847.
     \item Yeo, I.-K., Johnson, R. A. (2000). A new family of power transformations to improve normality or symmetry. \emph{Biometrika} 87(4):954--959.
