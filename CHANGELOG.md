@@ -69,6 +69,19 @@ listed under **Changed**.
   sections on feature weighting, cluster shape, constraints and representation spaces in
   the clustering guide and deck; a new slide deck, *Beyond representatives*.
 
+### Changed
+
+- Overview deck: catalogue counts of 0.8.0 (400 entries), search-space sizes recomputed
+  from the catalogue, 16 clustering and 7 ensemble sub-problems, gradient boosting, a
+  slide on the four new clustering estimators and the new deck in the deck list. The
+  clustering deck points to the new deck.
+- Documentation: the concepts page lists every estimator and its catalogue family, the
+  ensembles guide names the *loss* and *boost* sub-problems, and the landing page names
+  the newer classic algorithms.
+- README: the new clustering estimators and their deck in the families table, the
+  *loss* sub-problem in the ensembles table, and notes on the limitations of the new
+  clustering estimators (`predict`, memory, missing values).
+
 ## [0.7.0] - 2026-12-17
 
 ### Added
