@@ -24,9 +24,9 @@
   \small
   \begin{columns}[T]
     \column{0.48\textwidth}
-    \tableofcontents[sections={1-4}]
+    \tableofcontents[sections={1-5}]
     \column{0.48\textwidth}
-    \tableofcontents[sections={5-8}]
+    \tableofcontents[sections={6-9}]
   \end{columns}
 \end{frame}
 
@@ -907,6 +907,81 @@
 \end{frame}
 
 % =====================================================================
+\section{Seeing the white box}
+% =====================================================================
+
+\begin{frame}{Drawing the fitted algorithm}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \centering
+    \includegraphics[height=0.6\textheight]{plot/tree.png}
+    \figcaption{C4.5 on iris: branch conditions on the edges, colour = majority
+    class (darker = purer).}
+    \column{0.47\textwidth}
+    \footnotesize
+    A white-box algorithm is only as useful as its result is readable.
+    \param{pywhibo.plot} draws what the estimators store:
+    \begin{itemize}\footnotesize
+      \item \param{plot\_tree}: every split type of the generic tree
+            (binary, multiway intervals, category groups, oblique
+            combinations), and the threshold tree that explains a clustering;
+      \item \param{plot\_decision\_boundary}: the regions of any model on
+            two features;
+      \item \param{plot\_bayes\_network}: the learnt structure, with the
+            conditional mutual information on the arcs.
+    \end{itemize}
+    \begin{idea}
+      Swapping a component changes the drawing, not the way to read it.
+    \end{idea}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{What the clusters are}
+  \begin{columns}[T]
+    \column{0.36\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{plot/cluster_radar.png}
+    \figcaption{Means of three wine clusters, features min-max scaled.}
+    \column{0.62\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{plot/cluster_heatmap_centers.png}
+    \figcaption{The same clusters as z-scores. Features are clustered too
+    (average linkage on $1 - |r|$): correlated features sit side by side.}
+    \vspace{2mm}
+    \raggedright\footnotesize
+    Profiles come from the data, not from representatives, so they describe
+    \emph{any} clustering (k-means, HDBSCAN, a dendrogram cut): line and radar
+    charts of the centres, heatmaps of objects or centres --- next to the
+    dendrogram, the condensed tree and the co-association matrix.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Searches and experiments at a glance}
+  \begin{columns}[T]
+    \column{0.47\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{plot/search_history.png}
+    \figcaption{Fitness per generation of an evolutionary tree search: every
+    algorithm, best and mean per generation, best so far.}
+    \raggedright\footnotesize
+    Which components does the search favour? The share of each component
+    among the best evaluations against all of them.
+    \column{0.5\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{plot/critical_difference.png}
+    \figcaption{Average ranks over data sets; a bar joins algorithms that do not
+    differ significantly.}
+    \raggedright
+    \begin{formula}
+      \centering\small
+      $\mathrm{CD} = q_\alpha \sqrt{\dfrac{k(k+1)}{6N}}$
+    \end{formula}
+    \footnotesize $k$ algorithms, $N$ data sets, $q_\alpha$ the Nemenyi
+    critical value, after a Friedman test \src{(Demšar 2006)}.
+  \end{columns}
+\end{frame}
+
+% =====================================================================
 \section{Extensibility and history}
 % =====================================================================
 
@@ -1012,9 +1087,8 @@
           sub-problems of a generic algorithm; classic algorithms are particular
           assignments, every other assignment is valid too.
     \item Six families --- trees, clustering, rules, ensembles, nearest neighbours,
-          Bayesian network classifiers --- span spaces from 150 to $10^{11}$
-          component combinations; hierarchical, density-based, consensus and
-          explainable clustering add four more estimators.
+          Bayesian network classifiers --- span 150 to $10^{11}$ component
+          combinations, plus four clustering estimators.
     \item The \textbf{catalogue} documents every component (what, where from,
           reference, parameters) and defines the search space.
     \item \textbf{Automatic design}: one gene per sub-problem, uniform crossover,
@@ -1022,6 +1096,7 @@
           re-sampled CV fitness.
     \item \textbf{Component-level experiments}: shared 5$\times$2 CV, the combined
           5$\times$2cv $F$ test, win/draw/loss points, rules on components.
+    \item \textbf{Visualization}: models, cluster profiles, searches, critical differences.
   \end{itemize}
   \vspace{1mm}
   \begin{idea}[Next]
@@ -1045,6 +1120,7 @@
     \item Dasgupta, S., Frost, N., Moshkovitz, M., Rashtchian, C. (2020). Explainable k-means and k-medians clustering. \emph{ICML}, PMLR 119:7055--7065.
     \item Delibašić, B., Jovanović, M., Vukićević, M., Suknović, M., Obradović, Z. (2011). Component-based decision trees for classification. \emph{Intelligent Data Analysis} 15(5).
     \item Delibašić, B., Vukićević, M., Jovanović, M., Kirchner, K., Ruhland, J., Suknović, M. (2012). An architecture for component-based design of representative-based clustering algorithms. \emph{Data \& Knowledge Engineering} 75:78--98.
+    \item Demšar, J. (2006). Statistical comparisons of classifiers over multiple data sets. \emph{Journal of Machine Learning Research} 7:1--30.
     \item Dietterich, T. G. (1998). Approximate statistical tests for comparing supervised classification learning algorithms. \emph{Neural Computation} 10(7):1895--1923.
     \item Fayyad, U. M., Irani, K. B. (1993). Multi-interval discretization of continuous-valued attributes for classification learning. \emph{IJCAI}, 1022--1027.
     \item Fix, E., Hodges, J. L. (1951). Discriminatory analysis: nonparametric discrimination. USAF School of Aviation Medicine, Report 4.

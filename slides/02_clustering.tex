@@ -21,7 +21,7 @@
     \column{0.48\textwidth}
     \tableofcontents[sections={1-7}]
     \column{0.48\textwidth}
-    \tableofcontents[sections={8-13}]
+    \tableofcontents[sections={8-14}]
   \end{columns}
 \end{frame}
 
@@ -1655,6 +1655,35 @@
       On larger data, sample the grid or search it with an evolutionary algorithm,
       scored by the adjusted Rand index (known classes) or the silhouette.
     \end{idea}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Describing the clusters}
+% =====================================================================
+
+\begin{frame}{What the clusters are}
+  \begin{columns}[T]
+    \column{0.6\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{plot/cluster_lines.png}
+    \figcaption{Three wine clusters: mean of every feature (min-max scaled) and
+    its interquartile range.}
+    \includegraphics[width=0.78\linewidth]{plot/cluster_heatmap.png}
+    \figcaption{Objects by cluster (z-scores); features grouped by $1 - |r|$.}
+    \column{0.37\textwidth}
+    \footnotesize
+    A partition is useful once its clusters can be \emph{named}.
+    \begin{itemize}\footnotesize
+      \item \textbf{Scale first}, so that features of different units share
+            one axis.
+      \item \textbf{Centres from the data}, not the representatives: one
+            profile for medoids, Gaussians, HDBSCAN or a dendrogram cut.
+      \item \textbf{Spread}: centres inside overlapping bands do not separate
+            the clusters.
+      \item \textbf{Heatmap}: grouping the features too shows the blocks of
+            correlated features behind a cluster.
+    \end{itemize}
   \end{columns}
 \end{frame}
 
