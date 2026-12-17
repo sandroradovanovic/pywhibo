@@ -2,11 +2,14 @@ Ensembles
 =========
 
 :class:`~pywhibo.WhiBoEnsembleClassifier` combines many classifiers (the
-*members*) into one. It decomposes ensemble learning into five sub-problems:
+*members*) into one. It decomposes ensemble learning into seven sub-problems:
 which training cases each member sees (**instance sampling**), which features it
 sees (**feature sampling**), how case weights change between members
 (**instance reweighting**, i.e. boosting), how member outputs become one
 prediction (**combination**) and which members are kept (**ensemble pruning**).
+Two more only matter for gradient boosting: the **loss** whose gradient each
+member fits and the **boosting** scheme (plain, DART or CatBoost's ordered
+boosting); :doc:`gradient_boosting` describes them.
 Bagging, Random Forest, AdaBoost, the Random Subspace Method, Rotation Forest,
 balanced bagging and gradient boosting (scikit-learn's and XGBoost's) are
 particular choices, and every other combination is a valid ensemble too.

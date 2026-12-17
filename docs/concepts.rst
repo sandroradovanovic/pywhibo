@@ -40,17 +40,23 @@ The catalogue
 Families
 --------
 
-=========================================  ==========================================
-Estimator                                   Family (catalogue name)
-=========================================  ==========================================
-:class:`~pywhibo.WhiBoTreeClassifier`       ``tree``
-:class:`~pywhibo.WhiBoTreeRegressor`        ``tree_regression``
-:class:`~pywhibo.WhiBoClustering`           ``cluster``
-:class:`~pywhibo.WhiBoRuleClassifier`       ``rules``
-:class:`~pywhibo.WhiBoEnsembleClassifier`   ``ensemble``
-:class:`~pywhibo.WhiBoKNNClassifier`        ``neighbors``
-:class:`~pywhibo.WhiBoBayesClassifier`      ``bayes``
-=========================================  ==========================================
+=============================================  ==========================================
+Estimator                                       Family (catalogue name)
+=============================================  ==========================================
+:class:`~pywhibo.WhiBoTreeClassifier`           ``tree``
+:class:`~pywhibo.WhiBoTreeRegressor`            ``tree_regression``
+:class:`~pywhibo.WhiBoClustering`               ``cluster``
+:class:`~pywhibo.WhiBoHierarchicalClustering`   ``hierarchical``
+:class:`~pywhibo.WhiBoDensityClustering`        ``density``
+:class:`~pywhibo.WhiBoConsensusClustering`      ``consensus``
+:class:`~pywhibo.WhiBoClusterExplainer`         ``explanation``
+:class:`~pywhibo.WhiBoRuleClassifier`           ``rules``
+:class:`~pywhibo.WhiBoEnsembleClassifier`       ``ensemble``
+:class:`~pywhibo.WhiBoEnsembleRegressor`        ``ensemble_regression``
+:class:`~pywhibo.WhiBoKNNClassifier`            ``neighbors``
+:class:`~pywhibo.WhiBoKNNRegressor`             ``neighbors``
+:class:`~pywhibo.WhiBoBayesClassifier`          ``bayes``
+=============================================  ==========================================
 
 Because the estimators follow the scikit-learn API, the component space can be
 searched with :class:`~sklearn.model_selection.GridSearchCV` (each family has a

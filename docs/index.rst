@@ -7,8 +7,9 @@ Organizational Sciences, University of Belgrade).
 
 In WhiBo an algorithm is not a black box. It is an assembly of *reusable
 components*, one per sub-problem. Classic algorithms (ID3, C4.5, CART, CHAID,
-k-means, X-means, CN2, RIPPER, Random Forest, TAN, ...) are particular choices
-of components, and a new algorithm is one parameter away. Every estimator is a
+k-means, X-means, Gaussian mixtures, spectral clustering, Ward, DBSCAN,
+HDBSCAN, CN2, RIPPER, Random Forest, XGBoost, LightGBM, CatBoost, TAN, ...) are
+particular choices of components, and a new algorithm is one parameter away. Every estimator is a
 regular scikit-learn estimator.
 
 .. code-block:: python
