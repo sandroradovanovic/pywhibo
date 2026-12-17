@@ -39,7 +39,7 @@ from .search import (
 )
 from .tree import WhiBoTreeClassifier, WhiBoTreeRegressor, tree_component_grid
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 __all__ = [
     "WhiBoTreeClassifier",

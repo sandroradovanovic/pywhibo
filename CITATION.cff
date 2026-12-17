@@ -18,8 +18,8 @@ authors:
     given-names: "Miloš"
   - family-names: "Vukićević"
     given-names: "Milan"
-version: 0.6.0
-date-released: "2026-12-16"
+version: 0.7.0
+date-released: "2026-12-17"
 license: GPL-3.0-or-later
 repository-code: "https://github.com/sandroradovanovic/pywhibo"
 url: "https://pywhibo.readthedocs.io"
