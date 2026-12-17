@@ -14,6 +14,7 @@ from sklearn.exceptions import NotFittedError
 from sklearn.tree import DecisionTreeClassifier
 
 from pywhibo import (
+    WhiBoBayesClassifier,
     WhiBoClusterExplainer,
     WhiBoClustering,
     WhiBoConsensusClustering,
@@ -282,3 +283,57 @@ def test_plot_evaluation_history(blobs):
     assert ax.get_ylabel() == "silhouette"
     with pytest.raises(ValueError, match="empty"):
         pp.plot_evaluation_history(WhiBoClustering(n_clusters=3).fit(blobs))
+
+
+# --------------------------------------------------------------------- Bayesian networks
+def _arrows(ax):
+    return [a for a in ax.texts if getattr(a, "arrow_patch", None) is not None]
+
+
+def test_plot_bayes_network_naive_bayes_draws_class_arcs(iris):
+    X, y = iris
+    model = WhiBoBayesClassifier(structure="naive_bayes").fit(X, y)
+    ax = pp.plot_bayes_network(model)
+    assert len(_arrows(ax)) == 4
+    assert {"class", "x0", "x1", "x2", "x3"} <= {t.get_text() for t in ax.texts}
+
+
+def test_plot_bayes_network_tan_draws_attribute_arcs_with_weights(iris):
+    X, y = iris
+    model = WhiBoBayesClassifier(structure="tan").fit(X, y)
+    ax = pp.plot_bayes_network(model, decimals=2)
+    assert len(_arrows(ax)) == len(model.edges_) == 3
+    weights = {t.get_text() for t in ax.texts}
+    assert {f"{w:.2f}" for _, _, w in model.edges_} <= weights
+    assert "parent of every feature" in ax.get_title()
+    ax = pp.plot_bayes_network(model, class_arcs=True, show_weights=False)
+    assert len(_arrows(ax)) == 3 + 4
+
+
+def test_plot_bayes_network_parents_above_children(iris):
+    X, y = iris
+    model = WhiBoBayesClassifier(structure="kdb", kdb_k=2).fit(X, y)
+    ax = pp.plot_bayes_network(model)
+    y_of = {t.get_text(): t.get_position()[1] for t in ax.texts}
+    for parent, child, _ in model.edges_:
+        assert y_of[parent] > y_of[child]
+
+
+def test_plot_bayes_network_unused_and_super_parents(iris):
+    X, y = iris
+    selective = WhiBoBayesClassifier(structure="selective_nb").fit(X, y)
+    ax = pp.plot_bayes_network(selective)
+    unused = [f for f, ps in selective.structure_.items() if ps is None]
+    grey = [t.get_text() for t in ax.texts if t.get_bbox_patch() is not None
+            and t.get_bbox_patch().get_linestyle() == "--"]
+    assert sorted(grey) == sorted(unused)
+    aode = WhiBoBayesClassifier(structure="aode").fit(X, y)
+    assert "super-parents" in pp.plot_bayes_network(aode).get_title()
+
+
+def test_plot_bayes_network_rejects_other_estimators(iris):
+    X, y = iris
+    with pytest.raises(TypeError, match="WhiBoBayesClassifier"):
+        pp.plot_bayes_network(WhiBoTreeClassifier().fit(X, y))
+    with pytest.raises(NotFittedError):
+        pp.plot_bayes_network(WhiBoBayesClassifier())
