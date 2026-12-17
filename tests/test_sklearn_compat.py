@@ -4,6 +4,7 @@ from sklearn.utils.estimator_checks import parametrize_with_checks
 
 from pywhibo import (
     WhiBoClustering,
+    WhiBoDensityClustering,
     WhiBoHierarchicalClustering,
     WhiBoTreeClassifier,
     WhiBoTreeRegressor,
@@ -58,6 +59,9 @@ ESTIMATORS = [
     WhiBoHierarchicalClustering(),
     WhiBoHierarchicalClustering.from_preset("ward", normalization="z"),
     WhiBoHierarchicalClustering(linkage="flexible", cut="mojena", distance="manhattan"),
+    WhiBoDensityClustering(),
+    WhiBoDensityClustering.from_preset("dbscan", eps=0.3),
+    WhiBoDensityClustering.from_preset("snn", border="nearest"),
 ]
 
 if _numba.AVAILABLE:

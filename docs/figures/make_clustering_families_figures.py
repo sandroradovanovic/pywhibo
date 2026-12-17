@@ -16,7 +16,7 @@ from scipy.cluster.hierarchy import dendrogram
 from sklearn.datasets import make_blobs, make_moons
 from sklearn.metrics import adjusted_rand_score
 
-from pywhibo import WhiBoHierarchicalClustering
+from pywhibo import WhiBoDensityClustering, WhiBoHierarchicalClustering
 
 OUT = Path(__file__).resolve().parent.parent / "_static" / "figures" / "clustering"
 OUT.mkdir(parents=True, exist_ok=True)
@@ -94,6 +94,30 @@ def dendrogram_cuts():
     save(fig, "dendrogram_cuts.png")
 
 
+def uneven_data():
+    X, y = make_blobs(500, centers=[[0, 0], [6, 0], [3, 5]], cluster_std=[0.4, 1.2, 0.7],
+                      random_state=2)
+    noise = np.random.RandomState(0).uniform(-3, 9, (40, 2))
+    return np.vstack([X, noise]), np.r_[y, np.full(40, -1)]
+
+
+def density():
+    X, y = uneven_data()
+    configs = [("DBSCAN, eps=0.4", WhiBoDensityClustering.from_preset("dbscan", eps=0.4)),
+               ("DBSCAN, eps=0.8", WhiBoDensityClustering.from_preset("dbscan", eps=0.8)),
+               ("HDBSCAN (eom)", WhiBoDensityClustering.from_preset("hdbscan",
+                                                                    min_cluster_size=15)),
+               ("SNN, 10 neighbours", WhiBoDensityClustering.from_preset("snn"))]
+    fig, axes = plt.subplots(1, 4, figsize=(11, 2.9))
+    inliers = y >= 0
+    for ax, (title, model) in zip(axes, configs):
+        model.fit(X)
+        ari = adjusted_rand_score(y[inliers], model.labels_[inliers])
+        scatter(ax, X, model.labels_, f"{title}\n{model.n_clusters_} clusters, ARI {ari:.2f}")
+    save(fig, "density.png")
+
+
 if __name__ == "__main__":
     linkages()
     dendrogram_cuts()
+    density()

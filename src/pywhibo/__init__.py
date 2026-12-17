@@ -16,7 +16,12 @@ WhiBo papers.
 from .bayes import WhiBoBayesClassifier, bayes_component_grid
 from . import catalogue  # a module that is also callable: pywhibo.catalogue('tree')
 from .catalogue import catalogue_frame, describe
-from .cluster import WhiBoClustering, WhiBoHierarchicalClustering, cluster_component_grid
+from .cluster import (
+    WhiBoClustering,
+    WhiBoDensityClustering,
+    WhiBoHierarchicalClustering,
+    cluster_component_grid,
+)
 from .ensemble import WhiBoEnsembleClassifier, WhiBoEnsembleRegressor, ensemble_component_grid
 from .experiments import (
     compare_two,
@@ -46,6 +51,7 @@ __all__ = [
     "WhiBoTreeRegressor",
     "WhiBoClustering",
     "WhiBoHierarchicalClustering",
+    "WhiBoDensityClustering",
     "WhiBoRuleClassifier",
     "WhiBoEnsembleClassifier",
     "WhiBoEnsembleRegressor",

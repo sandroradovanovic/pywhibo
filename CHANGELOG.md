@@ -30,6 +30,11 @@ listed under **Changed**.
   flexible beta, or a callable) and a *cut the dendrogram* sub-problem (`n_clusters`,
   `distance_threshold`, `largest_gap`, `mojena`, `evaluation`, `inconsistency`); presets for
   the classic methods.
+- `WhiBoDensityClustering`: density-based clustering as a single-linkage hierarchy of a
+  density-aware dissimilarity (Campello et al. 2013), with the sub-problems *estimate density*
+  (`distance`, `reachability`, `snn`), *extract clusters* (`cut`, `eom`, `leaf`) and *handle
+  border objects* (`noise`, `dbscan`, `nearest`). Presets `dbscan`, `dbscan_star`, `hdbscan`,
+  `hdbscan_leaf`, `snn`; DBSCAN and HDBSCAN agree with scikit-learn's.
 
 ## [0.7.0] - 2026-12-17
 

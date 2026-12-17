@@ -3,6 +3,7 @@
 from ._adaptive import CLUSTER_SHAPE, FEATURE_WEIGHTING
 from ._clustering import WhiBoClustering, cluster_component_grid
 from ._constraints import CONSTRAINTS
+from ._density import BORDER, DENSITY, EXTRACTION, WhiBoDensityClustering
 from ._hierarchical import CUT, LINKAGE, WhiBoHierarchicalClustering
 from ._representation import REPRESENTATION
 from ._components import (
@@ -23,6 +24,7 @@ from ._components import (
 __all__ = [
     "WhiBoClustering",
     "WhiBoHierarchicalClustering",
+    "WhiBoDensityClustering",
     "cluster_component_grid",
     "NORMALIZATION",
     "INITIALIZATION",
@@ -42,4 +44,7 @@ __all__ = [
     "REPRESENTATION",
     "LINKAGE",
     "CUT",
+    "DENSITY",
+    "EXTRACTION",
+    "BORDER",
 ]

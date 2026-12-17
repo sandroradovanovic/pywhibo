@@ -156,6 +156,17 @@ the linkage is a Lance-Williams update and the dendrogram cut is a component.
 | Link clusters | `linkage` | `"single"`, `"complete"`, `"average"` (UPGMA), `"weighted"` (WPGMA), `"centroid"` (UPGMC), `"median"` (WPGMC), `"ward"`, `"flexible"` (`flexible_beta`), a Lance-Williams callable |
 | Cut the dendrogram | `cut` | `"n_clusters"`, `"distance_threshold"`, `"largest_gap"`, `"mojena"`, `"evaluation"` (any evaluation index), `"inconsistency"` |
 
+**Density-based clustering: `WhiBoDensityClustering`.** A single-linkage hierarchy of a
+density-aware dissimilarity, then an extraction (Campello et al., 2013). Presets `dbscan`
+(same core objects and noise as scikit-learn's DBSCAN), `dbscan_star`, `hdbscan` (identical to
+scikit-learn's HDBSCAN without ties), `hdbscan_leaf` and `snn`.
+
+| Sub-problem | Parameter | Components |
+|---|---|---|
+| Estimate density | `density` | `"distance"`, `"reachability"` (mutual reachability, `min_samples`), `"snn"` (shared nearest neighbours) |
+| Extract clusters | `extraction` | `"cut"` (at `eps`), `"eom"` (excess of mass, `min_cluster_size`), `"leaf"` |
+| Handle border objects | `border` | `"noise"`, `"dbscan"`, `"nearest"` |
+
 ## Rule induction: `WhiBoRuleClassifier`
 
 Separate-and-conquer rule learners decomposed after Fürnkranz (1999).

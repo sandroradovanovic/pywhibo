@@ -85,6 +85,7 @@ FAMILIES = {
     "tree_regression": "Decision tree (regression)",
     "cluster": "Clustering",
     "hierarchical": "Hierarchical clustering",
+    "density": "Density-based clustering",
     "rules": "Rule induction",
     "ensemble": "Ensembles",
     "ensemble_regression": "Ensembles (regression and gradient boosting)",
