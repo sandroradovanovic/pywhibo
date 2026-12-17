@@ -7,11 +7,29 @@ not when this module is imported.
 
 Models
     :func:`plot_tree`, :func:`plot_decision_boundary`
+Clustering
+    :func:`plot_clusters`, :func:`plot_dendrogram`, :func:`plot_condensed_tree`,
+    :func:`plot_coassociation`, :func:`plot_feature_weights`,
+    :func:`plot_evaluation_history`
 """
 
+from ._cluster import (
+    plot_clusters,
+    plot_coassociation,
+    plot_condensed_tree,
+    plot_dendrogram,
+    plot_evaluation_history,
+    plot_feature_weights,
+)
 from ._tree import plot_decision_boundary, plot_tree
 
 __all__ = [
+    "plot_clusters",
+    "plot_coassociation",
+    "plot_condensed_tree",
     "plot_decision_boundary",
+    "plot_dendrogram",
+    "plot_evaluation_history",
+    "plot_feature_weights",
     "plot_tree",
 ]

@@ -24,7 +24,7 @@ def get_ax(ax, figsize=None):
     """``ax``, or the axes of a new figure."""
     if ax is not None:
         return ax
-    _, new = plt().subplots(figsize=figsize)
+    _, new = plt().subplots(figsize=figsize, layout="constrained")
     return new
 
 

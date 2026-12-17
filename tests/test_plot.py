@@ -16,6 +16,9 @@ from sklearn.tree import DecisionTreeClassifier
 from pywhibo import (
     WhiBoClusterExplainer,
     WhiBoClustering,
+    WhiBoConsensusClustering,
+    WhiBoDensityClustering,
+    WhiBoHierarchicalClustering,
     WhiBoTreeClassifier,
     WhiBoTreeRegressor,
 )
@@ -154,3 +157,128 @@ def test_plot_decision_boundary_needs_two_columns(iris):
     clf = WhiBoTreeClassifier().fit(X, y)
     with pytest.raises(ValueError, match="two columns"):
         pp.plot_decision_boundary(clf, X, y)
+
+
+# ------------------------------------------------------------------------- clustering
+@pytest.fixture(scope="module")
+def blobs():
+    X, _ = make_blobs(240, centers=[[0, 0], [8, 0], [4, 7]], cluster_std=1.0, random_state=0)
+    return X
+
+
+def _scatter_sizes(ax):
+    return [len(c.get_offsets()) for c in ax.collections]
+
+
+def test_plot_clusters_one_collection_per_cluster_and_centers(blobs):
+    km = WhiBoClustering(n_clusters=3, random_state=0).fit(blobs)
+    ax = pp.plot_clusters(km, blobs)
+    sizes = _scatter_sizes(ax)
+    assert sorted(sizes[:3]) == sorted(np.bincount(km.labels_).tolist())
+    assert sizes[3:] == [1, 1, 1]  # the three centres
+    assert ax.get_xlabel() == "x0"
+
+
+def test_plot_clusters_projection_features_and_noise(iris):
+    pd = pytest.importorskip("pandas")
+    X, _ = iris
+    df = pd.DataFrame(X, columns=["sl", "sw", "pl", "pw"])
+    km = WhiBoClustering(n_clusters=3, random_state=0).fit(df)
+    assert pp.plot_clusters(km, df).get_xlabel().startswith("PC1")
+    ax = pp.plot_clusters(km, df, features=("pl", "pw"), show_centers=False)
+    assert (ax.get_xlabel(), ax.get_ylabel()) == ("pl", "pw")
+    assert len(ax.collections) == 3
+
+    rng = np.random.RandomState(0)
+    Xn = np.vstack([make_blobs(200, centers=2, random_state=1)[0],
+                    rng.uniform(-15, 15, (30, 2))])
+    density = WhiBoDensityClustering.from_preset("hdbscan").fit(Xn)
+    ax = pp.plot_clusters(density, Xn)
+    legend = [t.get_text() for t in ax.get_legend().get_texts()]
+    assert any(t.startswith("noise") for t in legend)
+
+
+def test_plot_clusters_soft_memberships_set_alpha(blobs):
+    fuzzy = WhiBoClustering(n_clusters=3, assignment="fuzzy", random_state=0).fit(blobs)
+    ax = pp.plot_clusters(fuzzy, blobs, show_centers=False)
+    alphas = np.concatenate([c.get_facecolors()[:, 3] for c in ax.collections])
+    assert alphas.min() < 1.0
+
+
+def test_plot_clusters_checks_rows(blobs):
+    km = WhiBoClustering(n_clusters=3, random_state=0).fit(blobs)
+    with pytest.raises(ValueError, match="rows"):
+        pp.plot_clusters(km, blobs[:10])
+    with pytest.raises(NotFittedError):
+        pp.plot_clusters(WhiBoClustering(), blobs)
+
+
+def test_plot_dendrogram_cut_and_colours(blobs):
+    hc = WhiBoHierarchicalClustering(n_clusters=3, linkage="ward").fit(blobs)
+    ax = pp.plot_dendrogram(hc)
+    Z = hc.linkage_matrix_
+    n = len(blobs)
+    cut = [line for line in ax.get_lines() if line.get_linestyle() == "--"]
+    assert len(cut) == 1
+    height = cut[0].get_ydata()[0]
+    assert Z[n - 4, 2] < height < Z[n - 3, 2]
+    colours = {tuple(c.get_edgecolor()[0]) for c in ax.collections}
+    assert len(colours) == 4  # three clusters + the grey links above the cut
+
+
+def test_plot_dendrogram_without_horizontal_cut(blobs):
+    hc = WhiBoHierarchicalClustering(n_clusters=3, linkage="centroid").fit(blobs)
+    if np.all(np.diff(hc.linkage_matrix_[:, 2]) >= 0):
+        pytest.skip("no inversion in this dendrogram")
+    ax = pp.plot_dendrogram(hc)
+    assert not [line for line in ax.get_lines() if line.get_linestyle() == "--"]
+
+
+def test_plot_dendrogram_truncate(blobs):
+    hc = WhiBoHierarchicalClustering(n_clusters=3).fit(blobs)
+    ax = pp.plot_dendrogram(hc, truncate=10)
+    assert len(ax.get_xticklabels()) == 10
+    with pytest.raises(TypeError, match="linkage_matrix_"):
+        pp.plot_dendrogram(WhiBoClustering(n_clusters=3).fit(blobs))
+
+
+def test_plot_condensed_tree_marks_selected_clusters(blobs):
+    density = WhiBoDensityClustering.from_preset("hdbscan").fit(blobs)
+    ax = pp.plot_condensed_tree(density)
+    labels = [t.get_text() for t in ax.texts]
+    assert labels == [f"cluster {i}" for i in range(density.n_clusters_)]
+    with pytest.raises(TypeError, match="condensed_tree_"):
+        pp.plot_condensed_tree(WhiBoDensityClustering.from_preset("dbscan").fit(blobs))
+
+
+def test_plot_coassociation_sorted_blocks(blobs):
+    consensus = WhiBoConsensusClustering(n_clusters=3, n_estimators=8, random_state=0)
+    consensus.fit(blobs)
+    ax = pp.plot_coassociation(consensus)
+    image = ax.get_images()[0].get_array()
+    assert image.shape == (len(blobs), len(blobs))
+    # two boundaries in each direction
+    assert len([line for line in ax.get_lines()]) == 4
+    first = np.sort(consensus.labels_) == 0
+    assert image[np.ix_(first, first)].mean() > image[np.ix_(first, ~first)].mean()
+
+
+def test_plot_feature_weights_values(iris):
+    X, _ = iris
+    model = WhiBoClustering(n_clusters=3, feature_weighting="ewkm", random_state=0).fit(X)
+    ax = pp.plot_feature_weights(model, feature_names=["a", "b", "c", "d"])
+    np.testing.assert_allclose(ax.get_images()[0].get_array(), model.feature_weights_)
+    assert [t.get_text() for t in ax.get_xticklabels()] == ["a", "b", "c", "d"]
+    assert len(ax.texts) == 12
+    with pytest.raises(TypeError, match="feature_weights_"):
+        pp.plot_feature_weights(WhiBoClustering(n_clusters=3).fit(X))
+
+
+def test_plot_evaluation_history(blobs):
+    hc = WhiBoHierarchicalClustering(cut="evaluation", evaluation="silhouette").fit(blobs)
+    ax = pp.plot_evaluation_history(hc)
+    line = ax.get_lines()[0]
+    np.testing.assert_allclose(line.get_xdata(), [k for k, _ in hc.evaluation_history_])
+    assert ax.get_ylabel() == "silhouette"
+    with pytest.raises(ValueError, match="empty"):
+        pp.plot_evaluation_history(WhiBoClustering(n_clusters=3).fit(blobs))
