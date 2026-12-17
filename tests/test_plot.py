@@ -438,3 +438,89 @@ def test_plot_critical_difference(experiment):
         pp.plot_critical_difference(scores[:1])
     with pytest.raises(ValueError, match="names"):
         pp.plot_critical_difference(scores, names=["a"])
+
+
+# ------------------------------------------------------------------- cluster profiles
+@pytest.fixture(scope="module")
+def iris_kmeans(iris):
+    X, _ = iris
+    return X, WhiBoClustering(n_clusters=3, random_state=0).fit(X)
+
+
+def test_cluster_profiles_values(iris_kmeans):
+    X, km = iris_kmeans
+    centers, names, used = pp.cluster_profiles(km, X, scale=None)
+    np.testing.assert_allclose(centers, [X[km.labels_ == c].mean(axis=0) for c in used])
+    assert names == ["x0", "x1", "x2", "x3"]
+    scaled, _, _ = pp.cluster_profiles(km, X, scale="minmax", statistic="median")
+    assert scaled.min() >= 0 and scaled.max() <= 1
+    with pytest.raises(ValueError, match="scale"):
+        pp.cluster_profiles(km, X, scale="log")
+    with pytest.raises(ValueError, match="statistic"):
+        pp.cluster_profiles(km, X, statistic="mode")
+    with pytest.raises(ValueError, match="rows"):
+        pp.cluster_profiles(km, X[:5])
+
+
+def test_cluster_profiles_skip_noise(blobs):
+    rng = np.random.RandomState(0)
+    X = np.vstack([blobs, rng.uniform(-15, 15, (30, 2))])
+    density = WhiBoDensityClustering.from_preset("hdbscan").fit(X)
+    centers, _, used = pp.cluster_profiles(density, X)
+    assert list(used) == list(range(density.n_clusters_))
+    assert len(centers) == density.n_clusters_
+
+
+def test_plot_cluster_lines(iris_kmeans):
+    X, km = iris_kmeans
+    ax = pp.plot_cluster_lines(km, X, spread=True, scale="z")
+    centers, _, _ = pp.cluster_profiles(km, X, scale="z")
+    lines = ax.get_lines()[:3]
+    for line, row in zip(lines, centers):
+        np.testing.assert_allclose(line.get_ydata(), row)
+    assert len(ax.collections) == 3  # interquartile bands
+    assert "z-score" in ax.get_ylabel()
+
+
+def test_plot_cluster_radar(iris_kmeans):
+    X, km = iris_kmeans
+    ax = pp.plot_cluster_radar(km, X, features=[0, 1, 2, 3])
+    assert ax.name == "polar"
+    polygon = ax.get_lines()[0].get_ydata()
+    assert len(polygon) == 5 and polygon[0] == polygon[-1]
+    _, flat = plt.subplots()
+    with pytest.raises(ValueError, match="polar"):
+        pp.plot_cluster_radar(km, X, ax=flat)
+    with pytest.raises(ValueError, match="three features"):
+        pp.plot_cluster_radar(km, X, features=[0, 1])
+
+
+def test_plot_cluster_heatmap_objects(iris_kmeans):
+    X, km = iris_kmeans
+    ax = pp.plot_cluster_heatmap(km, X)
+    data = ax.get_images()[0].get_array()
+    assert data.shape == X.shape
+    assert len([line for line in ax.get_lines()]) == 2  # boundaries between 3 clusters
+    assert [t.get_text() for t in ax.get_yticklabels()] == ["cluster 0", "cluster 1",
+                                                           "cluster 2"]
+    # the columns are a permutation of the features
+    names = sorted(t.get_text() for t in ax.get_xticklabels())
+    assert names == ["x0", "x1", "x2", "x3"]
+
+
+def test_plot_cluster_heatmap_centers_and_feature_order(iris_kmeans):
+    X, km = iris_kmeans
+    ax = pp.plot_cluster_heatmap(km, X, centers=True, order_features=False, scale="minmax",
+                                 cmap="viridis")
+    centers, _, _ = pp.cluster_profiles(km, X, scale="minmax")
+    np.testing.assert_allclose(ax.get_images()[0].get_array(), centers)
+    assert len(ax.texts) == centers.size
+    # correlated features end up next to each other
+    rng = np.random.RandomState(0)
+    a, b = rng.rand(200), rng.rand(200)
+    Z = np.column_stack([a, b, a + 0.01 * rng.rand(200), b + 0.01 * rng.rand(200)])
+    labels_model = WhiBoClustering(n_clusters=2, random_state=0).fit(Z)
+    ax = pp.plot_cluster_heatmap(labels_model, Z)
+    order = [t.get_text() for t in ax.get_xticklabels()]
+    assert abs(order.index("x0") - order.index("x2")) == 1
+    assert abs(order.index("x1") - order.index("x3")) == 1

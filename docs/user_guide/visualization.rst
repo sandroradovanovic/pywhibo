@@ -149,6 +149,61 @@ sorted by their final cluster; clear blocks mean that the members agree.
           EWKM feature weights of a three-cluster clustering of iris.
 
 
+Cluster profiles
+----------------
+
+Three plots describe *what* the clusters are, in terms of the features. They
+work for every clusterer (anything with ``labels_``) and compute the centre of
+each cluster from the data, so they also apply to density-based and
+hierarchical clusterings, which have no representatives. Every feature is
+scaled over all objects first (``scale="minmax"`` to [0, 1], ``"z"`` to
+z-scores, ``None`` keeps the units), so that features of different units share
+one axis; noise objects are left out of the centres.
+:func:`~pywhibo.plot.cluster_profiles` returns the centres as a matrix.
+
+:func:`~pywhibo.plot.plot_cluster_lines` draws one line per cluster across the
+features; ``spread=True`` shades the interquartile range of each cluster, which
+shows whether a difference of centres is a difference of the clusters.
+
+.. code-block:: python
+
+   wine = load_wine(as_frame=True)
+   km = WhiBoClustering(n_clusters=3, normalization="z", random_state=0).fit(wine.data)
+   wplot.plot_cluster_lines(km, wine.data, spread=True)
+
+.. figure:: ../_static/figures/plot/cluster_lines.png
+   :alt: Line chart of the min-max scaled means of three wine clusters over thirteen features, with interquartile bands.
+   :width: 90%
+
+:func:`~pywhibo.plot.plot_cluster_radar` draws the same centres as polygons
+on one spoke per feature (at least three). It needs a polar ``Axes``
+(``subplot_kw={"projection": "polar"}``) and creates one when ``ax`` is omitted.
+
+.. figure:: ../_static/figures/plot/cluster_radar.png
+   :alt: Radar chart of the three wine clusters over thirteen features.
+   :width: 55%
+
+:func:`~pywhibo.plot.plot_cluster_heatmap` shows the scaled data with the
+objects grouped by cluster (a colour strip on the left, lines between the
+clusters; within a cluster the objects follow the first principal component).
+The features are clustered as well (average linkage on 1 - \|correlation\|;
+``order_features=False`` keeps their order), so related features sit side by
+side and the blocks of the co-clustering stand out. ``centers=True`` shows one
+row per cluster with the values in the cells.
+
+.. list-table::
+   :widths: 55 45
+
+   * - .. figure:: ../_static/figures/plot/cluster_heatmap.png
+          :alt: Heatmap of z-scored wine data, rows grouped into three clusters, correlated features adjacent.
+
+          Objects (rows) by cluster.
+     - .. figure:: ../_static/figures/plot/cluster_heatmap_centers.png
+          :alt: Heatmap of the z-scored means of three wine clusters with values in the cells.
+
+          ``centers=True``.
+
+
 Bayesian network classifiers
 ----------------------------
 

@@ -11,6 +11,9 @@ Clustering
     :func:`plot_clusters`, :func:`plot_dendrogram`, :func:`plot_condensed_tree`,
     :func:`plot_coassociation`, :func:`plot_feature_weights`,
     :func:`plot_evaluation_history`
+Cluster profiles
+    :func:`plot_cluster_lines`, :func:`plot_cluster_radar`,
+    :func:`plot_cluster_heatmap`, :func:`cluster_profiles`
 Bayesian network classifiers
     :func:`plot_bayes_network`
 Search and experiments
@@ -32,12 +35,22 @@ from ._experiments import (
     plot_critical_difference,
     plot_points,
 )
+from ._profiles import (
+    cluster_profiles,
+    plot_cluster_heatmap,
+    plot_cluster_lines,
+    plot_cluster_radar,
+)
 from ._search import plot_component_frequencies, plot_search_history
 from ._tree import plot_decision_boundary, plot_tree
 
 __all__ = [
+    "cluster_profiles",
     "nemenyi_critical_difference",
     "plot_bayes_network",
+    "plot_cluster_heatmap",
+    "plot_cluster_lines",
+    "plot_cluster_radar",
     "plot_clusters",
     "plot_coassociation",
     "plot_component_frequencies",
