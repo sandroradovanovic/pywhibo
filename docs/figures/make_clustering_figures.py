@@ -377,6 +377,66 @@ def normalization():
     save(fig, "normalization.png")
 
 
+def feature_weighting():
+    """Three clusters in two features hidden among four wide noise features."""
+    rng = np.random.RandomState(0)
+    Xi, y = make_blobs(600, centers=3, n_features=2, random_state=1)
+    X = np.hstack([Xi, rng.normal(0, 8, (600, 4))])
+    configs = [("none", {}), ("wkmeans", {"feature_weighting": "wkmeans"}),
+               ("ewkm", {"feature_weighting": "ewkm"}),
+               ("minkowski_weighted", {"feature_weighting": "minkowski_weighted",
+                                       "update": "lp_center"})]
+    fig, axes = plt.subplots(1, 4, figsize=(11, 2.9), sharey=True)
+    names = ["$x_1$", "$x_2$"] + [f"$n_{j}$" for j in range(1, 5)]
+    for ax, (title, params) in zip(axes, configs):
+        model = WhiBoClustering(3, normalization="z", n_init=5, random_state=0, **params).fit(X)
+        ari = adjusted_rand_score(y, model.labels_)
+        W = getattr(model, "feature_weights_", np.full((3, 6), 1 / 6))
+        width = 0.27
+        for k in range(3):
+            ax.bar(np.arange(6) + (k - 1) * width, W[k], width, color=PALETTE[k],
+                   label=f"cluster {k}")
+        ax.set_xticks(range(6), names)
+        ax.set_title(f"{title}: ARI {ari:.2f}")
+    axes[0].set_ylabel("feature weight")
+    axes[0].legend(fontsize=7.5, loc="upper right")
+    save(fig, "feature_weighting.png")
+
+
+def _ellipse(ax, mean, cov, colour):
+    vals, vecs = np.linalg.eigh(cov)
+    t = np.linspace(0, 2 * np.pi, 100)
+    pts = (vecs @ (2 * np.sqrt(vals)[:, None] * np.vstack([np.cos(t), np.sin(t)]))).T + mean
+    ax.plot(*pts.T, color=colour, lw=1.4)
+
+
+def cluster_shapes():
+    """Elongated clusters: k-means against Gaussian cluster shapes."""
+    Xb, y = make_blobs(600, centers=3, random_state=170)
+    X = Xb @ np.array([[0.6, -0.6], [-0.4, 0.8]])
+    configs = [("k-means", {}),
+               ("full, hard (CEM)", {"cluster_shape": "full"}),
+               ("full, gaussian (EM)", {"assignment": "gaussian", "cluster_shape": "full"}),
+               ("Gustafson-Kessel, fuzzy", {"cluster_shape": "gustafson_kessel",
+                                            "assignment": "fuzzy"})]
+    fig, axes = plt.subplots(1, 4, figsize=(11, 3.0), sharex=True, sharey=True)
+    for ax, (title, params) in zip(axes, configs):
+        model = WhiBoClustering(3, n_init=5, random_state=0, **params).fit(X)
+        if hasattr(model, "membership_"):
+            alpha = model.membership_.max(axis=1)
+            ax.scatter(*X.T, s=8, c=colours(model.labels_), alpha=np.clip(alpha, 0.15, 1),
+                       edgecolor="none")
+        else:
+            ax.scatter(*X.T, s=8, c=colours(model.labels_), edgecolor="none")
+        cov = getattr(model, "covariances_", None)
+        if cov is not None:
+            for k, c in enumerate(model.cluster_centers_):
+                _ellipse(ax, c, cov[k] if np.ndim(cov) == 3 else cov, "#333333")
+        ax.scatter(*model.cluster_centers_.T, marker="X", s=60, c="black")
+        ax.set_title(f"{title}: ARI {adjusted_rand_score(y, model.labels_):.2f}")
+    save(fig, "cluster_shapes.png")
+
+
 if __name__ == "__main__":
     flow_chart()
     initializations()
@@ -387,3 +447,5 @@ if __name__ == "__main__":
     divisive()
     merging()
     normalization()
+    feature_weighting()
+    cluster_shapes()

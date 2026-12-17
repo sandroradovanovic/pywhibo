@@ -1027,8 +1027,18 @@ ASSIGNMENT.add("noise_cluster", assign_noise_cluster, ("noise", "dave"),
                          "Pattern Recognit. Lett. 12(11):657-664.",
                search={"noise_factor": [2.0, 3.0, 5.0]})
 
+ASSIGNMENT.add("gaussian", "gaussian", ("em", "gmm", "posterior"),
+               description="Posterior memberships of a Gaussian mixture, softmax(-c / 2) of the "
+                           "classification likelihood costs of cluster_shape (spherical, "
+                           "diagonal, full or tied); representatives are membership-weighted "
+                           "means and the covariances and proportions are re-estimated: the EM "
+                           "algorithm. Full covariances unless cluster_shape says otherwise.",
+               source="EM for Gaussian mixtures",
+               reference="Dempster, Laird & Rubin (1977), Maximum likelihood from incomplete "
+                         "data via the EM algorithm, J. R. Stat. Soc. B 39(1):1-38.")
+
 #: Assignments with soft memberships and membership-weighted mean updates.
-SOFT_ASSIGNMENTS = ("fuzzy", "entropy")
+SOFT_ASSIGNMENTS = ("fuzzy", "entropy", "gaussian")
 
 
 # ---------------------------------------------------------------------------

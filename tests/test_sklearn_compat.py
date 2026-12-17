@@ -44,6 +44,10 @@ ESTIMATORS = [
                     split_decision="duda_hart", merge="ward", evaluation="cop"),
     WhiBoClustering(distance="ivanovic"),
     WhiBoClustering(distance="ivanovic_squared", normalization="z"),
+    WhiBoClustering(feature_weighting="ewkm", normalization="z"),
+    WhiBoClustering(feature_weighting="minkowski_weighted", update="lp_center", minkowski_p=3.0),
+    WhiBoClustering(assignment="gaussian", cluster_shape="diagonal"),
+    WhiBoClustering(assignment="fuzzy", cluster_shape="gustafson_kessel"),
 ]
 
 if _numba.AVAILABLE:

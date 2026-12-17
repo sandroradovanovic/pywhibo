@@ -37,7 +37,10 @@ The generic algorithm
    than ``tol``, or ``max_iter`` iterations: **assign** every object to a
    representative (``assignment``) and **update** every representative from
    its objects (``update``); a representative that lost all its objects is
-   handled by ``empty_cluster``.
+   handled by ``empty_cluster``. With ``feature_weighting`` or
+   ``cluster_shape`` the feature weights or the covariance matrices are
+   re-estimated after every update, so the distance itself adapts to the
+   clusters.
 4. **Divide** (only if ``max_clusters > n_clusters``). Clusters are tried in
    the order given by ``cluster_selection``; a cluster is split in two by
    running ``initialization`` with two representatives on its objects and
@@ -851,6 +854,135 @@ after ``"random"`` initialization). ``empty_cluster`` decides what happens:
    The representative is removed immediately; the number of clusters shrinks.
 
 
+Weight features
+---------------
+
+``feature_weighting`` (default None) learns how much every feature counts,
+together with the representatives. The refinement then alternates three
+steps: assign the objects, update the representatives, and update the
+weights from the within-cluster dispersions
+
+.. math::
+
+   D_{kj} = \sum_{i \in C_k} |x_{ij} - c_{kj}|^p ,
+
+the spread of feature :math:`j` in cluster :math:`k`. A feature on which the
+clusters are tight gets a large weight; a feature that only adds noise gets
+almost none. The cost of object :math:`x` for cluster :math:`k` becomes
+:math:`\sum_j w_{kj}^\beta |x_j - c_{kj}|^p` (its :math:`p`-th root for root
+distances), with :math:`p = 2` for ``"euclidean"`` and
+``"squared_euclidean"``, :math:`p = 1` for ``"manhattan"`` and
+:math:`p` = ``minkowski_p`` for ``"minkowski"``; other distances are refused.
+
+``"wkmeans"`` (Huang, Ng, Rong & Li, 2005)
+   One weight per feature, shared by all clusters, with exponent
+   :math:`\beta` = ``weight_exponent`` (> 1; default 2; searched 1.5, 2, 3).
+   Minimising the cost under :math:`\sum_j w_j = 1` gives
+
+   .. math::
+
+      w_j = 1 \Big/ \sum_t \left(\frac{D_j}{D_t}\right)^{1/(\beta - 1)},
+      \qquad D_j = \sum_k D_{kj}.
+
+``"ewkm"`` (Jing, Ng & Huang, 2007)
+   One weight per feature **and cluster** (subspace clustering: each cluster
+   lives in its own subspace), from an entropy-regularised cost:
+   :math:`w_{kj} = \mathrm{softmax}_j(-\bar D_{kj} / \gamma)`, where
+   :math:`\bar D_{kj}` is the dispersion averaged over the cluster and
+   :math:`\gamma` = ``weight_entropy`` (default 0.1; searched 0.05, 0.1, 0.3,
+   1). :math:`\gamma` is on the scale of a within-cluster variance: with
+   z-normalized data, 0.05-0.3 works well; large values spread the weight
+   evenly and switch the weighting off.
+
+``"minkowski_weighted"`` (MWK-means; de Amorim & Mirkin, 2012)
+   Weights per feature and cluster with the Minkowski exponent as weight
+   exponent, cost :math:`\sum_j w_{kj}^p |x_j - c_{kj}|^p` and
+   :math:`w_{kj} = 1 / \sum_t (D_{kj}/D_{kt})^{1/(p-1)}`. Use it with
+   ``update="lp_center"`` (the Minkowski centre) and ``p > 1``.
+
+.. figure:: ../_static/figures/clustering/feature_weighting.png
+   :alt: Bar charts of the feature weights of three clusters for no weighting,
+         wkmeans, ewkm and minkowski_weighted; the weighted methods put
+         almost all weight on the two informative features.
+   :width: 100%
+
+   Three clusters in two features :math:`x_1, x_2`, hidden among four wide
+   noise features :math:`n_1, \dots, n_4` (z-normalized). Unweighted k-means
+   splits along the noise (ARI 0.50); every weighting finds the clusters and
+   puts almost all the weight on the informative features.
+
+.. code-block:: python
+
+   model = WhiBoClustering(n_clusters=3, normalization="z",
+                           feature_weighting="wkmeans").fit(X)
+   model.feature_weights_          # (n_clusters_, n_features); rows sum to 1
+
+``feature_weights_`` is also a result in itself: it says which features
+define each cluster. The evaluations, initializations and split decisions
+still compare objects with the unweighted ``distance``.
+
+
+Model cluster shape
+-------------------
+
+The distances above give every cluster the same, round shape. ``cluster_shape``
+(default None) gives each cluster :math:`k` its own covariance matrix
+:math:`S_k` and proportion :math:`\pi_k`, re-estimated from its objects in
+every refinement step (``reg_covar``, default :math:`10^{-6}`, is added to the
+diagonal). The cost of object :math:`x` is the classification likelihood
+
+.. math::
+
+   c_k(x) = (x - c_k)^\top S_k^{-1} (x - c_k) + \log\det S_k - 2\log\pi_k ,
+
+twice the negative log density of a Gaussian, up to a constant. The shapes
+are those of scikit-learn's ``GaussianMixture``: ``"spherical"``
+(:math:`S_k = s_k^2 I`), ``"diagonal"``, ``"full"`` and ``"tied"`` (one full
+matrix for all clusters). With the ``"hard"`` assignment the algorithm is
+**classification EM** (CEM; Celeux & Govaert, 1992): every object goes to the
+cluster with the smallest cost. With ``assignment="gaussian"`` it is **EM for
+a Gaussian mixture** (Dempster, Laird & Rubin, 1977): soft posterior
+memberships :math:`\propto \pi_k\, \mathcal N(x \mid c_k, S_k)`,
+membership-weighted means and covariances. ``log_likelihood_`` gives the
+log-likelihood, and runs are compared by it. ``assignment="gaussian"``
+without a shape uses full covariances.
+
+``"gustafson_kessel"`` (Gustafson & Kessel, 1979) normalizes every
+covariance matrix to determinant 1: clusters may differ in shape and
+orientation, but not in volume, and the cost is a positive Mahalanobis-type
+distance. It is therefore the shape for ``assignment="fuzzy"`` (the
+Gustafson-Kessel algorithm); the likelihood shapes refuse the fuzzy and
+entropy assignments, whose formulas need positive distances.
+
+.. figure:: ../_static/figures/clustering/cluster_shapes.png
+   :alt: Four scatter plots of three elongated clusters: k-means splits them
+         wrongly, while CEM, EM and Gustafson-Kessel recover them, with
+         ellipses showing the fitted covariances.
+   :width: 100%
+
+   Three elongated clusters. k-means cuts across them; full covariances,
+   hard (CEM) or soft (EM), and fuzzy Gustafson-Kessel recover them.
+   Ellipses: two standard deviations of the fitted covariances; faint points:
+   low maximal membership.
+
+.. code-block:: python
+
+   gmm = WhiBoClustering(n_clusters=3, assignment="gaussian", cluster_shape="full").fit(X)
+   gmm.predict_proba(X[:5])        # posterior memberships
+   gmm.covariances_, gmm.weights_, gmm.log_likelihood_
+
+   gk = WhiBoClustering(n_clusters=3, assignment="fuzzy",
+                        cluster_shape="gustafson_kessel").fit(X)
+
+Started at the same solution, EM here and scikit-learn's ``GaussianMixture``
+stay at the same fixed point for all four covariance types (the tests of the
+package). ``cluster_shape`` needs ``distance="euclidean"`` (or
+``"squared_euclidean"``) and ``update="mean"``, and cannot be combined with
+``feature_weighting``. ``transform`` returns the costs, which can be
+negative for the likelihood shapes. ``predict_proba`` is available for every
+soft assignment (``"fuzzy"``, ``"entropy"``, ``"gaussian"``).
+
+
 Divide clusters
 ---------------
 
@@ -1353,6 +1485,19 @@ Reproducing known algorithms
        ``max_clusters``
    * - ISODATA-like
      - ``empty_cluster="drop"``, ``merge="threshold"``, ``max_clusters``
+   * - W-k-means
+     - ``feature_weighting="wkmeans"``, ``weight_exponent``
+   * - Entropy-weighted k-means (EWKM)
+     - ``feature_weighting="ewkm"``, ``weight_entropy``
+   * - MWK-means
+     - ``feature_weighting="minkowski_weighted"``, ``distance="minkowski"``,
+       ``update="lp_center"``, ``minkowski_p``
+   * - Classification EM (CEM)
+     - ``cluster_shape="full"`` (or another shape), hard assignment
+   * - Gaussian mixture (EM)
+     - ``assignment="gaussian"``, ``cluster_shape``
+   * - Gustafson-Kessel
+     - ``cluster_shape="gustafson_kessel"``, ``assignment="fuzzy"``
 
 These are reconstructions from components, not bit-for-bit copies of the
 original programs: for example ``xmeans_bic`` computes the BIC of a spherical
@@ -1516,6 +1661,9 @@ References
 * Celebi, M. E., Kingravi, H. A., Vela, P. A. (2013). A comparative study of
   efficient initialization methods for the k-means clustering algorithm.
   *Expert Systems with Applications* 40(1):200-210.
+* Celeux, G., Govaert, G. (1992). A classification EM algorithm for
+  clustering and two stochastic versions. *Computational Statistics & Data
+  Analysis* 14(3):315-332.
 * Charrad, M., Ghazzali, N., Boiteau, V., Niknafs, A. (2014). NbClust: an R
   package for determining the relevant number of clusters in a data set.
   *Journal of Statistical Software* 61(6).
@@ -1537,6 +1685,9 @@ References
   Suknovic, M. (2012). An architecture for component-based design of
   representative-based clustering algorithms. *Data & Knowledge Engineering*
   75:78-98.
+* Dempster, A. P., Laird, N. M., Rubin, D. B. (1977). Maximum likelihood from
+  incomplete data via the EM algorithm. *Journal of the Royal Statistical
+  Society B* 39(1):1-38.
 * Dhillon, I. S., Modha, D. S. (2001). Concept decompositions for large sparse
   text data using clustering. *Machine Learning* 42:143-175.
 * Duda, R. O., Hart, P. E. (1973). *Pattern Classification and Scene
@@ -1553,6 +1704,8 @@ References
   Perez, J. M., Perona, I. (2010). SEP/COP: an efficient method to find the
   best partition in hierarchical clustering based on a new cluster validity
   index. *Pattern Recognition* 43(10):3364-3373.
+* Gustafson, D. E., Kessel, W. C. (1979). Fuzzy clustering with a fuzzy
+  covariance matrix. *IEEE Conference on Decision and Control*, pp. 761-766.
 * Halkidi, M., Vazirgiannis, M. (2001). Clustering validity assessment:
   finding the optimal partitioning of a data set. *ICDM*, pp. 187-194.
 * Hamerly, G., Elkan, C. (2003). Learning the k in k-means. *NIPS* 16.
@@ -1560,6 +1713,9 @@ References
   validation in post-genomic data analysis. *Bioinformatics*
   21(15):3201-3212.
 * Hartigan, J. A. (1975). *Clustering Algorithms*. Wiley.
+* Huang, J. Z., Ng, M. K., Rong, H., Li, Z. (2005). Automated variable
+  weighting in k-means type clustering. *IEEE Transactions on Pattern
+  Analysis and Machine Intelligence* 27(5):657-668.
 * Huang, Z. (1998). Extensions to the k-means algorithm for clustering large
   data sets with categorical values. *Data Mining and Knowledge Discovery*
   2:283-304.
@@ -1573,6 +1729,9 @@ References
 * Jeremić, V., Bulajić, M., Martić, M., Radojičić, Z. (2011). A fresh approach
   to evaluating the academic ranking of world universities. *Scientometrics*
   87(3):587-596.
+* Jing, L., Ng, M. K., Huang, J. Z. (2007). An entropy weighting k-means
+  algorithm for subspace clustering of high-dimensional sparse data. *IEEE
+  Transactions on Knowledge and Data Engineering* 19(8):1026-1041.
 * Katsavounidis, I., Kuo, C.-C. J., Zhang, Z. (1994). A new initialization
   technique for generalized Lloyd iteration. *IEEE Signal Processing Letters*
   1(10).

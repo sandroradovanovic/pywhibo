@@ -118,9 +118,11 @@ guided by a cluster evaluation measure, followed by optional merging.
 | Initialize representatives | `initialization` | `"random"`, `"forgy"`, `"kmeans++"`, `"kkz"`, `"quantile"`, `"ccia"`, `"pca"`, `"xmeans"`, `"gmeans"`, `"agnes"`, `"ward"`, `"diana"`, `"greedy_kmeans++"`, `"var_part"`, `"kaufman"`, `"anomalous_pattern"` (iK-means) |
 | Measure distance | `distance` | `"euclidean"`, `"squared_euclidean"`, `"manhattan"`, `"chebyshev"`, `"minkowski"` (`minkowski_p`), `"mahalanobis"`, `"canberra"`, `"cosine"`, `"correlation"`, `"sorensen"`, `"jensen_shannon"`, `"kl_divergence"`, `"itakura_saito"`, `"ivanovic"` (I-distance), `"ivanovic_squared"` (Jeremić's I²-distance; feature order `ivanovic_order`), any SciPy metric |
 | Categorical / mixed data | `categorical_features`, `categorical_distance` | `"kprototypes"` (`categorical_gamma`), `"matching"`, `"gower"` |
-| Assign to clusters | `assignment` | `"hard"`, `"fuzzy"` (`fuzzifier`), `"trimmed"` (`trim_fraction`), `"balanced"`, `"entropy"` (`temperature`), `"noise_cluster"` (`noise_distance`, `noise_factor`) |
+| Assign to clusters | `assignment` | `"hard"`, `"fuzzy"` (`fuzzifier`), `"trimmed"` (`trim_fraction`), `"balanced"`, `"entropy"` (`temperature`), `"noise_cluster"` (`noise_distance`, `noise_factor`), `"gaussian"` (EM) |
 | Update representatives | `update` | `"mean"`, `"median"`, `"medoid"`, `"trimmed_mean"`, `"geometric_mean"`, `"harmonic_mean"`, `"quadratic_mean"`, `"trimean"`, `"midhinge"`, `"midrange"`, `"online"`, `"spherical"`, `"geometric_median"`, `"minibatch"`, `"lp_center"` (`minkowski_p`) |
 | Handle empty clusters | `empty_cluster` | `"keep"`, `"farthest"`, `"drop"` |
+| Weight features | `feature_weighting` | `None`, `"wkmeans"` (`weight_exponent`), `"ewkm"` (`weight_entropy`), `"minkowski_weighted"` (MWK-means) |
+| Model cluster shape | `cluster_shape` | `None`, `"spherical"`, `"diagonal"`, `"full"`, `"tied"` (Gaussian clusters: CEM, or EM with `assignment="gaussian"`), `"gustafson_kessel"` |
 | Evaluate clusters | `evaluation` | `"aic"`, `"bic"`, `"silhouette"`, `"compact"`, `"xb"`, `"connectivity"`, `"calinski_harabasz"`, `"davies_bouldin"`, `"gap"`, `"dunn"`, `"pbm"`, `"s_dbw"`, `"stability"`, `"generalized_dunn"`, `"cop"`, `"c_index"`, `"simplified_silhouette"` |
 | Choose cluster to split | `cluster_selection` | `"all"`, `"largest_sse"`, `"largest_size"`, `"largest_diameter"` |
 | Decide on a split | `split_decision` | `"global"`, `"xmeans_bic"`, `"gmeans"` (Anderson-Darling), `"duda_hart"`, `"pseudo_t2"`, `"beale"` (`split_alpha`) |

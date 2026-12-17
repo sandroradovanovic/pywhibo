@@ -9,6 +9,17 @@ listed under **Changed**.
 
 ## [Unreleased]
 
+### Added
+
+- Clustering: a *weight features* sub-problem in `WhiBoClustering`, `feature_weighting`:
+  `"wkmeans"` (Huang et al. 2005), `"ewkm"` (entropy-weighted, per cluster; Jing et al.
+  2007) and `"minkowski_weighted"` (MWK-means; de Amorim & Mirkin 2012), with
+  `feature_weights_`.
+- Clustering: a *model cluster shape* sub-problem, `cluster_shape`: Gaussian clusters with
+  `"spherical"`, `"diagonal"`, `"full"` or `"tied"` covariances (classification EM with the
+  hard assignment) and `"gustafson_kessel"` (also fuzzy), plus the assignment `"gaussian"`
+  (EM for Gaussian mixtures, `log_likelihood_`). `predict_proba` for the soft assignments.
+
 ## [0.7.0] - 2026-12-17
 
 ### Added

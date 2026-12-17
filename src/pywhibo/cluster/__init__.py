@@ -1,5 +1,6 @@
 """WhiBo generic representative-based clustering built from reusable components."""
 
+from ._adaptive import CLUSTER_SHAPE, FEATURE_WEIGHTING
 from ._clustering import WhiBoClustering, cluster_component_grid
 from ._components import (
     ASSIGNMENT,
@@ -31,4 +32,6 @@ __all__ = [
     "SPLIT_DECISION",
     "MERGE",
     "EVALUATION",
+    "FEATURE_WEIGHTING",
+    "CLUSTER_SHAPE",
 ]

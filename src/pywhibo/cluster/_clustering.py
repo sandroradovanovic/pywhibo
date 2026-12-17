@@ -14,10 +14,21 @@ from sklearn.base import (
     clone,
 )
 from sklearn.utils import check_random_state
+from sklearn.utils._available_if import available_if
 from sklearn.utils.validation import check_is_fitted, validate_data
 
 from .._registry import normalize_name, registries
 from . import _numba
+from ._adaptive import (
+    CLUSTER_SHAPE,
+    FEATURE_WEIGHTING,
+    WEIGHTABLE_DISTANCES,
+    ClusterShape,
+    FeatureWeighting,
+    _onehot,
+    gaussian_log_likelihood,
+    gaussian_memberships,
+)
 from ._components import (
     ASSIGNMENT,
     CATEGORICAL_DISTANCE,
@@ -209,7 +220,10 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         memberships proportional to ``exp(-d^2 / temperature)``; ``update``
         must be ``"mean"`` or ``"spherical"``), ``"noise_cluster"`` (objects
         farther than the noise distance from every representative get label
-        -1), or a callable ``f(D) -> labels`` on the distance matrix. The division and merge phases work
+        -1), ``"gaussian"`` (posterior memberships of a Gaussian mixture,
+        EM, with the covariances of ``cluster_shape``, ``"full"`` when it is
+        None), or a callable ``f(D) -> labels`` on the
+        distance matrix. The division and merge phases work
         with hard assignments; the configured assignment is then applied
         once more to the final representatives.
     empty_cluster : {"keep", "farthest", "drop"}, default="keep"
@@ -223,6 +237,33 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         c_b)^2`` while ``evaluation`` improves; ``"threshold"``
         merges representatives closer than ``merge_threshold`` times the
         mean object-to-representative distance. None disables merging.
+    feature_weighting : {"wkmeans", "ewkm", "minkowski_weighted"} or None, default=None
+        Sub-problem *Weight features*: weights learned together with the
+        representatives, alternating with the assignment and the update.
+        ``"wkmeans"`` (Huang et al., 2005) learns one weight per feature with
+        exponent ``weight_exponent``; ``"ewkm"`` (Jing et al., 2007) one
+        weight per feature and cluster, regularised by ``weight_entropy``;
+        ``"minkowski_weighted"`` (MWK-means, de Amorim & Mirkin, 2012) one
+        weight per feature and cluster with the Minkowski exponent. The
+        per-feature dissimilarity is ``|x_j - c_j|^p`` with ``p`` from
+        ``distance``: 2 for ``"euclidean"`` and ``"squared_euclidean"``, 1
+        for ``"manhattan"``, ``minkowski_p`` for ``"minkowski"``; other
+        distances are refused. The weights are stored in
+        ``feature_weights_``. Evaluations, initializations and split decisions
+        compare objects with the unweighted ``distance``.
+    cluster_shape : {"spherical", "diagonal", "full", "tied", "gustafson_kessel"} or None, default=None
+        Sub-problem *Model cluster shape*: Gaussian clusters with their own
+        covariance matrices (regularised by ``reg_covar``) and proportions.
+        For the first four the cost of an object is the classification
+        likelihood ``(x - c_k)' S_k^-1 (x - c_k) + log det S_k - 2 log pi_k``:
+        with the ``"hard"`` assignment this is classification EM (Celeux &
+        Govaert, 1992) and with ``assignment="gaussian"`` EM for a Gaussian
+        mixture. ``"gustafson_kessel"`` scales every covariance to determinant
+        1 (Gustafson & Kessel, 1979): a positive Mahalanobis-type distance
+        that also works with ``assignment="fuzzy"``. Needs
+        ``distance="euclidean"`` or ``"squared_euclidean"`` and
+        ``update="mean"``. The fitted shapes are in ``covariances_`` and
+        ``weights_``.
     categorical_features : "auto", None, array-like of int, str or bool, default="auto"
         Which features are categorical. ``"auto"`` treats object, string,
         category and boolean columns of a pandas DataFrame as categorical.
@@ -280,6 +321,16 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         Weight of categorical mismatches in the ``"kprototypes"`` distance;
         None means half the mean standard deviation of the (normalized)
         numerical features.
+    weight_exponent : float, default=2.0
+        Exponent ``beta > 1`` of the ``"wkmeans"`` feature weights.
+    weight_entropy : float, default=0.1
+        Entropy regularisation ``gamma > 0`` of the ``"ewkm"`` weights, on the
+        scale of a feature's within-cluster variance (the dispersions are
+        averaged over the cluster; with z-normalized data 0.05-0.3 works
+        well): small values concentrate a cluster's weight on few features,
+        large values spread it evenly.
+    reg_covar : float, default=1e-6
+        Added to the diagonal of every covariance matrix of ``cluster_shape``.
     n_init : "auto" or int, default="auto"
         Number of runs with different random seeds. ``"auto"`` means 1 for
         deterministic initializations and ``"kmeans++"``, and 10 otherwise.
@@ -316,7 +367,22 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         ``(number of clusters, evaluation)`` after each step of the division
         and merge phases of the best run (empty when no evaluation is used).
     membership_ : ndarray of shape (n_samples, n_clusters_)
-        Soft memberships; only with ``assignment="fuzzy"`` or ``"entropy"``.
+        Soft memberships; only with ``assignment="fuzzy"``, ``"entropy"`` or
+        ``"gaussian"``.
+    feature_weights_ : ndarray of shape (n_clusters_, n_features)
+        Feature weights of each cluster (equal rows for ``"wkmeans"``); only
+        with ``feature_weighting``.
+    covariances_ : ndarray
+        Covariances of ``cluster_shape``, shaped as in scikit-learn's
+        ``GaussianMixture``: ``(n_clusters_,)`` spherical,
+        ``(n_clusters_, n_features)`` diagonal, ``(n_features, n_features)``
+        tied, ``(n_clusters_, n_features, n_features)`` full and
+        Gustafson-Kessel.
+    weights_ : ndarray of shape (n_clusters_,)
+        Cluster proportions; only with ``cluster_shape``.
+    log_likelihood_ : float
+        Log-likelihood of the Gaussian mixture; only with
+        ``assignment="gaussian"``.
     temperature_ : float
         Temperature used in the last refinement; only with
         ``assignment="entropy"``.
@@ -360,6 +426,8 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         assignment="hard",
         empty_cluster="keep",
         merge=None,
+        feature_weighting=None,
+        cluster_shape=None,
         categorical_features="auto",
         categorical_distance="kprototypes",
         fuzzifier=2.0,
@@ -375,6 +443,9 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         merge_threshold=1.0,
         gap_references=10,
         categorical_gamma=None,
+        weight_exponent=2.0,
+        weight_entropy=0.1,
+        reg_covar=1e-6,
         n_init="auto",
         max_iter=300,
         tol=1e-6,
@@ -394,6 +465,8 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         self.assignment = assignment
         self.empty_cluster = empty_cluster
         self.merge = merge
+        self.feature_weighting = feature_weighting
+        self.cluster_shape = cluster_shape
         self.categorical_features = categorical_features
         self.categorical_distance = categorical_distance
         self.fuzzifier = fuzzifier
@@ -409,6 +482,9 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         self.merge_threshold = merge_threshold
         self.gap_references = gap_references
         self.categorical_gamma = categorical_gamma
+        self.weight_exponent = weight_exponent
+        self.weight_entropy = weight_entropy
+        self.reg_covar = reg_covar
         self.n_init = n_init
         self.max_iter = max_iter
         self.tol = tol
@@ -483,6 +559,9 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         real_in("merge_threshold", self.merge_threshold, 0, np.inf, low_open=True)
         if self.categorical_gamma is not None:
             real_in("categorical_gamma", self.categorical_gamma, 0, np.inf)
+        real_in("weight_exponent", self.weight_exponent, 1, np.inf, low_open=True)
+        real_in("weight_entropy", self.weight_entropy, 0, np.inf, low_open=True)
+        real_in("reg_covar", self.reg_covar, 0, np.inf)
         for registry, value in ((EMPTY_CLUSTER, self.empty_cluster), (MERGE, self.merge),
                                 (CATEGORICAL_DISTANCE, self.categorical_distance)):
             if value is None and registry.optional:
@@ -682,9 +761,10 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
             return self._refine_soft(X, centers, metric, assignment)
         centers = np.array(centers, dtype=np.float64)
         labels = None
+        params = None
         n_iter = 0
         for n_iter in range(1, self.max_iter + 1):
-            D = pairwise(X, centers, metric)
+            D = self._cost(X, centers, metric, params)
             new_labels = assignment(D)
             new_centers = centers.copy()
             empty = []
@@ -702,10 +782,19 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
             else:
                 shift, stable = np.inf, False
             centers, labels = new_centers, new_labels
+            if self._adaptive is not None and len(centers):
+                params = self._adaptive.fit(X, centers, _onehot(labels, len(centers)))
             if stable or shift <= self.tol:
                 break
-        labels = assignment(pairwise(X, centers, metric))
+        labels = assignment(self._cost(X, centers, metric, params))
+        self._params = params
         return centers, labels, n_iter
+
+    def _cost(self, X, centers, metric, params):
+        """Object-to-representative costs: the distance, or the adaptive per-cluster cost."""
+        if self._adaptive is None:
+            return pairwise(X, centers, metric)
+        return self._adaptive.cross(X, centers, params)
 
     def _handle_empty(self, X, D, centers, empty):
         if self._empty == "drop":
@@ -721,31 +810,38 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         """Soft memberships of a soft assignment for the distance matrix ``D``."""
         if kind == "entropy":
             return entropy_memberships(D, self._temperature)
+        if kind == "gaussian":
+            return gaussian_memberships(D)
         return fuzzy_memberships(D, self.fuzzifier)
 
     def _refine_soft(self, X, centers, metric, kind):
         """Fuzzy c-means (membership^m weighted means; Bezdek) or the maximum-entropy
         assignment at a fixed temperature (membership weighted means; Rose et al.)."""
         centers = np.array(centers, dtype=np.float64)
+        params = None
         n_iter = 0
         if kind == "entropy":
             if self.temperature is not None:
                 self._temperature = float(self.temperature)
             else:
-                T = default_temperature(pairwise(X, centers, metric)) / max(X.shape[1], 1)
+                T = default_temperature(self._cost(X, centers, metric, None)) / max(X.shape[1], 1)
                 self._temperature = T if T > 0 else 1.0
         power = self.fuzzifier if kind == "fuzzy" else 1.0
         for n_iter in range(1, self.max_iter + 1):
-            W = self._memberships(pairwise(X, centers, metric), kind) ** power
+            W = self._memberships(self._cost(X, centers, metric, params), kind) ** power
             new_centers = (W.T @ X) / np.maximum(W.sum(axis=0), 1e-300)[:, None]
             if self._spherical:
                 norms = np.linalg.norm(new_centers, axis=1, keepdims=True)
                 new_centers = np.where(norms > 0, new_centers / np.where(norms > 0, norms, 1), 0)
             shift = np.max(np.abs(new_centers - centers)) if centers.size else 0.0
+            old = params
             centers = new_centers
-            if shift <= self.tol:
+            if self._adaptive is not None:
+                params = self._adaptive.fit(X, centers, W)
+            if shift <= self.tol and (old is not None or self._adaptive is None):
                 break
-        return centers, assign_hard(pairwise(X, centers, metric)), n_iter
+        self._params = params
+        return centers, assign_hard(self._cost(X, centers, metric, params)), n_iter
 
     def _refine_online(self, X, centers, rng, metric):
         """MacQueen's sequential k-means: representatives move after every object."""
@@ -920,10 +1016,11 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
                                                       evaluate, cache)
                 history = history + merged
                 centers, labels, _ = self._refine(X, centers, rng, metric, update)
-            elif not hard:
+            elif not hard or self._adaptive is not None:
                 centers, labels, _ = self._refine(X, centers, rng, metric, update)
 
-        distances = pairwise(X, centers, metric)
+        params = self._params if self._adaptive is not None else None
+        distances = self._cost(X, centers, metric, params)
         soft = isinstance(self._assignment, str)
         labels = assign_hard(distances) if soft else np.asarray(self._assignment(distances))
         assigned = labels >= 0
@@ -949,6 +1046,10 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
                                                  labels[assigned]].max())
         run["hard_labels"] = np.searchsorted(used, assign_hard(distances[:, used])).astype(np.intp)
         run["centers"] = centers[used]
+        if self._adaptive is not None:
+            run["params"] = None if params is None else self._adaptive.subset(params, used)
+            if self._assignment == "gaussian":
+                run["log_likelihood"] = gaussian_log_likelihood(distances[:, used], X.shape[1])
         new_labels = np.full(len(X), -1, dtype=np.intp)
         new_labels[assigned] = np.searchsorted(used, labels[assigned])
         run["labels"] = new_labels
@@ -983,6 +1084,7 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         elif self._kernel_metric is not None and update_name == "medoid":
             update = functools.partial(_kernel_medoid, metric_id=self._kernel_metric)
 
+        self._adaptive = self._resolve_adaptive(assignment_name, update_name)
         self._empty = EMPTY_CLUSTER.canonical(self.empty_cluster)
         decision_name = _canonical(SPLIT_DECISION, self.split_decision)
         decide = SPLIT_DECISION.get(self.split_decision)
@@ -999,6 +1101,54 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         elif divisive or self.merge is not None:
             evaluate = EVALUATION.get("bic")
         return update, evaluate
+
+    def _resolve_adaptive(self, assignment_name, update_name):
+        """The per-cluster metric of ``feature_weighting`` or ``cluster_shape`` (or None)."""
+        weighting = _canonical(FEATURE_WEIGHTING, self.feature_weighting)
+        shape = _canonical(CLUSTER_SHAPE, self.cluster_shape)
+        for registry, value in ((FEATURE_WEIGHTING, self.feature_weighting),
+                                (CLUSTER_SHAPE, self.cluster_shape)):
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"{registry.parameter} must be None or one of "
+                                 f"{', '.join(registry.names())}, got {value!r}.")
+        if assignment_name == "gaussian":
+            if shape == "gustafson_kessel":
+                raise ValueError("assignment='gaussian' needs cluster_shape='spherical', "
+                                 "'diagonal', 'full' or 'tied'.")
+            shape = "full" if shape is None and weighting is None else shape
+            if shape is None:
+                raise ValueError("assignment='gaussian' cannot be combined with "
+                                 "feature_weighting.")
+        if weighting is None and shape is None:
+            return None
+        if weighting is not None and shape is not None:
+            raise ValueError("feature_weighting and cluster_shape cannot be combined.")
+        name = "feature_weighting" if weighting is not None else "cluster_shape"
+        if self.categorical_features_.any():
+            raise ValueError(f"{name} supports numerical features only.")
+        if update_name in SEQUENTIAL_UPDATES:
+            raise ValueError(f"{name} needs a batch update, not update={self.update!r}.")
+        distance = _canonical(DISTANCE, self.distance) if isinstance(self.distance, str) else None
+        if weighting is not None:
+            if distance not in WEIGHTABLE_DISTANCES:
+                raise ValueError("feature_weighting needs distance='euclidean', "
+                                 "'squared_euclidean', 'manhattan' or 'minkowski'.")
+            p, root = WEIGHTABLE_DISTANCES[distance]
+            p = float(self.minkowski_p) if p is None else p
+            if weighting == "minkowski_weighted" and p <= 1:
+                raise ValueError("feature_weighting='minkowski_weighted' needs a Minkowski "
+                                 "exponent p > 1 (distance 'euclidean' or 'minkowski').")
+            return FeatureWeighting(weighting, p, root, beta=self.weight_exponent,
+                                    gamma=self.weight_entropy)
+        if distance not in ("euclidean", "squared_euclidean"):
+            raise ValueError("cluster_shape needs distance='euclidean' or 'squared_euclidean'.")
+        if update_name != "mean":
+            raise ValueError("cluster_shape needs update='mean'.")
+        adaptive = ClusterShape(shape, reg_covar=self.reg_covar, root=distance == "euclidean")
+        if adaptive.likelihood and assignment_name in ("fuzzy", "entropy"):
+            raise ValueError(f"assignment={assignment_name!r} needs positive distances: use "
+                             "cluster_shape='gustafson_kessel'.")
+        return adaptive
 
     def fit(self, X, y=None):
         """Cluster ``X``."""
@@ -1024,6 +1174,8 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
             run = self._run(Xn, np.random.default_rng(seed), metric, init, update, evaluate, cache)
             if evaluate is not None:
                 key = evaluate(Xn, run["hard_labels"], run["centers"], metric, cache)
+            elif "log_likelihood" in run:
+                key = run["log_likelihood"]
             else:
                 key = -run["inertia"]
             if best is None or key > best_key:
@@ -1035,9 +1187,20 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         self.inertia_ = best["inertia"]
         self.n_iter_ = best["n_iter"]
         self.evaluation_history_ = best["history"]
-        for name in ("membership", "trim_radius", "noise_distance", "temperature"):
-            if name in best:
-                setattr(self, name + "_", best[name])
+        fitted = {name: best[name] for name in ("membership", "trim_radius", "noise_distance",
+                                                "temperature", "log_likelihood") if name in best}
+        self._fitted_params = best.get("params")
+        if self._adaptive is not None:
+            params = self._fitted_params
+            if params is None:  # one refinement step never ran: refit on the final partition
+                params = self._adaptive.fit(Xn, self.cluster_centers_,
+                                            _onehot(best["hard_labels"], self.n_clusters_))
+                self._fitted_params = params
+            fitted.update(self._adaptive.attributes(params))
+        for name in ("membership", "trim_radius", "noise_distance", "temperature",
+                     "log_likelihood", "feature_weights", "covariances", "weights"):
+            if name in fitted:
+                setattr(self, name + "_", fitted[name])
             elif hasattr(self, name + "_"):
                 delattr(self, name + "_")
         return self
@@ -1049,7 +1212,10 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
     def _distances(self, X):
         check_is_fitted(self)
         X = self._validate_X(X, reset=False)
-        return pairwise(self._normalize(X), self.cluster_centers_, self._metric)
+        Xn = self._normalize(X)
+        if self._adaptive is not None:
+            return self._adaptive.cross(Xn, self.cluster_centers_, self._fitted_params)
+        return pairwise(Xn, self.cluster_centers_, self._metric)
 
     def predict(self, X):
         """Index of the nearest representative for each sample.
@@ -1068,8 +1234,27 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         return labels
 
     def transform(self, X):
-        """Distance of each sample to every representative."""
+        """Distance of each sample to every representative.
+
+        With ``feature_weighting`` the weighted distance; with ``cluster_shape``
+        the per-cluster cost (the classification likelihood cost can be
+        negative).
+        """
         return self._distances(X)
+
+    def _soft(self):
+        return _canonical(ASSIGNMENT, self.assignment) in SOFT_ASSIGNMENTS
+
+    @available_if(_soft)
+    def predict_proba(self, X):
+        """Soft memberships of ``X`` (fuzzy, entropy or Gaussian posterior)."""
+        D = self._distances(X)
+        kind = _canonical(ASSIGNMENT, self.assignment)
+        if kind == "entropy":
+            return entropy_memberships(D, self.temperature_)
+        if kind == "gaussian":
+            return gaussian_memberships(D)
+        return fuzzy_memberships(D, self.fuzzifier)
 
     def score(self, X, y=None):
         """Opposite of the sum of distances of ``X`` to their nearest representative."""
