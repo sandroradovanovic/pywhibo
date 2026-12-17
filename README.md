@@ -176,6 +176,21 @@ clusterer on perturbed data, combined into one partition.
 | Sample features | `feature_sampling` | `None`, `"random_subspace"`, `"random_projection"`; `k_range` varies k per member |
 | Combine clusterings | `consensus` | `"eac"` (co-association + `linkage`, `n_clusters="lifetime"`), `"cspa"`, `"mcla"`, `"voting"` |
 
+**Explainable clustering: `WhiBoClusterExplainer`.** Explains any clustering by a tree of
+threshold rules on the original features, and reports the agreement and the price of
+explainability.
+
+| Sub-problem | Parameter | Components |
+|---|---|---|
+| Explain clusters | `method` | `"imm"` (one leaf per cluster), `"exkmc"` (up to `max_leaves`), `"surrogate"` (any tree classifier) |
+
+```python
+from pywhibo import WhiBoClusterExplainer, WhiBoClustering
+
+explainer = WhiBoClusterExplainer(WhiBoClustering(n_clusters=3)).fit(X)
+print(explainer.export_text())   # cluster 2 if petal length (cm) > 5.15 ...
+```
+
 ## Rule induction: `WhiBoRuleClassifier`
 
 Separate-and-conquer rule learners decomposed after Fürnkranz (1999).

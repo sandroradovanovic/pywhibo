@@ -7,6 +7,7 @@ from ._consensus import CONSENSUS, WhiBoConsensusClustering
 from ._consensus import FEATURE_SAMPLING as CONSENSUS_FEATURE_SAMPLING
 from ._consensus import SAMPLING as CONSENSUS_SAMPLING
 from ._density import BORDER, DENSITY, EXTRACTION, WhiBoDensityClustering
+from ._explain import METHOD as EXPLANATION, WhiBoClusterExplainer
 from ._hierarchical import CUT, LINKAGE, WhiBoHierarchicalClustering
 from ._representation import REPRESENTATION
 from ._components import (
@@ -29,6 +30,7 @@ __all__ = [
     "WhiBoHierarchicalClustering",
     "WhiBoDensityClustering",
     "WhiBoConsensusClustering",
+    "WhiBoClusterExplainer",
     "cluster_component_grid",
     "NORMALIZATION",
     "INITIALIZATION",
@@ -54,4 +56,5 @@ __all__ = [
     "CONSENSUS",
     "CONSENSUS_SAMPLING",
     "CONSENSUS_FEATURE_SAMPLING",
+    "EXPLANATION",
 ]

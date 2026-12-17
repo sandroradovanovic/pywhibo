@@ -39,6 +39,9 @@ listed under **Changed**.
   `bootstrap`), *sample features* (`random_subspace`, `random_projection`), a random number
   of clusters per member (`k_range`) and *combine clusterings* (`eac` with a lifetime cut,
   `cspa`, `mcla`, `voting`).
+- `WhiBoClusterExplainer`: explains any clustering by a threshold tree (*explain clusters*:
+  `imm`, `exkmc`, `surrogate`), with interval rules (`rules`, `export_text`), `agreement_`
+  and the price of explainability (`price_`).
 
 ## [0.7.0] - 2026-12-17
 

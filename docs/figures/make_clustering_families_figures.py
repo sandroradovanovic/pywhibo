@@ -17,6 +17,7 @@ from sklearn.datasets import make_blobs, make_moons
 from sklearn.metrics import adjusted_rand_score
 
 from pywhibo import (
+    WhiBoClusterExplainer,
     WhiBoClustering,
     WhiBoConsensusClustering,
     WhiBoDensityClustering,
@@ -149,8 +150,40 @@ def consensus():
     save(fig, "consensus.png")
 
 
+def explanations():
+    """k-means regions against the boxes of IMM and ExKMC threshold trees."""
+    X, _ = make_blobs(600, centers=5, cluster_std=1.3, random_state=4)
+    kmeans = WhiBoClustering(5, random_state=0).fit(X)
+    pad = 1.0
+    xx, yy = np.meshgrid(np.linspace(X[:, 0].min() - pad, X[:, 0].max() + pad, 400),
+                         np.linspace(X[:, 1].min() - pad, X[:, 1].max() + pad, 400))
+    grid = np.c_[xx.ravel(), yy.ravel()]
+    configs = [("k-means (Voronoi regions)", None),
+               ("IMM: 5 leaves", WhiBoClusterExplainer(kmeans, prefit=True)),
+               ("ExKMC: up to 10 leaves",
+                WhiBoClusterExplainer(kmeans, method="exkmc", max_leaves=10, prefit=True))]
+    fig, axes = plt.subplots(1, 3, figsize=(10.5, 3.2), sharex=True, sharey=True)
+    for ax, (title, explainer) in zip(axes, configs):
+        if explainer is None:
+            regions, labels = kmeans.predict(grid), kmeans.labels_
+        else:
+            explainer.fit(X)
+            regions, labels = explainer.predict(grid), explainer.labels_
+            title += (f"\nagreement {explainer.agreement_:.3f}, "
+                      f"price {explainer.price_:.3f}")
+        ax.contourf(xx, yy, regions.reshape(xx.shape), levels=np.arange(-0.5, 5.5),
+                    colors=[PALETTE[c] for c in range(5)], alpha=0.18)
+        ax.scatter(*X.T, s=6, c=colours(labels), edgecolor="none")
+        ax.set_title(title)
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.grid(False)
+    save(fig, "explanations.png")
+
+
 if __name__ == "__main__":
     linkages()
     dendrogram_cuts()
     density()
     consensus()
+    explanations()

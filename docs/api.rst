@@ -16,6 +16,7 @@ Estimators
    WhiBoHierarchicalClustering
    WhiBoDensityClustering
    WhiBoConsensusClustering
+   WhiBoClusterExplainer
    WhiBoRuleClassifier
    WhiBoEnsembleClassifier
    WhiBoEnsembleRegressor

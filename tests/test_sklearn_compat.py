@@ -3,6 +3,7 @@
 from sklearn.utils.estimator_checks import parametrize_with_checks
 
 from pywhibo import (
+    WhiBoClusterExplainer,
     WhiBoClustering,
     WhiBoConsensusClustering,
     WhiBoDensityClustering,
@@ -67,6 +68,9 @@ ESTIMATORS = [
     WhiBoConsensusClustering(n_estimators=5, consensus="voting", sampling="bootstrap",
                              feature_sampling="random_projection"),
     WhiBoConsensusClustering(n_estimators=5, consensus="mcla", k_range=(2, 4)),
+    WhiBoClusterExplainer(),
+    WhiBoClusterExplainer(method="exkmc", max_leaves=2.0),
+    WhiBoClusterExplainer(method="surrogate"),
 ]
 
 if _numba.AVAILABLE:

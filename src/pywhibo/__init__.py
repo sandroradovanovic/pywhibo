@@ -17,6 +17,7 @@ from .bayes import WhiBoBayesClassifier, bayes_component_grid
 from . import catalogue  # a module that is also callable: pywhibo.catalogue('tree')
 from .catalogue import catalogue_frame, describe
 from .cluster import (
+    WhiBoClusterExplainer,
     WhiBoClustering,
     WhiBoConsensusClustering,
     WhiBoDensityClustering,
@@ -54,6 +55,7 @@ __all__ = [
     "WhiBoHierarchicalClustering",
     "WhiBoDensityClustering",
     "WhiBoConsensusClustering",
+    "WhiBoClusterExplainer",
     "WhiBoRuleClassifier",
     "WhiBoEnsembleClassifier",
     "WhiBoEnsembleRegressor",

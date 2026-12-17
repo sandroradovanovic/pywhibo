@@ -87,6 +87,7 @@ FAMILIES = {
     "hierarchical": "Hierarchical clustering",
     "density": "Density-based clustering",
     "consensus": "Consensus clustering",
+    "explanation": "Explainable clustering",
     "rules": "Rule induction",
     "ensemble": "Ensembles",
     "ensemble_regression": "Ensembles (regression and gradient boosting)",
