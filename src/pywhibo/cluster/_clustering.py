@@ -29,6 +29,7 @@ from ._adaptive import (
     gaussian_log_likelihood,
     gaussian_memberships,
 )
+from ._representation import AFFINITIES, KERNELS, REPRESENTATION, KernelMap, SpectralMap
 from ._constraints import (
     CONSTRAINTS,
     ConstrainedAssignment,
@@ -284,6 +285,17 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         class's cluster (Basu et al., 2002). Must-linked objects are assigned
         together. Needs the hard assignment and a batch update, and does not
         combine with division or merging.
+    representation : {"kernel", "spectral"} or None, default=None
+        Sub-problem *Choose representation space*: the space in which objects
+        are assigned and representatives live, after normalization.
+        ``"kernel"`` maps the objects into the feature space of ``kernel``
+        (Nystroem map with up to ``n_landmarks`` landmarks): with the
+        Euclidean distance and mean update this is kernel k-means, exact
+        when every object is a landmark. ``"spectral"`` uses the normalized
+        spectral embedding of Ng, Jordan & Weiss (2002) with ``affinity``,
+        one dimension per cluster (``max_clusters`` or ``n_clusters``); new
+        objects are embedded by the Nystroem extension. ``cluster_centers_``
+        are then points of the representation space. Numerical features only.
     categorical_features : "auto", None, array-like of int, str or bool, default="auto"
         Which features are categorical. ``"auto"`` treats object, string,
         category and boolean columns of a pandas DataFrame as categorical.
@@ -354,6 +366,20 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
     constraint_weight : float, default=1.0
         Penalty of a violated constraint in ``"pck"``, in units of the mean
         distance of the objects to their nearest representative.
+    kernel : str, default="rbf"
+        Kernel of ``representation="kernel"``: a scikit-learn pairwise kernel
+        (``"rbf"``, ``"laplacian"``, ``"polynomial"``, ``"sigmoid"``,
+        ``"chi2"``, ``"additive_chi2"``, ``"cosine"``, ``"linear"``).
+    kernel_gamma : float, default=None
+        ``gamma`` of the kernel and of the ``"rbf"`` affinity; None means
+        ``1 / (n_features * var(X))``.
+    n_landmarks : int, default=300
+        Maximal number of landmarks of the kernel feature map.
+    affinity : {"nearest_neighbors", "rbf"}, default="nearest_neighbors"
+        Affinity of ``representation="spectral"``: the symmetrised
+        ``n_neighbors`` nearest-neighbour graph, or the RBF kernel.
+    n_neighbors : int, default=10
+        Neighbours of the ``"nearest_neighbors"`` affinity.
     n_init : "auto" or int, default="auto"
         Number of runs with different random seeds. ``"auto"`` means 1 for
         deterministic initializations and ``"kmeans++"``, and 10 otherwise.
@@ -458,6 +484,7 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         feature_weighting=None,
         cluster_shape=None,
         constraints=None,
+        representation=None,
         categorical_features="auto",
         categorical_distance="kprototypes",
         fuzzifier=2.0,
@@ -477,6 +504,11 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         weight_entropy=0.1,
         reg_covar=1e-6,
         constraint_weight=1.0,
+        kernel="rbf",
+        kernel_gamma=None,
+        n_landmarks=300,
+        affinity="nearest_neighbors",
+        n_neighbors=10,
         n_init="auto",
         max_iter=300,
         tol=1e-6,
@@ -499,6 +531,7 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         self.feature_weighting = feature_weighting
         self.cluster_shape = cluster_shape
         self.constraints = constraints
+        self.representation = representation
         self.categorical_features = categorical_features
         self.categorical_distance = categorical_distance
         self.fuzzifier = fuzzifier
@@ -518,6 +551,11 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         self.weight_entropy = weight_entropy
         self.reg_covar = reg_covar
         self.constraint_weight = constraint_weight
+        self.kernel = kernel
+        self.kernel_gamma = kernel_gamma
+        self.n_landmarks = n_landmarks
+        self.affinity = affinity
+        self.n_neighbors = n_neighbors
         self.n_init = n_init
         self.max_iter = max_iter
         self.tol = tol
@@ -596,6 +634,15 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
         real_in("weight_entropy", self.weight_entropy, 0, np.inf, low_open=True)
         real_in("reg_covar", self.reg_covar, 0, np.inf)
         real_in("constraint_weight", self.constraint_weight, 0, np.inf)
+        int_at_least("n_landmarks", self.n_landmarks, 1)
+        int_at_least("n_neighbors", self.n_neighbors, 1)
+        if self.kernel_gamma is not None:
+            real_in("kernel_gamma", self.kernel_gamma, 0, np.inf, low_open=True)
+        if self.kernel not in KERNELS:
+            raise ValueError(f"kernel must be one of {', '.join(KERNELS)}, got {self.kernel!r}.")
+        if self.affinity not in AFFINITIES:
+            raise ValueError(f"affinity must be one of {', '.join(AFFINITIES)}, "
+                             f"got {self.affinity!r}.")
         for registry, value in ((EMPTY_CLUSTER, self.empty_cluster), (MERGE, self.merge),
                                 (CATEGORICAL_DISTANCE, self.categorical_distance)):
             if value is None and registry.optional:
@@ -744,7 +791,7 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
     def _fit_metric(self, X):
         """Distance component, with parameters estimated from the normalized data."""
         metric = resolve_metric(self.distance)
-        cat = self.categorical_features_
+        cat = self._space_cat
         Xnum = X[:, ~cat]
         if isinstance(metric, str) and metric == "minkowski":
             metric = ScipyMetric("minkowski", p=float(self.minkowski_p))
@@ -940,7 +987,7 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
             raise ValueError(
                 f"Initialization returned shape {centers.shape}, expected {(k, X.shape[1])}."
             )
-        cat = self.categorical_features_
+        cat = self._space_cat
         if cat.any():  # categorical coordinates of the nearest object
             nearest = np.argmin(pairwise(X, centers, metric), axis=0)
             centers[:, cat] = X[nearest][:, cat]
@@ -1108,7 +1155,7 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
 
     def _resolve_components(self, X):
         """Resolve component names to callables for one fit."""
-        cat = self.categorical_features_
+        cat = self._space_cat
         update_name = _canonical(UPDATE, self.update)
         update = bind(UPDATE.get(self.update), "update", update_name, self)
 
@@ -1210,6 +1257,32 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
                              "cluster_shape='gustafson_kessel'.")
         return adaptive
 
+    def _represent(self, X, fit=False):
+        """Map normalized objects into the representation space."""
+        if fit:
+            if self.representation is not None and not isinstance(self.representation, str):
+                raise ValueError(f"representation must be None or one of "
+                                 f"{', '.join(REPRESENTATION.names())}, "
+                                 f"got {self.representation!r}.")
+            kind = _canonical(REPRESENTATION, self.representation)
+            self._space_cat = self.categorical_features_
+            if kind is None:
+                self._repr = None
+                return X
+            if self.categorical_features_.any():
+                raise ValueError("representation supports numerical features only.")
+            if kind == "kernel":
+                seed = check_random_state(self.random_state).randint(np.iinfo(np.int32).max)
+                self._repr = KernelMap(self.kernel, self.kernel_gamma, self.n_landmarks, seed)
+            else:
+                dims = self.max_clusters if self.max_clusters is not None else self.n_clusters
+                self._repr = SpectralMap(dims, self.affinity, self.n_neighbors,
+                                         self.kernel_gamma)
+            Z = self._repr.fit_transform(X)
+            self._space_cat = np.zeros(Z.shape[1], dtype=bool)
+            return Z
+        return X if self._repr is None else self._repr.transform(X)
+
     def _prepare_constraints(self, n, y, must_link, cannot_link):
         if self.constraints is not None and not isinstance(self.constraints, str):
             raise ValueError(f"constraints must be None or one of "
@@ -1257,7 +1330,7 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
             self._norm = None
         else:
             self._fit_normalization(X[:, ~cat] if cat.any() else X)
-        Xn = self._normalize(X)
+        Xn = self._represent(self._normalize(X), fit=True)
 
         self._metric = metric = self._fit_metric(Xn)
         init = INITIALIZATION.get(self.initialization)
@@ -1312,7 +1385,7 @@ class WhiBoClustering(ClassNamePrefixFeaturesOutMixin, ClusterMixin, Transformer
     def _distances(self, X):
         check_is_fitted(self)
         X = self._validate_X(X, reset=False)
-        Xn = self._normalize(X)
+        Xn = self._represent(self._normalize(X))
         if self._adaptive is not None:
             return self._adaptive.cross(Xn, self.cluster_centers_, self._fitted_params)
         return pairwise(Xn, self.cluster_centers_, self._metric)

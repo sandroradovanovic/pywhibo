@@ -983,6 +983,70 @@ negative for the likelihood shapes. ``predict_proba`` is available for every
 soft assignment (``"fuzzy"``, ``"entropy"``, ``"gaussian"``).
 
 
+Choose representation space
+---------------------------
+
+Representative-based clustering finds convex clusters: the boundary between
+two representatives is a hyperplane (for the Euclidean distance).
+``representation`` (default None) first maps the normalized objects into
+another space and clusters there; every other component then works in that
+space, and ``cluster_centers_`` are points of it.
+
+``"kernel"`` (kernel k-means; Scholkopf, Smola & Muller, 1998)
+   The feature space of a kernel :math:`K(x, z) = \langle \varphi(x),
+   \varphi(z) \rangle`, through the Nystroem map with up to ``n_landmarks``
+   (default 300) landmarks. With the Euclidean distance and mean
+   representatives, the assignment step uses
+
+   .. math::
+
+      \|\varphi(x) - \mu_k\|^2 = K(x, x) - \frac{2}{|C_k|} \sum_{j \in C_k} K(x, x_j)
+      + \frac{1}{|C_k|^2} \sum_{j, l \in C_k} K(x_j, x_l),
+
+   kernel k-means. It is exact when every object is a landmark (at most
+   ``n_landmarks`` objects) and approximate kernel k-means (Chitta, Jin,
+   Havens & Jain, 2011) beyond. ``kernel`` is any scikit-learn pairwise
+   kernel (``"rbf"`` by default; ``"laplacian"``, ``"polynomial"``, ...)
+   and ``kernel_gamma`` its width (None: :math:`1/(d \cdot \mathrm{var}(X))`;
+   searched None, 0.1, 1, 10). ``kernel="linear"`` gives k-means again.
+
+``"spectral"`` (Ng, Jordan & Weiss, 2002)
+   The leading eigenvectors of the normalized affinity
+   :math:`D^{-1/2} A D^{-1/2}` (:math:`A`: the symmetrised
+   ``n_neighbors``-nearest-neighbour graph with ``affinity="nearest_neighbors"``,
+   the default, or the RBF kernel with ``affinity="rbf"``; :math:`D`: the
+   degrees), one per cluster (``max_clusters`` or ``n_clusters``), with
+   every row scaled to unit length. Objects that are connected through
+   chains of neighbours end up close together, whatever the shape of their
+   cluster. New objects are embedded by the Nystroem extension of the
+   eigenvectors (Bengio et al., 2004),
+   :math:`u_j(x) = \lambda_j^{-1} \sum_i A(x, x_i)\, u_j(x_i) / \sqrt{d_x d_i}`,
+   so ``predict`` works (and reproduces ``labels_`` on the training data).
+
+.. figure:: ../_static/figures/clustering/representations.png
+   :alt: Two rows of scatter plots, moons and concentric circles, clustered by
+         k-means, kernel k-means and spectral clustering.
+   :width: 90%
+
+   k-means cuts both data sets with a straight line. Kernel k-means
+   separates the circles but not the moons, whose clusters are not compact
+   even in the kernel's feature space. The spectral embedding separates
+   both.
+
+.. code-block:: python
+
+   from sklearn.datasets import make_moons
+   from pywhibo import WhiBoClustering
+
+   X, _ = make_moons(400, noise=0.06, random_state=0)
+   spectral = WhiBoClustering(n_clusters=2, representation="spectral").fit(X)
+   kernel = WhiBoClustering(n_clusters=2, representation="kernel", kernel_gamma=5.0,
+                            n_init=10).fit(X)
+
+Both need numerical features. The spectral embedding builds an
+:math:`n \times n` affinity matrix, so it is meant for a few thousand objects.
+
+
 Apply constraints
 -----------------
 
@@ -1565,6 +1629,10 @@ Reproducing known algorithms
      - ``constraints="pck"``, ``constraint_weight``
    * - Seeded-KMeans / Constrained-KMeans
      - ``constraints="seeded"`` / ``"seed_constrained"``, ``fit(X, y_partial)``
+   * - Kernel k-means
+     - ``representation="kernel"``, ``kernel``, ``kernel_gamma``
+   * - Spectral clustering (Ng-Jordan-Weiss)
+     - ``representation="spectral"``, ``affinity``, ``n_neighbors``
 
 These are reconstructions from components, not bit-for-bit copies of the
 original programs: for example ``xmeans_bic`` computes the BIC of a spherical
@@ -1722,6 +1790,9 @@ References
 * Ben-Hur, A., Elisseeff, A., Guyon, I. (2002). A stability based method for
   discovering structure in clustered data. *Pacific Symposium on
   Biocomputing*, pp. 6-17.
+* Bengio, Y., Paiement, J.-F., Vincent, P., Delalleau, O., Le Roux, N.,
+  Ouimet, M. (2004). Out-of-sample extensions for LLE, Isomap, MDS,
+  eigenmaps, and spectral clustering. *NIPS* 16, pp. 177-184.
 * Bezdek, J. C. (1981). *Pattern Recognition with Fuzzy Objective Function
   Algorithms*. Plenum.
 * Bezdek, J. C., Pal, N. R. (1998). Some new indexes of cluster validity.
@@ -1742,6 +1813,8 @@ References
 * Chiang, M. M.-T., Mirkin, B. (2010). Intelligent choice of the number of
   clusters in K-Means clustering: an experimental study with different
   cluster spreads. *Journal of Classification* 27(1):3-40.
+* Chitta, R., Jin, R., Havens, T. C., Jain, A. K. (2011). Approximate kernel
+  k-means: solution to large scale kernel clustering. *KDD*, pp. 895-903.
 * Cuesta-Albertos, J. A., Gordaliza, A., Matran, C. (1997). Trimmed k-means:
   an attempt to robustify quantizers. *Annals of Statistics* 25(2):553-576.
 * D'Agostino, R. B., Stephens, M. A. (1986). *Goodness-of-Fit Techniques*.
@@ -1819,6 +1892,8 @@ References
 * Milligan, G. W., Cooper, M. C. (1985). An examination of procedures for
   determining the number of clusters in a data set. *Psychometrika*
   50(2):159-179.
+* Ng, A. Y., Jordan, M. I., Weiss, Y. (2002). On spectral clustering:
+  analysis and an algorithm. *NIPS* 14, pp. 849-856.
 * Pakhira, M. K., Bandyopadhyay, S., Maulik, U. (2004). Validity index for
   crisp and fuzzy clusters. *Pattern Recognition* 37(3):487-501.
 * Pelleg, D., Moore, A. (2000). X-means: extending k-means with efficient
@@ -1834,6 +1909,9 @@ References
 * Rousseeuw, P. J., Croux, C. (1993). Alternatives to the median absolute
   deviation. *Journal of the American Statistical Association*
   88(424):1273-1283.
+* Scholkopf, B., Smola, A., Muller, K.-R. (1998). Nonlinear component
+  analysis as a kernel eigenvalue problem. *Neural Computation*
+  10(5):1299-1319.
 * Sculley, D. (2010). Web-scale k-means clustering. *WWW*, pp. 1177-1178.
 * Steinbach, M., Karypis, G., Kumar, V. (2000). A comparison of document
   clustering techniques. *KDD Workshop on Text Mining*.

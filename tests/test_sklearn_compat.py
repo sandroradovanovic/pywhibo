@@ -48,6 +48,8 @@ ESTIMATORS = [
     WhiBoClustering(feature_weighting="minkowski_weighted", update="lp_center", minkowski_p=3.0),
     WhiBoClustering(assignment="gaussian", cluster_shape="diagonal"),
     WhiBoClustering(assignment="fuzzy", cluster_shape="gustafson_kessel"),
+    WhiBoClustering(representation="kernel", kernel="laplacian"),
+    WhiBoClustering(representation="spectral", n_neighbors=5),
 ]
 
 if _numba.AVAILABLE:

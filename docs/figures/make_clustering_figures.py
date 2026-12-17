@@ -13,7 +13,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
-from sklearn.datasets import make_blobs
+from sklearn.datasets import make_blobs, make_circles, make_moons
 from sklearn.metrics import adjusted_rand_score
 
 from pywhibo import WhiBoClustering
@@ -470,6 +470,25 @@ def constraints():
     save(fig, "constraints.png")
 
 
+def representations():
+    """Non-convex clusters: k-means, kernel k-means and spectral clustering."""
+    data = [("moons", make_moons(400, noise=0.06, random_state=0), 5.0),
+            ("circles", make_circles(400, factor=0.4, noise=0.05, random_state=0), 5.0)]
+    fig, axes = plt.subplots(2, 3, figsize=(9.5, 5.6))
+    for row, (name, (X, y), gamma) in zip(axes, data):
+        configs = [("k-means", {}),
+                   (f"kernel (rbf, gamma={gamma:g})",
+                    {"representation": "kernel", "kernel_gamma": gamma, "n_init": 10}),
+                   ("spectral (10-NN affinity)", {"representation": "spectral"})]
+        for ax, (title, params) in zip(row, configs):
+            model = WhiBoClustering(2, random_state=0, **params).fit(X)
+            ax.scatter(*X.T, s=8, c=colours(model.labels_), edgecolor="none")
+            ax.set_title(f"{title}: ARI {adjusted_rand_score(y, model.labels_):.2f}")
+            ax.set_xticks([])
+            ax.set_yticks([])
+    save(fig, "representations.png")
+
+
 if __name__ == "__main__":
     flow_chart()
     initializations()
@@ -483,3 +502,4 @@ if __name__ == "__main__":
     feature_weighting()
     cluster_shapes()
     constraints()
+    representations()

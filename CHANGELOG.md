@@ -22,6 +22,9 @@ listed under **Changed**.
 - Clustering: semi-supervised clustering, `constraints`: `"cop"` (COP-k-means), `"pck"`
   (PCK-means), `"seeded"` and `"seed_constrained"` (Seeded- and Constrained-KMeans), with
   `must_link` / `cannot_link` pairs and partial labels `y` passed to `fit`; `n_violations_`.
+- Clustering: a *choose representation space* sub-problem, `representation`: `"kernel"`
+  (kernel k-means through a Nystroem map, exact with every object a landmark) and
+  `"spectral"` (Ng-Jordan-Weiss embedding, with an out-of-sample extension for `predict`).
 
 ## [0.7.0] - 2026-12-17
 

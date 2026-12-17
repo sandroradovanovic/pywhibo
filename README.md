@@ -124,6 +124,7 @@ guided by a cluster evaluation measure, followed by optional merging.
 | Weight features | `feature_weighting` | `None`, `"wkmeans"` (`weight_exponent`), `"ewkm"` (`weight_entropy`), `"minkowski_weighted"` (MWK-means) |
 | Model cluster shape | `cluster_shape` | `None`, `"spherical"`, `"diagonal"`, `"full"`, `"tied"` (Gaussian clusters: CEM, or EM with `assignment="gaussian"`), `"gustafson_kessel"` |
 | Apply constraints | `constraints` | `None`, `"cop"`, `"pck"` (must-link / cannot-link pairs or partial labels in `fit`), `"seeded"`, `"seed_constrained"` |
+| Choose representation space | `representation` | `None`, `"kernel"` (kernel k-means; `kernel`, `kernel_gamma`), `"spectral"` (Ng-Jordan-Weiss; `affinity`, `n_neighbors`) |
 | Evaluate clusters | `evaluation` | `"aic"`, `"bic"`, `"silhouette"`, `"compact"`, `"xb"`, `"connectivity"`, `"calinski_harabasz"`, `"davies_bouldin"`, `"gap"`, `"dunn"`, `"pbm"`, `"s_dbw"`, `"stability"`, `"generalized_dunn"`, `"cop"`, `"c_index"`, `"simplified_silhouette"` |
 | Choose cluster to split | `cluster_selection` | `"all"`, `"largest_sse"`, `"largest_size"`, `"largest_diameter"` |
 | Decide on a split | `split_decision` | `"global"`, `"xmeans_bic"`, `"gmeans"` (Anderson-Darling), `"duda_hart"`, `"pseudo_t2"`, `"beale"` (`split_alpha`) |
