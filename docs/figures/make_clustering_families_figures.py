@@ -16,7 +16,12 @@ from scipy.cluster.hierarchy import dendrogram
 from sklearn.datasets import make_blobs, make_moons
 from sklearn.metrics import adjusted_rand_score
 
-from pywhibo import WhiBoDensityClustering, WhiBoHierarchicalClustering
+from pywhibo import (
+    WhiBoClustering,
+    WhiBoConsensusClustering,
+    WhiBoDensityClustering,
+    WhiBoHierarchicalClustering,
+)
 
 OUT = Path(__file__).resolve().parent.parent / "_static" / "figures" / "clustering"
 OUT.mkdir(parents=True, exist_ok=True)
@@ -117,7 +122,35 @@ def density():
     save(fig, "density.png")
 
 
+def consensus():
+    """Split-and-merge evidence accumulation on two moons."""
+    X, y = make_moons(300, noise=0.06, random_state=0)
+    kmeans = WhiBoClustering(2, random_state=0).fit(X)
+    member = WhiBoClustering(20, random_state=1).fit(X)
+    model = WhiBoConsensusClustering(n_clusters=2, k_range=(10, 30), sampling="none",
+                                     linkage="single", random_state=0).fit(X)
+    fig, axes = plt.subplots(1, 4, figsize=(11.5, 2.9),
+                             gridspec_kw={"width_ratios": [1, 1, 1, 1]})
+    scatter(axes[0], X, kmeans.labels_,
+            f"k-means, k=2: ARI {adjusted_rand_score(y, kmeans.labels_):.2f}")
+    axes[1].scatter(*X.T, s=8, c=[PALETTE[c % 7] for c in member.labels_], edgecolor="none")
+    axes[1].set_title("one member: k-means, k=20")
+    axes[1].set_xticks([])
+    axes[1].set_yticks([])
+    order = np.lexsort((X[:, 0], model.labels_))
+    axes[2].imshow(model.coassociation_[np.ix_(order, order)], cmap="Greys", vmin=0, vmax=1,
+                   interpolation="nearest")
+    axes[2].set_title("co-association (20 members)")
+    axes[2].set_xticks([])
+    axes[2].set_yticks([])
+    axes[2].grid(False)
+    scatter(axes[3], X, model.labels_,
+            f"EAC, single linkage: ARI {adjusted_rand_score(y, model.labels_):.2f}")
+    save(fig, "consensus.png")
+
+
 if __name__ == "__main__":
     linkages()
     dendrogram_cuts()
     density()
+    consensus()

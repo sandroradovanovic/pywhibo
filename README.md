@@ -167,6 +167,15 @@ scikit-learn's HDBSCAN without ties), `hdbscan_leaf` and `snn`.
 | Extract clusters | `extraction` | `"cut"` (at `eps`), `"eom"` (excess of mass, `min_cluster_size`), `"leaf"` |
 | Handle border objects | `border` | `"noise"`, `"dbscan"`, `"nearest"` |
 
+**Consensus clustering: `WhiBoConsensusClustering`.** Cluster ensembles: members of any
+clusterer on perturbed data, combined into one partition.
+
+| Sub-problem | Parameter | Components |
+|---|---|---|
+| Sample instances | `sampling` | `"none"`, `"subsample"` (Monti), `"bootstrap"` |
+| Sample features | `feature_sampling` | `None`, `"random_subspace"`, `"random_projection"`; `k_range` varies k per member |
+| Combine clusterings | `consensus` | `"eac"` (co-association + `linkage`, `n_clusters="lifetime"`), `"cspa"`, `"mcla"`, `"voting"` |
+
 ## Rule induction: `WhiBoRuleClassifier`
 
 Separate-and-conquer rule learners decomposed after Fürnkranz (1999).

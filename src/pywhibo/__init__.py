@@ -18,6 +18,7 @@ from . import catalogue  # a module that is also callable: pywhibo.catalogue('tr
 from .catalogue import catalogue_frame, describe
 from .cluster import (
     WhiBoClustering,
+    WhiBoConsensusClustering,
     WhiBoDensityClustering,
     WhiBoHierarchicalClustering,
     cluster_component_grid,
@@ -52,6 +53,7 @@ __all__ = [
     "WhiBoClustering",
     "WhiBoHierarchicalClustering",
     "WhiBoDensityClustering",
+    "WhiBoConsensusClustering",
     "WhiBoRuleClassifier",
     "WhiBoEnsembleClassifier",
     "WhiBoEnsembleRegressor",

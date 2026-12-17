@@ -35,6 +35,10 @@ listed under **Changed**.
   (`distance`, `reachability`, `snn`), *extract clusters* (`cut`, `eom`, `leaf`) and *handle
   border objects* (`noise`, `dbscan`, `nearest`). Presets `dbscan`, `dbscan_star`, `hdbscan`,
   `hdbscan_leaf`, `snn`; DBSCAN and HDBSCAN agree with scikit-learn's.
+- `WhiBoConsensusClustering`: cluster ensembles with *sample instances* (`none`, `subsample`,
+  `bootstrap`), *sample features* (`random_subspace`, `random_projection`), a random number
+  of clusters per member (`k_range`) and *combine clusterings* (`eac` with a lifetime cut,
+  `cspa`, `mcla`, `voting`).
 
 ## [0.7.0] - 2026-12-17
 

@@ -4,6 +4,7 @@ from sklearn.utils.estimator_checks import parametrize_with_checks
 
 from pywhibo import (
     WhiBoClustering,
+    WhiBoConsensusClustering,
     WhiBoDensityClustering,
     WhiBoHierarchicalClustering,
     WhiBoTreeClassifier,
@@ -62,6 +63,10 @@ ESTIMATORS = [
     WhiBoDensityClustering(),
     WhiBoDensityClustering.from_preset("dbscan", eps=0.3),
     WhiBoDensityClustering.from_preset("snn", border="nearest"),
+    WhiBoConsensusClustering(n_estimators=5),
+    WhiBoConsensusClustering(n_estimators=5, consensus="voting", sampling="bootstrap",
+                             feature_sampling="random_projection"),
+    WhiBoConsensusClustering(n_estimators=5, consensus="mcla", k_range=(2, 4)),
 ]
 
 if _numba.AVAILABLE:
